@@ -65,3 +65,10 @@ proton-drive filesystem upload "$LOCAL_TEST_FILE" "$SHARED_TEST_DIR" \
    ```
 
 4. Record the outcomes during Phase 4 QA.
+
+## Recorded results
+
+On 2026-11-30, the Linux probe listed the disposable Viewer share without
+signing in. It streamed `mods/test.ba2` and
+`fallout76_mods_versions.json` to disk and verified both against the local
+fixture hashes. Authenticated replacement, quota, and move checks are pending.
