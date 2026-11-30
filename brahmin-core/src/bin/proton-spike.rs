@@ -1,14 +1,14 @@
 use std::{
     collections::{BTreeMap, HashMap, btree_map::Entry},
     env,
-    io::{self, Write},
+    io::Write,
     path::Path,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use brahmin_core::integrity::{HashingWriter, is_sha256};
 use proton_drive_rs::{Node, ProtonDrivePublicLinkClient};
 use proton_sdk::config::ProtonClientConfiguration;
-use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 const USAGE: &str = "Usage:
@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
                 "give a slash-separated path relative to the shared folder"
             );
             ensure!(
-                expected.len() == 64 && expected.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                is_sha256(expected),
                 "expected SHA-256 must be 64 hexadecimal characters"
             );
             Action::Download {
@@ -136,16 +136,13 @@ async fn download(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut temporary = NamedTempFile::new_in(directory).context("opening temporary output")?;
-    let mut writer = HashingWriter {
-        inner: temporary.as_file_mut(),
-        hash: Sha256::new(),
-    };
+    let mut writer = HashingWriter::new(temporary.as_file_mut());
     client
         .download_file_to(&node.uid, &mut writer)
         .await
         .context("streaming the shared file")?;
     writer.flush().context("flushing the download")?;
-    let actual = hex::encode(writer.hash.finalize());
+    let actual = writer.finish();
     ensure!(
         actual.eq_ignore_ascii_case(expected),
         "SHA-256 mismatch: expected {expected}, got {actual}"
@@ -155,39 +152,4 @@ async fn download(
         .context("saving verified output")?;
     println!("{actual}  {}", output.display());
     Ok(())
-}
-
-struct HashingWriter<W> {
-    inner: W,
-    hash: Sha256,
-}
-
-impl<W: Write> Write for HashingWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(bytes)?;
-        self.hash.update(&bytes[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hashes_only_bytes_accepted_by_the_writer() {
-        let mut buffer = [0; 3];
-        let mut writer = HashingWriter {
-            inner: &mut buffer[..],
-            hash: Sha256::new(),
-        };
-
-        assert_eq!(writer.write(b"abcdef").unwrap(), 3);
-        assert_eq!(writer.hash.finalize(), Sha256::digest(b"abc"));
-        assert_eq!(&buffer, b"abc");
-    }
 }
