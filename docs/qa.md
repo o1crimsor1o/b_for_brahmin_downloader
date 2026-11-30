@@ -4,15 +4,22 @@ Run these live checks during Phase 4 QA. Record the platform, CLI version, fixtu
 
 ## Anonymous listing and download
 
-Use a disposable Viewer share. Put a test `.ba2` under `mods/` and
-`fallout76_mods_versions.json` at the root. Record the SHA-256 of each local
-fixture before uploading it (for example, with `sha256sum` on Linux).
+Use a disposable Viewer share. Upload the contents of [qa/fixtures](../qa/fixtures)
+into the share root so the manifest is at the root and `test.ba2` is inside
+`mods/`. The `.ba2` is a text payload for testing transfers and checksums.
+Use it only in the QA share and keep it out of your game installation.
+
+From the repository root, load the expected SHA-256 values:
+
+```sh
+MOD_SHA256=$(sha256sum qa/fixtures/mods/test.ba2 | cut -d ' ' -f 1)
+MANIFEST_SHA256=$(sha256sum qa/fixtures/fallout76_mods_versions.json | cut -d ' ' -f 1)
+```
 
 Export `BRAHMIN_SHARE_URL` in your shell to the full folder link, including its
 fragment. If the share has a separate custom password, set
 `BRAHMIN_SHARE_PASSWORD` as an environment variable too. Keep both values out
-of commits and logs. Set `MOD_SHA256` and `MANIFEST_SHA256` to the recorded
-hashes before running:
+of commits and logs. With both expected hashes set, run:
 
 ```sh
 cargo run --locked -p brahmin-core --bin proton-spike -- list
