@@ -1,0 +1,170 @@
+use std::{
+    collections::{BTreeMap, HashMap, btree_map::Entry},
+    future::Future,
+    io::{self, Write},
+    path::Path,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use proton_drive_rs::{Node, ProtonDrivePublicLinkClient};
+use proton_sdk::config::ProtonClientConfiguration;
+
+#[derive(Debug)]
+pub struct RemoteEntry {
+    pub path: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ConflictStrategy {
+    Replace,
+}
+
+pub type RateLimiter<'a> = dyn FnMut(usize) -> io::Result<()> + 'a;
+
+#[allow(async_fn_in_trait)]
+pub trait ProtonBackend {
+    fn list_shared_folder(&self, share_url: &str)
+    -> impl Future<Output = Result<Vec<RemoteEntry>>>;
+
+    /// The optional limiter is called with the chunk size before each write.
+    fn download_file_stream(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        dest_writer: &mut dyn Write,
+        rate_limiter: Option<&mut RateLimiter<'_>>,
+    ) -> impl Future<Output = Result<()>>;
+
+    async fn upload_file(
+        &self,
+        _local_path: &Path,
+        _remote_path: &str,
+        _conflict_strategy: ConflictStrategy,
+    ) -> Result<()> {
+        bail!("this backend does not support uploads")
+    }
+
+    async fn move_file(&self, _remote_src: &str, _remote_dst: &str) -> Result<()> {
+        bail!("this backend does not support moving files")
+    }
+}
+
+pub struct PublicLinkBackend {
+    password: Option<String>,
+}
+
+impl PublicLinkBackend {
+    pub fn new(password: Option<String>) -> Self {
+        Self { password }
+    }
+
+    async fn open(
+        &self,
+        url: &str,
+    ) -> Result<(ProtonDrivePublicLinkClient, BTreeMap<String, Node>)> {
+        let config = ProtonClientConfiguration::new(concat!(
+            "external-drive-brahmin@",
+            env!("CARGO_PKG_VERSION")
+        ));
+        let client = ProtonDrivePublicLinkClient::open(config, url, self.password.as_deref())
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "could not open the Proton Drive share; check the URL, password, and network"
+                )
+            })?;
+        let root = client.get_root_node().await.context("reading share root")?;
+        ensure!(root.is_folder(), "expected a shared folder");
+        let nodes = client
+            .enumerate_subtree(&root.uid)
+            .await
+            .context("listing the shared folder")?;
+
+        // The SDK enumerates breadth first, so a parent path precedes its children.
+        let mut folders = HashMap::from([(root.uid, String::new())]);
+        let mut files = BTreeMap::new();
+        for node in nodes {
+            let Some(parent_path) = node.parent_uid.as_ref().and_then(|uid| folders.get(uid))
+            else {
+                continue;
+            };
+            if node.trashed || !valid_component(&node.name) {
+                continue;
+            }
+            let path = if parent_path.is_empty() {
+                node.name.clone()
+            } else {
+                format!("{parent_path}/{}", node.name)
+            };
+            if node.is_folder() {
+                folders.insert(node.uid, path);
+            } else if node.is_file() {
+                match files.entry(path) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(node);
+                    }
+                    Entry::Occupied(entry) => bail!("ambiguous remote file path {:?}", entry.key()),
+                }
+            }
+        }
+
+        Ok((client, files))
+    }
+}
+
+impl ProtonBackend for PublicLinkBackend {
+    async fn list_shared_folder(&self, share_url: &str) -> Result<Vec<RemoteEntry>> {
+        let (_, files) = self.open(share_url).await?;
+        Ok(files.into_keys().map(|path| RemoteEntry { path }).collect())
+    }
+
+    async fn download_file_stream(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        dest_writer: &mut dyn Write,
+        rate_limiter: Option<&mut RateLimiter<'_>>,
+    ) -> Result<()> {
+        ensure!(is_share_path(relative_path), "invalid relative share path");
+        let (client, files) = self.open(share_url).await?;
+        let node = files
+            .get(relative_path)
+            .context("file not found in the share")?;
+        let mut writer = RateLimitedWriter {
+            dest_writer,
+            rate_limiter,
+        };
+        client
+            .download_file_to(&node.uid, &mut writer)
+            .await
+            .context("streaming the shared file")
+    }
+}
+
+struct RateLimitedWriter<'a, 'b, 'c> {
+    dest_writer: &'a mut dyn Write,
+    rate_limiter: Option<&'b mut RateLimiter<'c>>,
+}
+
+impl Write for RateLimitedWriter<'_, '_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(limiter) = &mut self.rate_limiter {
+            limiter(bytes.len())?;
+        }
+        self.dest_writer.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.dest_writer.flush()
+    }
+}
+
+pub fn is_share_path(path: &str) -> bool {
+    path.split('/').all(valid_component)
+}
+
+fn valid_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}

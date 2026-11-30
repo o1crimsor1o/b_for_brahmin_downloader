@@ -1,14 +1,10 @@
-use std::{
-    collections::{BTreeMap, HashMap, btree_map::Entry},
-    env,
-    io::Write,
-    path::Path,
-};
+use std::{env, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use brahmin_core::integrity::{HashingWriter, is_sha256};
-use proton_drive_rs::{Node, ProtonDrivePublicLinkClient};
-use proton_sdk::config::ProtonClientConfiguration;
+use brahmin_core::{
+    backend::{ProtonBackend, PublicLinkBackend, is_share_path},
+    integrity::{HashingWriter, is_sha256},
+};
 use tempfile::NamedTempFile;
 
 const USAGE: &str = "Usage:
@@ -38,7 +34,7 @@ async fn main() -> Result<()> {
         [list] if list == "list" => Action::List,
         [download, remote, output, expected] if download == "download" => {
             ensure!(
-                remote.split('/').all(valid_component),
+                is_share_path(remote),
                 "give a slash-separated path relative to the shared folder"
             );
             ensure!(
@@ -56,55 +52,12 @@ async fn main() -> Result<()> {
 
     let url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
     let password = env::var("BRAHMIN_SHARE_PASSWORD").ok();
-    let config = ProtonClientConfiguration::new(concat!(
-        "external-drive-brahmin@",
-        env!("CARGO_PKG_VERSION")
-    ));
-    let client = ProtonDrivePublicLinkClient::open(config, &url, password.as_deref())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "could not open the Proton Drive share; check the URL, password, and network"
-            )
-        })?;
-    let root = client.get_root_node().await.context("reading share root")?;
-    ensure!(root.is_folder(), "expected a shared folder");
-    let nodes = client
-        .enumerate_subtree(&root.uid)
-        .await
-        .context("listing the shared folder")?;
-
-    // The SDK enumerates breadth first, so a parent path precedes its children.
-    let mut folders = HashMap::from([(root.uid, String::new())]);
-    let mut files = BTreeMap::new();
-    for node in nodes {
-        let Some(parent_path) = node.parent_uid.as_ref().and_then(|uid| folders.get(uid)) else {
-            continue;
-        };
-        if node.trashed || !valid_component(&node.name) {
-            continue;
-        }
-        let path = if parent_path.is_empty() {
-            node.name.clone()
-        } else {
-            format!("{parent_path}/{}", node.name)
-        };
-        if node.is_folder() {
-            folders.insert(node.uid, path);
-        } else if node.is_file() {
-            match files.entry(path) {
-                Entry::Vacant(entry) => {
-                    entry.insert(node);
-                }
-                Entry::Occupied(entry) => bail!("ambiguous remote file path {:?}", entry.key()),
-            }
-        }
-    }
+    let backend = PublicLinkBackend::new(password);
 
     match action {
         Action::List => {
-            for path in files.keys() {
-                println!("{path:?}");
+            for entry in backend.list_shared_folder(&url).await? {
+                println!("{:?}", entry.path);
             }
         }
         Action::Download {
@@ -112,22 +65,16 @@ async fn main() -> Result<()> {
             output,
             expected,
         } => {
-            let node = files.get(remote).context("file not found in the share")?;
-            download(&client, node, output, expected).await?;
+            download(&backend, &url, remote, output, expected).await?;
         }
     }
     Ok(())
 }
 
-fn valid_component(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && !name.contains(['\\', ':'])
-        && !name.chars().any(char::is_control)
-}
-
 async fn download(
-    client: &ProtonDrivePublicLinkClient,
-    node: &Node,
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    remote: &str,
     output: &Path,
     expected: &str,
 ) -> Result<()> {
@@ -137,10 +84,9 @@ async fn download(
         .unwrap_or_else(|| Path::new("."));
     let mut temporary = NamedTempFile::new_in(directory).context("opening temporary output")?;
     let mut writer = HashingWriter::new(temporary.as_file_mut());
-    client
-        .download_file_to(&node.uid, &mut writer)
-        .await
-        .context("streaming the shared file")?;
+    backend
+        .download_file_stream(share_url, remote, &mut writer, None)
+        .await?;
     writer.flush().context("flushing the download")?;
     let actual = writer.finish();
     ensure!(

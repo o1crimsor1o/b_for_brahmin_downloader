@@ -37,3 +37,11 @@ match suggestions before accepting a candidate. Call
 choices. The preview library currently leaves persistence, profile-to-preset
 mapping, and publishing to subsequent milestones. Keep `admin_catalog.json`
 private because it includes unshared entries.
+
+## Proton Drive transport
+
+`backend::ProtonBackend` defines public listing and streamed downloads plus
+publisher upload and move operations. The probe exercises `PublicLinkBackend`
+for public reads. A download caller can supply a per-write rate limiter and
+wrap its destination in `HashingWriter` for integrity checking. The
+authenticated CLI implementation belongs to the publisher milestone.
