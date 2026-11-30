@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-The root Cargo workspace currently contains `brahmin-core` and its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`. Read `plan.md` for the implementation phases and `docs/qa.md` for the live verification steps.
+The root Cargo workspace contains `brahmin-core`, its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`, and the Linux publisher `brahmin-admin`. Read `plan.md` for the implementation phases and `docs/qa.md` for the live verification steps.
 
 The planned Cargo workspace has three members:
 

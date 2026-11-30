@@ -1,0 +1,67 @@
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufReader, BufWriter, ErrorKind, Write},
+    path::Path,
+};
+
+use anyhow::{Context, Result, ensure};
+use brahmin_core::catalog::AdminCatalog;
+use serde::de::DeserializeOwned;
+use tempfile::NamedTempFile;
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let file = File::open(path).with_context(|| format!("opening {path:?}"))?;
+    serde_json::from_reader(BufReader::new(file)).with_context(|| format!("reading {path:?}"))
+}
+
+pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
+    match read_json(path) {
+        Ok(catalog) => Ok(catalog),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(AdminCatalog {
+                schema_version: 1,
+                mods: Default::default(),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn lock_catalog(path: &Path) -> Result<File> {
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .context("opening catalog lock")?;
+    file.lock().context("locking catalog")?;
+    Ok(file)
+}
+
+pub fn save_catalog(path: &Path, catalog: &AdminCatalog) -> Result<()> {
+    ensure!(
+        catalog.schema_version == 1,
+        "unsupported catalog schema version"
+    );
+    let directory = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = NamedTempFile::new_in(directory).context("creating temporary catalog")?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        serde_json::to_writer_pretty(&mut writer, catalog)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).context("saving catalog")?;
+    File::open(directory)?.sync_all()?;
+    Ok(())
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["brahmin-core"]
+members = ["brahmin-core", "brahmin-admin"]
 resolver = "3"
 
 [workspace.package]
