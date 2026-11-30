@@ -45,3 +45,19 @@ publisher upload and move operations. The probe exercises `PublicLinkBackend`
 for public reads. A download caller can supply a per-write rate limiter and
 wrap its destination in `HashingWriter` for integrity checking. The
 authenticated CLI implementation belongs to the publisher milestone.
+
+## Local downloader state
+
+`client_state` defines the versioned `installed_mods.json` and
+`download_queue.json` formats. Installed entries record the mod version and
+destination filenames. Before deleting a file, use
+`InstalledMods::referenced_by_other_mod` to check case-insensitive ownership.
+Queue entries record the file metadata and distinguish pending, verified
+staging files, and preserved local configs. The downloader will own atomic
+state writes and verify staging files before resuming.
+
+`detection::detect_mod_directory` uses the same platform data directory as
+B-for-Brahmin. It reads `state.json` for the configured `library_dir` and
+defaults to `f76manager-mods` beside the state file. A missing state file
+returns no detected installation. Read and parse errors remain visible to
+the caller.
