@@ -1,0 +1,34 @@
+# Repository Guidelines
+
+## Project Structure & Module Organization
+
+The root Cargo workspace currently contains `brahmin-core` and its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`. Read `plan.md` for the implementation phases and `README.md` for the live verification steps.
+
+The planned Cargo workspace has three members:
+
+- `brahmin-core` owns shared JSON schemas, streaming SHA-256 verification, filename collision checks, catalog imports, and the `ProtonBackend` trait.
+- `brahmin-client` is the Linux and Windows Tauri downloader. It reads the public Proton Drive share and bundles the reused B-for-Brahmin themes and Brahmin artwork.
+- `brahmin-admin` is the Linux publisher. It manages the private catalog and uses the authenticated Proton Drive CLI for uploads and moves.
+
+## Build, Test, and Development Commands
+
+Start with the Proton Drive verification spike described in `plan.md` before scaffolding either interface. Use Rust 1.96 or newer. Run these commands from the repository root:
+
+- `cargo build --workspace` compiles the workspace on the current platform.
+- `cargo test --workspace` runs the Rust test suite.
+- `cargo fmt --all -- --check` checks formatting. Run `cargo fmt --all` to apply it.
+- `cargo clippy --workspace --all-targets` lints workspace targets.
+
+Run `cargo run -p brahmin-core --bin proton-spike -- --help` for the Phase 0 CLI.
+
+## Coding Style & Naming Conventions
+
+Use rustfmt with four-space indentation, `snake_case` for Rust modules and functions, and `UpperCamelCase` for types and traits. Preserve the JSON field names in `plan.md`. Keep Proton Drive operations behind `ProtonBackend` and drive the client catalog from `fallout76_mods_versions.json`.
+
+## Testing Guidelines
+
+Use Rust's built-in test framework. Put unit tests alongside the code and integration tests in each crate's `tests/` directory. Name tests for the behavior they verify, such as `rejects_case_insensitive_filename_collisions`. Prioritize manifest validation, multi-file downloads, and preservation of user-edited configs. Use dummy data in committed fixtures. No coverage threshold is defined.
+
+## Commit & Pull Request Guidelines
+
+Git history contains only `Initial commit`. Use short, imperative subjects for new commits. In pull requests, summarize the behavior changed, list verification commands and results, link relevant issues, and include screenshots for visible UI changes.
