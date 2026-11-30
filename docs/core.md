@@ -1,0 +1,39 @@
+# Shared Rust core
+
+## Published manifest
+
+The client reads `fallout76_mods_versions.json` from the root of the public
+Proton Drive share. Use the version 1 field names and bundle structure in the
+[manifest contract](../plan.md#2a-published-client-manifest-fallout76_mods_versionsjson).
+
+Deserialize the manifest and call `Manifest::validate` before using its file
+entries. Validation checks schema version, entry IDs, bundle presence, file
+paths, and SHA-256 syntax. Across mod bundles, local filenames must be unique
+case-insensitively and a file cannot occupy another file's parent directory.
+Each bundle file carries its own size, expected hash, and update policy.
+
+`integrity::hash_reader` computes a SHA-256 digest and byte count in one pass.
+`integrity::HashingWriter` hashes bytes as they are written. The Phase 0 probe
+uses it to verify the temporary output before saving to the requested path.
+
+## Private catalog and imports
+
+`BrahminExport::preview_import` accepts a version 1 B-for-Brahmin export, the
+current private catalog, and an optional local override for the export's mods
+root. It returns a candidate catalog plus added, updated, and unchanged mod IDs,
+missing files, filtered Bethesda archives, and filename-based match suggestions.
+The preview reads local files and leaves the current catalog untouched.
+
+Existing entries match by stable mod ID. Re-import preserves existing share
+flags and file-level upload and update policies. Missing optional metadata
+preserves catalog values. Existing files remain in the candidate when absent
+from the export or unavailable on disk. For new files, explicit config entries
+default to `install_if_missing` and unspecified kinds use the `.json` and `.ini`
+extensions as a fallback.
+
+Publisher integration should let the maintainer review missing files and resolve
+match suggestions before accepting a candidate. Call
+`ImportPreview::validate_shared_destinations` after editing share and upload
+choices. The preview library currently leaves persistence, profile-to-preset
+mapping, and publishing to subsequent milestones. Keep `admin_catalog.json`
+private because it includes unshared entries.

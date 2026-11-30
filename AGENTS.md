@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-The root Cargo workspace currently contains `brahmin-core` and its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`. Read `plan.md` for the implementation phases and `README.md` for the live verification steps.
+The root Cargo workspace currently contains `brahmin-core` and its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`. Read `plan.md` for the implementation phases and `docs/qa.md` for the live verification steps.
 
 The planned Cargo workspace has three members:
 
@@ -31,4 +31,4 @@ Use Rust's built-in test framework. Put unit tests alongside the code and integr
 
 ## Commit & Pull Request Guidelines
 
-Git history contains only `Initial commit`. Use short, imperative subjects for new commits. In pull requests, summarize the behavior changed, list verification commands and results, link relevant issues, and include screenshots for visible UI changes.
+Work on `development` and commit after each completed milestone. Use short, imperative subjects. In pull requests, summarize the behavior changed, list verification commands and results, link relevant issues, and include screenshots for visible UI changes.
