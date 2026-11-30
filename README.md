@@ -2,8 +2,8 @@
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
-a shared Rust library for manifest validation, streaming checksums, and catalog
-import previews. The Linux publisher and Linux/Windows downloader are planned.
+a shared Rust library for manifest validation, streaming checksums, catalog
+import previews, downloader state, directory detection, and startup assets. The Linux publisher and Linux/Windows downloader are planned.
 
 ## Local development
 

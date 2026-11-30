@@ -61,3 +61,17 @@ B-for-Brahmin. It reads `state.json` for the configured `library_dir` and
 defaults to `f76manager-mods` beside the state file. A missing state file
 returns no detected installation. Read and parse errors remain visible to
 the caller.
+
+## Startup assets
+
+The shared WebView component and B-for-Brahmin theme palettes are in
+`brahmin-core/assets` and embedded in `startup::COMPONENT_JS` and
+`startup::THEMES_CSS`. The assets are self-contained.
+
+On a cold launch, load `themes.css` and `startup.mjs`, then mount one
+`<brahmin-startup>` element. Set the element's `status` property during
+initialization. Register a `startup-complete` event listener before calling
+`ready()` to reveal the main screen when the transition ends. The component
+supports reduced motion and lets users continue once startup is ready.
+Mount a fresh element for each cold launch. Tray restore should reuse the
+existing main screen.
