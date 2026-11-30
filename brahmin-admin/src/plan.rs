@@ -1,0 +1,187 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+};
+
+use anyhow::{Context, Result, ensure};
+use brahmin_core::{
+    catalog::AdminCatalog,
+    integrity::hash_reader,
+    manifest::{Manifest, ManifestFile, Mod, Preset, validate_destinations},
+};
+
+pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>) -> Result<()> {
+    ensure!(
+        catalog.schema_version == 1,
+        "unsupported catalog schema version"
+    );
+    let root = mods_root
+        .canonicalize()
+        .context("opening local mods root")?;
+    ensure!(root.is_dir(), "local mods root must be a directory");
+    let (candidate, previous_files) = prepare(catalog, previous)?;
+    let mut desired_paths = BTreeSet::new();
+    let mut added = 0;
+    let mut replaced = 0;
+    let mut archived = 0;
+    let mut bytes = 0_u64;
+    let mut actions = Vec::new();
+
+    for entry in &candidate.mods {
+        for file in &entry.files {
+            let path = root.join(&file.filename);
+            let source = path
+                .canonicalize()
+                .with_context(|| format!("resolving source {path:?}"))?;
+            ensure!(
+                source.starts_with(&root),
+                "source {path:?} resolves outside the mods root"
+            );
+            ensure!(
+                source.metadata()?.is_file(),
+                "source {path:?} must be a regular file"
+            );
+            let source = File::open(source).with_context(|| format!("opening {path:?}"))?;
+            let (sha256, size) =
+                hash_reader(source).with_context(|| format!("hashing {path:?}"))?;
+            ensure!(
+                sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
+                "source {path:?} changed since import; re-import the catalog before planning"
+            );
+
+            let key = file.path.to_lowercase();
+            desired_paths.insert(key.clone());
+            let action = match previous_files.get(&key) {
+                Some(old) => {
+                    ensure!(
+                        old.path == file.path,
+                        "remote path casing changed from {:?} to {:?}",
+                        old.path,
+                        file.path
+                    );
+                    if old.sha256.eq_ignore_ascii_case(&file.sha256)
+                        && old.size_bytes == file.size_bytes
+                    {
+                        continue;
+                    }
+                    replaced += 1;
+                    "Replace"
+                }
+                None => {
+                    added += 1;
+                    "Upload"
+                }
+            };
+            bytes = bytes
+                .checked_add(size)
+                .context("total upload size overflow")?;
+            actions.push((action, file.path.as_str()));
+        }
+    }
+    // A carried-forward app may still use a path previously associated with a mod.
+    desired_paths.extend(
+        candidate
+            .apps
+            .iter()
+            .flat_map(|app| app.files.iter().map(|file| file.file.path.to_lowercase())),
+    );
+    for (key, file) in &previous_files {
+        if !desired_paths.contains(key) {
+            archived += 1;
+            actions.push(("Archive", file.path.as_str()));
+        }
+    }
+
+    println!("{added} new, {replaced} replaced, {archived} archived, {bytes} bytes to upload");
+    for (action, path) in actions {
+        println!("  {action} {path:?}");
+    }
+    Ok(())
+}
+
+fn prepare(
+    catalog: &AdminCatalog,
+    previous: Option<Manifest>,
+) -> Result<(Manifest, BTreeMap<String, ManifestFile>)> {
+    let mut previous_files = BTreeMap::new();
+    let (apps, presets) = if let Some(previous) = previous {
+        previous.validate()?;
+        validate_remote_paths(&previous)?;
+        for file in previous.mods.into_iter().flat_map(|entry| entry.files) {
+            previous_files.insert(file.path.to_lowercase(), file);
+        }
+        (previous.apps, previous.presets)
+    } else {
+        (
+            Vec::new(),
+            vec![Preset {
+                id: "all".to_owned(),
+                label: "ALL".to_owned(),
+            }],
+        )
+    };
+    let mut mods = Vec::new();
+    for (id, entry) in catalog.mods.iter().filter(|(_, entry)| entry.shared) {
+        let files: Vec<_> = entry
+            .files
+            .iter()
+            .filter(|(_, file)| file.upload)
+            .map(|(filename, file)| ManifestFile {
+                filename: filename.clone(),
+                path: format!("mods/{filename}"),
+                sha256: file.sha256.clone(),
+                size_bytes: file.size_bytes,
+                update_policy: file.update_policy,
+            })
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let version = entry
+            .version
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .with_context(|| format!("shared mod {id:?} needs a version"))?;
+        mods.push(Mod {
+            id: id.clone(),
+            name: entry.name.clone(),
+            version: version.to_owned(),
+            nexus_url: entry.nexus_url.clone(),
+            nsfw: entry.nsfw.unwrap_or(false),
+            presets: entry.presets.clone(),
+            requires: entry.requires.clone(),
+            files,
+        });
+    }
+    let candidate = Manifest {
+        schema_version: 1,
+        last_updated: String::new(),
+        apps,
+        presets,
+        mods,
+    };
+    candidate.validate()?;
+    validate_remote_paths(&candidate)?;
+    Ok((candidate, previous_files))
+}
+
+fn validate_remote_paths(manifest: &Manifest) -> Result<()> {
+    let mods = manifest.mods.iter().flat_map(|entry| {
+        entry
+            .files
+            .iter()
+            .map(|file| (entry.id.as_str(), file.path.as_str()))
+    });
+    let apps = manifest.apps.iter().flat_map(|entry| {
+        entry
+            .files
+            .iter()
+            .map(|file| (entry.id.as_str(), file.file.path.as_str()))
+    });
+    validate_destinations(
+        mods.chain(apps)
+            .chain([("manifest", brahmin_core::manifest::MANIFEST_FILENAME)]),
+    )
+    .context("checking shared Proton Drive paths")
+}

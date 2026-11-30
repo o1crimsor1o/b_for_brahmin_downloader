@@ -1,4 +1,5 @@
 mod drive;
+mod plan;
 mod store;
 
 use std::{env, ffi::OsString, path::Path};
@@ -12,6 +13,7 @@ use brahmin_core::{
 
 const HELP: &str = "Usage:
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
+  brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
 
 Import previews changes by default. Backup uses an authenticated Proton Drive CLI.
@@ -27,6 +29,18 @@ async fn main() -> Result<()> {
     match command.to_str() {
         Some("--help" | "-h") => println!("{HELP}"),
         Some("import") => import(args)?,
+        Some("plan") => {
+            let (catalog, root, previous) = match args {
+                [catalog, root] => (catalog, root, None),
+                [catalog, root, previous] => (catalog, root, Some(previous)),
+                _ => bail!("{HELP}"),
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            let previous = previous
+                .map(|path| store::read_json(Path::new(path)))
+                .transpose()?;
+            plan::show(&catalog, Path::new(root), previous)?;
+        }
         Some("backup") => {
             let (catalog, shared, private) = match args {
                 [catalog, shared] => (catalog, shared, "/my-files/Fallout76_Private_Archive"),

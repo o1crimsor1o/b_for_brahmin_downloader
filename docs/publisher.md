@@ -32,6 +32,22 @@ Pass `--root /path/to/mods` if the export points to a different machine or
 mount. Applying an import requires resolving missing files, possible duplicate
 entries, and shared filename conflicts.
 
+## Preview public changes
+
+Use the current published manifest as the baseline. Omit it for the initial
+publish. The plan checks selected local files against their catalog hashes,
+rejects destination collisions, and reports new uploads, replacements,
+archive candidates, and the total upload bytes.
+
+```sh
+cargo run --locked -p brahmin-admin -- plan admin_catalog.json /path/to/mods \
+  ./fallout76_mods_versions.json
+```
+
+Shared mods with selected files need a version. Re-import files changed since
+the catalog scan and rerun the plan. This preview uses local inputs only.
+Live Drive state, archived copies, and remote writes are handled separately.
+
 ## Back up the private catalog
 
 Install and authenticate the Proton Drive CLI as described in the
@@ -43,5 +59,5 @@ cargo run --locked -p brahmin-admin -- backup admin_catalog.json \
   /my-files/Fallout76_Public /my-files/Fallout76_Private_Archive
 ```
 
-The publisher currently supports import preview, catalog writes, and manual
-backup. Public publishing and private restore are pending.
+The publisher currently supports import preview, catalog writes, sync planning, and
+manual backup. Public publishing and private restore are pending.
