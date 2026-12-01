@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.14.3**.
+Current workspace version **0.15.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -55,7 +55,8 @@ the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
 In the publisher's **Add mod** or **Edit mod** form, enter a mod name and
 choose **Search Nexus Mods** (**S** in the TUI). The app queries Nexus Mods
 directly and shows up to six Fallout 76 results without a key. Choose
-a result and **Save mod** to keep the URL. **Search in browser** (**W**
+a result to fill the URL or also copy the Nexus name and version, then
+choose **Save mod**. **Search in browser** (**W**
 in the TUI) opens DuckDuckGo. [Optional personal Nexus Mods key](docs/publisher.md#optional-personal-nexus-mods-key)
 
 ## Build with Make

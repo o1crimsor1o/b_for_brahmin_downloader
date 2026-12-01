@@ -8,6 +8,7 @@ use serde_json::json;
 pub struct Hit {
     pub title: String,
     pub url: String,
+    pub version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +31,7 @@ struct ModPage {
 struct Mod {
     mod_id: u64,
     name: String,
+    version: Option<String>,
 }
 
 pub enum Outcome {
@@ -58,7 +60,7 @@ pub async fn search(name: &str, in_browser: bool) -> Result<Outcome> {
           mods(count: 6, filter: {
             gameDomainName: [{value: \"fallout76\", op: EQUALS}],
             nameStemmed: [{value: $name, op: MATCHES}]
-          }) { nodes { modId name } }
+          }) { nodes { modId name version } }
         }",
             "variables": { "name": name }
         }));
@@ -119,6 +121,10 @@ fn nexus_hits(mods: Vec<Mod>) -> Vec<Hit> {
         .take(6)
         .map(|entry| Hit {
             title: entry.name,
+            version: entry
+                .version
+                .map(|version| version.trim().to_owned())
+                .filter(|version| !version.is_empty()),
             url: format!("https://www.nexusmods.com/fallout76/mods/{}", entry.mod_id),
         })
         .collect()
@@ -133,9 +139,9 @@ mod tests {
         let payload: Response = serde_json::from_value(json!({
             "data": { "mods": { "nodes": [
                 {"modId": 0, "name": "Invalid"},
-                {"modId": 2, "name": "First"},
+                {"modId": 2, "name": "First", "version": " 2.1-beta "},
                 {"modId": 2, "name": "Duplicate"},
-                {"modId": 15, "name": "Second"},
+                {"modId": 15, "name": "Second", "version": null},
                 {"modId": 4, "name": "Third"},
                 {"modId": 6, "name": "Fourth"},
                 {"modId": 8, "name": "Fifth"},
@@ -146,7 +152,9 @@ mod tests {
         let hits = nexus_hits(payload.data.context("missing data")?.mods.nodes);
         assert_eq!(hits.len(), 6);
         assert_eq!(hits[0].url, "https://www.nexusmods.com/fallout76/mods/2");
+        assert_eq!(hits[0].version.as_deref(), Some("2.1-beta"));
         assert_eq!(hits[1].title, "Second");
+        assert_eq!(hits[1].version, None);
         assert_eq!(hits[5].title, "Sixth");
         Ok(())
     }

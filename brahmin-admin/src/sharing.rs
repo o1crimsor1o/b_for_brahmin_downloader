@@ -46,7 +46,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Find a Nexus Mods link",
-        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). Choose Use link or press a result number (1–6) to fill the URL. Save mod to keep it.",
+        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). Choose Use link only or Use Nexus details to fill the name, listed version and URL. In the TUI, press M to switch modes and 1–6 to select. Confirm the version matches your local files before saving.",
     ),
     (
         "Search options",
@@ -129,6 +129,8 @@ struct Picker {
     nexus_url: String,
     nexus_hits: Vec<nexus_search::Hit>,
     #[cfg(feature = "tui")]
+    use_nexus_details: bool,
+    #[cfg(feature = "tui")]
     field: Option<ModField>,
     status: String,
     #[cfg(feature = "tui")]
@@ -162,6 +164,27 @@ impl Choice {
 }
 
 impl Picker {
+    fn use_nexus_result(&mut self, index: usize, details: bool) {
+        let Some(hit) = self.nexus_hits.get(index) else {
+            return;
+        };
+        self.nexus_url.clone_from(&hit.url);
+        if details {
+            self.name.clone_from(&hit.title);
+            if let Some(version) = &hit.version {
+                self.version.clone_from(version);
+                self.status =
+                    "Nexus Mods details filled. Confirm the version matches your local files."
+                        .into();
+            } else {
+                self.status = "Name and URL filled. Nexus Mods supplied no version.".into();
+            }
+        } else {
+            self.status = "Nexus Mods URL filled. Save mod to keep it.".into();
+        }
+        self.nexus_hits.clear();
+    }
+
     fn is_mod(&self) -> bool {
         !matches!(self.mode, PickerMode::Upload)
     }
@@ -405,6 +428,8 @@ impl Sharing {
             nexus_url,
             nexus_hits: Vec::new(),
             #[cfg(feature = "tui")]
+            use_nexus_details: false,
+            #[cfg(feature = "tui")]
             field: None,
             status,
             #[cfg(feature = "tui")]
@@ -508,6 +533,10 @@ impl Sharing {
         }
         let name = name.to_owned();
         picker.nexus_hits.clear();
+        #[cfg(feature = "tui")]
+        {
+            picker.use_nexus_details = false;
+        }
         picker.status = "Searching for Fallout 76 mods…".into();
         self.start(
             "Search Nexus Mods",
@@ -962,14 +991,14 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 if !picker.nexus_hits.is_empty() {
                     match key.code {
                         KeyCode::Esc => picker.nexus_hits.clear(),
+                        KeyCode::Char('m' | 'M') => {
+                            picker.use_nexus_details = !picker.use_nexus_details
+                        }
                         KeyCode::Char(number @ '1'..='6') => {
-                            if let Some(hit) = picker.nexus_hits.get((number as u8 - b'1') as usize)
-                            {
-                                picker.nexus_url.clone_from(&hit.url);
-                                picker.nexus_hits.clear();
-                                picker.status =
-                                    "Nexus Mods URL filled. Save mod to keep it.".into();
-                            }
+                            picker.use_nexus_result(
+                                (number as u8 - b'1') as usize,
+                                picker.use_nexus_details,
+                            );
                         }
                         _ => {}
                     }
@@ -1153,9 +1182,12 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             let hits = picker.nexus_hits.iter().enumerate().map(|(index, hit)| {
                 let id = hit.url.rsplit('/').next().unwrap_or_default();
                 format!(
-                    "{}  {}  ·  #{id}",
+                    "{}  {}  ·  {}  ·  #{id}",
                     index + 1,
-                    presentation::terminal_text(&hit.title)
+                    presentation::terminal_text(&hit.title),
+                    presentation::terminal_text(
+                        hit.version.as_deref().unwrap_or("Version unavailable")
+                    )
                 )
             });
             frame.render_widget(
@@ -1163,7 +1195,11 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 list,
             );
             frame.render_widget(
-                Paragraph::new("1–6 Use link    Esc Back to mod editor"),
+                Paragraph::new(if picker.use_nexus_details {
+                    "1–6 Use name, version and link    M Link only    Esc Back"
+                } else {
+                    "1–6 Use link only    M Include name and version    Esc Back"
+                }),
                 footer,
             );
             return;
@@ -1570,19 +1606,25 @@ impl eframe::App for Desktop {
                 egui::ScrollArea::vertical()
                     .id_salt("nexus_search_results")
                     .show(ui, |ui| {
-                        for hit in &picker.nexus_hits {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Use link").clicked() {
-                                    selected = Some(hit.url.clone());
-                                }
-                                ui.hyperlink_to(&hit.title, &hit.url);
+                        for (index, hit) in picker.nexus_hits.iter().enumerate() {
+                            ui.push_id(index, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.hyperlink_to(&hit.title, &hit.url);
+                                    ui.label(
+                                        hit.version.as_deref().unwrap_or("Version unavailable"),
+                                    );
+                                    if ui.button("Use link only").clicked() {
+                                        selected = Some((index, false));
+                                    }
+                                    if ui.button("Use Nexus details").clicked() {
+                                        selected = Some((index, true));
+                                    }
+                                });
                             });
                         }
                     });
-                if let Some(url) = selected {
-                    picker.nexus_url = url;
-                    picker.nexus_hits.clear();
-                    picker.status = "Nexus Mods URL filled. Save mod to keep it.".into();
+                if let Some((index, details)) = selected {
+                    picker.use_nexus_result(index, details);
                 }
                 return;
             }

@@ -84,8 +84,12 @@ token, fragment, and separate password redacted.
 
 In **Add mod** or **Edit mod**, enter a mod name and choose **Search Nexus
 Mods** or press **S** in the TUI. The publisher searches Nexus Mods directly
-and shows up to six Fallout 76 results without a key. Choose **Use link**
-or press the result number (**1–6**) in the TUI, then choose **Save mod**.
+and shows up to six Fallout 76 results without a key. Each result shows
+the version listed on the Nexus page when available. Choose **Use link only**
+to fill the URL, or **Use Nexus details** to also fill the name and version.
+In the TUI, press **M** to switch modes and **1–6** to select. Verify the
+version against the local files before choosing **Save mod**. A result
+without a version leaves the existing version in the editor.
 
 **Search in browser** (**W** in the TUI) opens a filtered DuckDuckGo search
 using `xdg-open`. Copy the page URL into the editor and save the mod.
