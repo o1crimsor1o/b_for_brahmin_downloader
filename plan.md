@@ -58,6 +58,14 @@ metadata. Track unresolved upstream crypto advisories in the
 Bump the shared Cargo workspace version for each milestone or patch.
 Use a minor bump for features and a patch bump for fixes.
 
+## Saved profiles and downloader presets
+
+Export a saved profile from B for Brahmin, then preview and apply it in the
+publisher. A preset references enabled mods in their saved load order. Re-import
+updates its membership and order while preserving catalog share selections.
+The source library path and download destination can differ. The publisher
+hashes the source and uploads it under the destination basename.
+
 ## 1. Architecture Overview & Tech Stack
 
 ### Chosen Tech Stack (Rust Workspace)

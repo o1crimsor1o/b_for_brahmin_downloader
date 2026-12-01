@@ -138,16 +138,16 @@ async fn publish(
         "catalog contains no selected shared files"
     );
     manifest.last_updated = last_updated.to_owned();
-    plan::validate_sources(&manifest, &root)?;
+    plan::validate_sources(catalog, &manifest, &root)?;
 
     let files: Vec<_> = manifest
         .mods
         .iter()
-        .flat_map(|entry| &entry.files)
+        .flat_map(|entry| entry.files.iter().map(|file| (entry.id.as_str(), file)))
         .collect();
     let expected: BTreeSet<_> = files
         .iter()
-        .map(|file| file.path.as_str())
+        .map(|(_, file)| file.path.as_str())
         .chain(extras.iter().map(|file| file.remote_path.as_str()))
         .collect();
     let existing = backend.list_shared_folder(share_url).await?;
@@ -178,13 +178,13 @@ async fn publish(
         .map(|(previous, _)| merge_additions(&manifest, previous))
         .transpose()?;
     let existing: BTreeSet<_> = existing.iter().map(|entry| entry.path.as_str()).collect();
-    for file in &files {
+    for (_, file) in &files {
         if existing.contains(file.path.as_str()) {
             verify_remote(backend, share_url, &file.path, &file.sha256).await?;
         }
     }
 
-    for file in &files {
+    for (id, file) in &files {
         if existing.contains(file.path.as_str()) {
             continue;
         }
@@ -192,13 +192,17 @@ async fn publish(
             .path
             .rsplit_once('/')
             .context("expected a mod subfolder")?;
-        let source = root.join(&file.filename);
+        let source = root.join(plan::source_path(catalog, id, &file.filename)?);
         let canonical_source = source.canonicalize()?;
         ensure!(
             canonical_source == source,
             "source {source:?} traverses a symbolic link"
         );
-        let snapshot = VerifiedSnapshot::create(&canonical_source, &file.sha256, file.size_bytes)?;
+        let name = Path::new(&file.filename)
+            .file_name()
+            .context("expected an upload filename")?;
+        let snapshot =
+            VerifiedSnapshot::create_named(&canonical_source, name, &file.sha256, file.size_bytes)?;
         backend
             .upload_file(
                 &snapshot.path,
@@ -516,12 +520,14 @@ mod tests {
     async fn retries_an_incomplete_bundle_and_uploads_the_manifest_last() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut files = BTreeMap::new();
-        for filename in ["test.ba2", "test.ini"] {
-            std::fs::write(root.path().join(filename), filename)?;
+        std::fs::create_dir(root.path().join("library"))?;
+        for (filename, source) in [("test.ba2", None), ("test.ini", Some("library/local.ini"))] {
+            std::fs::write(root.path().join(source.unwrap_or(filename)), filename)?;
             let (sha256, size_bytes) = hash_reader(filename.as_bytes())?;
             files.insert(
                 filename.to_owned(),
                 CatalogFile {
+                    source: source.map(str::to_owned),
                     sha256,
                     size_bytes,
                     upload: true,
@@ -587,6 +593,7 @@ mod tests {
         let remote_manifest: Manifest =
             serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
         assert_eq!(remote_manifest.mods[0].files.len(), 2);
+        assert_eq!(drive.files.borrow()["mods/test.ini"], b"test.ini");
         assert_eq!(
             remote_manifest.presets[1].mod_ids,
             Some(vec!["test".into()])
@@ -611,6 +618,7 @@ mod tests {
         entry.files.insert(
             added.to_owned(),
             CatalogFile {
+                source: None,
                 sha256,
                 size_bytes,
                 upload: true,

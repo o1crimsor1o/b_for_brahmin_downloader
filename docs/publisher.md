@@ -52,7 +52,9 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 4. Choose **Apply**. In the TUI, use **Tab** or the arrow keys to select a
    field, **Ctrl+U** to clear it, **Enter** to apply, or **Esc** to cancel.
 
-Both interfaces open Settings if no Viewer link is configured. The TUI
+Desktop Settings and editor fields use larger type and taller boxes. Link
+and path fields expand with the window. Both interfaces open Settings if no
+Viewer link is configured. The TUI
 highlights **Viewer link**. Use your terminal's Paste command as soon as you see
 **Editing → Viewer link**. The link is visible so you can verify what was pasted.
 
@@ -109,6 +111,24 @@ brahmin-admin-gui
 The TUI accepts the same environment variable. Restart the publisher after
 changing the key. The downloader uses the published Nexus Mods URLs and
 needs no key.
+
+## Import a saved profile
+
+In B for Brahmin, open Profiles and choose **Export profile for publisher…**
+or press **X** on the saved profile in its TUI. In the publisher, choose
+**Import profile…** or press **X** from the upload list. Enter the path to
+`b_for_brahmin_export.json`, preview the preset order and catalog changes, then
+choose **Apply import**. The publisher reads files from its configured mod
+directory. Use the same library layout as the exporting app.
+
+Re-importing a profile updates the preset's enabled membership and order.
+Existing share and file selections stay in effect. Newly cataloged mods
+without a version show `Unknown`. Use **Upload & publish** to put the preset
+online. Include selected files when the preset references new public mods.
+
+To preview from the command line, use
+`brahmin-admin import admin_catalog.json b_for_brahmin_export.json --preset`.
+Add `--apply` to save the previewed changes.
 
 ## Import a catalog
 

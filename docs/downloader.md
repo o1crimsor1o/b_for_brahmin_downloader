@@ -63,6 +63,9 @@ for mods. Press **Enter** to download the selected mod.
 
 ## Settings and Error log
 
+Desktop Settings fields use larger text and give long links and paths room
+to expand with the window.
+
 Open **Help** in the GUI or press **H** from the TUI catalog for a walkthrough
 of connecting to the share, browsing presets, refreshing the catalog, and
 downloading.

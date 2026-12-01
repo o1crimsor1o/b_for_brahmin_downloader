@@ -36,19 +36,19 @@ root. It returns a candidate catalog plus added, updated, and unchanged mod IDs,
 missing files, filtered Bethesda archives, and filename-based match suggestions.
 The preview reads local files and leaves the current catalog untouched.
 
-Existing entries match by stable mod ID. Re-import preserves existing share
+Existing entries match by stable mod ID or a unique name and destination match. Re-import preserves existing share
 flags and file-level upload and update policies. Missing optional metadata
 preserves catalog values. Existing files remain in the candidate when absent
 from the export or unavailable on disk. For new files, explicit config entries
 default to `install_if_missing` and unspecified kinds use the `.json` and `.ini`
 extensions as a fallback.
 
-Publisher integration should let the maintainer review missing files and resolve
-match suggestions before accepting a candidate. Call
-`ImportPreview::validate_shared_destinations` after editing share and upload
-choices. The preview library currently leaves persistence, profile-to-preset
-mapping, and publishing to subsequent milestones. Keep `admin_catalog.json`
-private because it includes unshared entries.
+The publisher checks missing files, match suggestions, and shared destinations
+before saving an import. `BrahminExport::stage_profile` adds or updates a preset
+using the enabled mods and their exported load order. An export file's optional
+`destination` controls the install path. When it differs from the library path,
+the private catalog records that library path as `source`.
+Keep `admin_catalog.json` private because it includes unshared entries.
 
 ## Proton Drive transport
 

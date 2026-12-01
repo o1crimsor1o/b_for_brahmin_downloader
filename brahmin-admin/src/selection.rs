@@ -171,6 +171,7 @@ pub fn save_mod(catalog_path: &Path, root: &Path, edit: ModEdit<'_>) -> Result<A
             attachments.push((
                 path.clone(),
                 CatalogFile {
+                    source: None,
                     sha256: file.sha256,
                     size_bytes: file.size_bytes,
                     upload: true,
@@ -209,7 +210,7 @@ pub fn export_catalog_manifest(
 ) -> Result<PathBuf> {
     let (mut manifest, _) = plan::prepare(catalog, None)?;
     let root = root.canonicalize().context("opening the mods directory")?;
-    plan::validate_sources(&manifest, &root)?;
+    plan::validate_sources(catalog, &manifest, &root)?;
     manifest.last_updated = timestamp()?;
     let output = catalog_path.with_file_name(MANIFEST_FILENAME);
     ensure!(

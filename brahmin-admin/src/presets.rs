@@ -119,7 +119,7 @@ impl Draft {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Editor {
     draft: Option<Draft>,
     selected: usize,
@@ -135,6 +135,31 @@ impl Editor {
 
     pub fn pending(&self) -> Option<&Draft> {
         self.draft.as_ref().filter(|draft| draft.pending())
+    }
+
+    pub fn rebase(&mut self, catalog: &AdminCatalog) -> Result<()> {
+        let Some(draft) = self.pending() else {
+            self.discard(catalog);
+            return Ok(());
+        };
+        let mut rebased = Draft::new(catalog);
+        for (id, _) in draft.changes() {
+            let current = catalog.mod_lists.get(id);
+            let edited = draft.lists.get(id);
+            ensure!(
+                current == draft.original.get(id) || current == edited,
+                "The import changes a preset with pending edits. Publish or undo those edits before applying."
+            );
+            if let Some(list) = edited {
+                rebased.lists.insert(id.to_owned(), list.clone());
+            } else {
+                rebased.lists.remove(id);
+            }
+        }
+        let mut updated = catalog.clone();
+        rebased.apply(&mut updated)?;
+        self.draft = Some(rebased);
+        Ok(())
     }
 
     pub fn discard(&mut self, catalog: &AdminCatalog) {
@@ -215,8 +240,11 @@ impl Editor {
         let mut result = Ok(());
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Preset name");
-            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(180.0))
-                .labelled_by(label.id);
+            ui.add(
+                brahmin_core::presentation::gui_text_input(&mut self.name)
+                    .desired_width(ui.available_width().min(320.0)),
+            )
+            .labelled_by(label.id);
             if ui
                 .add_enabled(
                     !self.name.trim().is_empty(),
@@ -311,7 +339,7 @@ impl Editor {
 }
 
 #[cfg(feature = "tui")]
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct TerminalEditor {
     member: usize,
     members_focused: bool,

@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use brahmin_core::integrity::HashingWriter;
 
-/// Keep the verified bytes and their original basename until the CLI returns.
+/// Keep the verified bytes under the destination basename until the CLI returns.
 pub struct VerifiedSnapshot {
     _staging: tempfile::TempDir,
     pub path: PathBuf,
@@ -15,6 +15,20 @@ pub struct VerifiedSnapshot {
 
 impl VerifiedSnapshot {
     pub fn create(source: &Path, expected_hash: &str, expected_size: u64) -> Result<Self> {
+        let name = source.file_name().context("expected an upload filename")?;
+        Self::create_named(source, name, expected_hash, expected_size)
+    }
+
+    pub fn create_named(
+        source: &Path,
+        name: &std::ffi::OsStr,
+        expected_hash: &str,
+        expected_size: u64,
+    ) -> Result<Self> {
+        ensure!(
+            Path::new(name).file_name() == Some(name),
+            "expected a single upload filename"
+        );
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(target_os = "linux")]
@@ -31,9 +45,7 @@ impl VerifiedSnapshot {
         );
 
         let staging = crate::store::private_staging()?;
-        let path = staging
-            .path()
-            .join(source.file_name().context("expected an upload filename")?);
+        let path = staging.path().join(name);
         let mut writer = HashingWriter::new(File::create(&path)?);
         let size = io::copy(
             &mut input.take(expected_size.saturating_add(1)),

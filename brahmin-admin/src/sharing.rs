@@ -25,7 +25,9 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::{extra, nexus_search, presets, publish, remote, selection, setup, store};
+use crate::{
+    extra, nexus_search, presets, profile_import, publish, remote, selection, setup, store,
+};
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -34,7 +36,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Fill in Settings (S in the terminal)",
-        "Paste that link into Proton Drive Viewer link. Leave Share password blank unless you added a separate password in Proton Drive. Public Drive folder is the path to the same folder in your account, for example /my-files/Fallout76_Public. Choose Apply (Enter). Changes stay in this session.",
+        "Paste that link into the Proton Drive Viewer link field. Leave Share password blank unless you added a separate password in Proton Drive. Public Drive folder is the path to the same folder in your account, for example /my-files/Fallout76_Public. Choose Apply (Enter). Changes stay in this session.",
     ),
     (
         "Sign in to upload",
@@ -55,6 +57,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "Search options",
         "The app searches Nexus Mods directly and shows up to six results without a key. To use a personal Nexus Mods key, set NEXUS_MODS_API_KEY in your private launch environment. Search in browser (W in the terminal) opens DuckDuckGo.",
+    ),
+    (
+        "Import a saved profile",
+        "Choose Import profile (X in the terminal), enter the path to b_for_brahmin_export.json, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
     ),
     (
         "Manage downloader presets",
@@ -78,6 +84,10 @@ struct Sharing {
     upload_picker: Option<Picker>,
     view: View,
     presets: presets::Editor,
+    profile_path: String,
+    profile_preview: Option<profile_import::Proposal>,
+    #[cfg(feature = "tui")]
+    profile_scroll: u16,
     remote: Option<remote::Inventory>,
     trash_target: Option<remote::TrashTarget>,
     #[cfg(feature = "tui")]
@@ -96,6 +106,7 @@ struct Sharing {
 enum View {
     Upload,
     Presets,
+    ProfileImport,
     Remote,
 }
 
@@ -343,6 +354,10 @@ impl Sharing {
             upload_picker: None,
             view: View::Upload,
             presets: presets::Editor::default(),
+            profile_path: "b_for_brahmin_export.json".into(),
+            profile_preview: None,
+            #[cfg(feature = "tui")]
+            profile_scroll: 0,
             remote: None,
             trash_target: None,
             #[cfg(feature = "tui")]
@@ -632,6 +647,60 @@ impl Sharing {
         self.upload_mods().next().is_some() || !self.state.extra_files.is_empty()
     }
 
+    fn open_profile_import(&mut self) {
+        self.profile_preview = None;
+        #[cfg(feature = "tui")]
+        {
+            self.profile_scroll = 0;
+        }
+        self.view = View::ProfileImport;
+    }
+
+    fn preview_profile(&mut self) {
+        #[cfg(feature = "tui")]
+        {
+            self.profile_scroll = 0;
+        }
+        self.profile_preview = match profile_import::Proposal::read(
+            &self.catalog,
+            Path::new(self.profile_path.trim()),
+            &self.root,
+        ) {
+            Ok(proposal) => Some(proposal),
+            Err(error) => {
+                self.status = self
+                    .errors
+                    .record("Preview profile import", &error, &self.access);
+                None
+            }
+        };
+    }
+
+    fn apply_profile(&mut self) {
+        let Some(proposal) = &self.profile_preview else {
+            return;
+        };
+        let mut presets = self.presets.clone();
+        match presets
+            .rebase(proposal.catalog())
+            .and_then(|()| proposal.apply(&self.catalog))
+        {
+            Ok(catalog) => {
+                self.state = catalog;
+                self.presets = presets;
+                self.profile_preview = None;
+                self.view = View::Upload;
+                self.status =
+                    "Profile imported. Upload & publish to update the public catalog.".into();
+            }
+            Err(error) => {
+                self.status = self
+                    .errors
+                    .record("Apply profile import", &error, &self.access)
+            }
+        }
+    }
+
     fn open_presets(&mut self) {
         match store::load_or_create_catalog(&self.catalog) {
             Ok(catalog) => {
@@ -694,8 +763,12 @@ impl Sharing {
         self.remote = Some(inventory);
     }
 
+    fn can_publish_presets(&self) -> bool {
+        self.presets.pending().is_some() || !self.state.mod_lists.is_empty()
+    }
+
     fn can_publish(&self) -> bool {
-        self.presets.pending().is_some() || self.has_upload_files()
+        self.can_publish_presets() || self.has_upload_files()
     }
 
     fn generate(&mut self) {
@@ -899,6 +972,24 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 continue;
             }
             let event = event::read()?;
+            if matches!(screen, Screen::Main) && app.view == View::ProfileImport {
+                match (&app.profile_preview, &event) {
+                    (None, Event::Key(key)) if key.code == KeyCode::Esc => app.view = View::Upload,
+                    (None, Event::Key(key)) if key.code == KeyCode::Enter => app.preview_profile(),
+                    (None, _) => presentation::edit_text(&mut app.profile_path, event),
+                    (Some(preview), Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                        if key.code == KeyCode::Enter && preview.can_apply() {
+                            app.apply_profile();
+                        } else if presentation::document_key(&mut app.profile_scroll, key.code, 'e')
+                        {
+                            app.profile_preview = None;
+                            app.profile_scroll = 0;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if let Event::Key(key) = &event
                 && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
             {
@@ -1051,10 +1142,10 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 }
             } else if upload_confirmed {
                 upload_confirmed = false;
-                let presets_pending = app.presets.pending().is_some();
+                let can_publish_presets = app.can_publish_presets();
                 match key.code {
-                    KeyCode::Char('y' | 'Y') => app.upload(!presets_pending),
-                    KeyCode::Char('a' | 'A') if presets_pending && app.has_upload_files() => {
+                    KeyCode::Char('y' | 'Y') => app.upload(!can_publish_presets),
+                    KeyCode::Char('a' | 'A') if can_publish_presets && app.has_upload_files() => {
                         app.upload(true)
                     }
                     _ => {}
@@ -1093,6 +1184,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('g') => app.generate(),
                     KeyCode::Char('c' | 'C') => app.check_setup(),
                     KeyCode::Char('p' | 'P') => app.open_presets(),
+                    KeyCode::Char('x' | 'X') => app.open_profile_import(),
                     KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
                     KeyCode::Char('u' | 'U') if app.can_publish() => {
                         upload_confirmed = app.prepare_upload(&mut screen);
@@ -1169,6 +1261,39 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         return;
     }
     let controls = match app.view {
+        View::ProfileImport => {
+            let (text, controls) = if let Some(preview) = &app.profile_preview {
+                (
+                    preview
+                        .lines
+                        .iter()
+                        .map(|line| presentation::terminal_text(line))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    if preview.can_apply() {
+                        "↑↓ / PgUp PgDn Scroll    Enter Apply import    Esc Edit path"
+                    } else {
+                        "↑↓ / PgUp PgDn Scroll    Esc Edit path"
+                    },
+                )
+            } else {
+                (
+                    format!(
+                        "Profile export path\n{}",
+                        presentation::terminal_text(&app.profile_path)
+                    ),
+                    "Enter Preview    Esc Back",
+                )
+            };
+            frame.render_widget(
+                Paragraph::new(text)
+                    .block(Block::bordered().title("Import profile"))
+                    .wrap(Wrap { trim: false })
+                    .scroll((app.profile_scroll, 0)),
+                list,
+            );
+            Some(controls)
+        }
         View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
         View::Remote => {
             if let Some(target) = &app.trash_target {
@@ -1421,7 +1546,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             &mut app.upload_selection,
         );
     }
-    let keys = if confirm && pending > 0 {
+    let keys = if confirm && app.can_publish_presets() {
         if app.has_upload_files() {
             "Y Publish presets only    A Publish presets and selected files    Esc Cancel"
         } else {
@@ -1430,7 +1555,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "P Presets    R Show remote    U Upload & publish    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
+        "P Presets    X Import profile    R Show remote    U Upload & publish    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -1603,6 +1728,48 @@ impl eframe::App for Desktop {
             Screen::Main => {}
         }
         match app.view {
+            View::ProfileImport => {
+                ui.heading("Import profile");
+                let label = ui.label("Profile export path");
+                if ui
+                    .add(
+                        presentation::gui_text_input(&mut app.profile_path)
+                            .desired_width(ui.available_width().min(720.0)),
+                    )
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    app.profile_preview = None;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Back to upload list").clicked() {
+                        app.view = View::Upload;
+                        app.profile_preview = None;
+                    }
+                    if ui.button("Preview import").clicked() {
+                        app.preview_profile();
+                    }
+                    if ui
+                        .add_enabled(
+                            app.profile_preview
+                                .as_ref()
+                                .is_some_and(profile_import::Proposal::can_apply),
+                            egui::Button::new("Apply import"),
+                        )
+                        .clicked()
+                    {
+                        app.apply_profile();
+                    }
+                });
+                if let Some(preview) = &app.profile_preview {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for line in &preview.lines {
+                            ui.label(line);
+                        }
+                    });
+                }
+                return;
+            }
             View::Presets => {
                 if ui.button("Back to upload list").clicked() {
                     app.view = View::Upload;
@@ -1691,6 +1858,7 @@ impl eframe::App for Desktop {
                 } else {
                     "Add mod"
                 });
+                let field_width = (ui.available_width() - 160.0).max(140.0);
                 egui::Grid::new("mod_fields")
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
@@ -1699,21 +1867,21 @@ impl eframe::App for Desktop {
                                 "Mod name",
                                 &mut picker.name,
                                 "Uses first selected filename if blank",
-                                300.0,
+                                720.0,
                             ),
-                            ("Version", &mut picker.version, "e.g. 1.0.0", 120.0),
+                            ("Version", &mut picker.version, "e.g. 1.0.0", 240.0),
                             (
                                 "Nexus Mods URL",
                                 &mut picker.nexus_url,
                                 "https://www.nexusmods.com/…",
-                                300.0,
+                                720.0,
                             ),
                         ] {
                             let label = ui.label(label);
                             ui.add(
-                                egui::TextEdit::singleline(value)
+                                presentation::gui_text_input(value)
                                     .hint_text(hint)
-                                    .desired_width(width),
+                                    .desired_width(field_width.min(width)),
                             )
                             .labelled_by(label.id);
                             ui.end_row();
@@ -1859,6 +2027,10 @@ impl eframe::App for Desktop {
 
         ui.add_enabled_ui(app.task.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
+                if ui.button("Import profile…").clicked() {
+                    *confirm = false;
+                    app.open_profile_import();
+                }
                 if ui.button("Presets…").clicked() {
                     *confirm = false;
                     app.open_presets();
@@ -1896,7 +2068,7 @@ impl eframe::App for Desktop {
             if *confirm {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Publish to {}?", app.drive));
-                    if app.presets.pending().is_some() {
+                    if app.can_publish_presets() {
                         if ui.button("Publish presets only").clicked() {
                             app.upload(false);
                             *confirm = false;

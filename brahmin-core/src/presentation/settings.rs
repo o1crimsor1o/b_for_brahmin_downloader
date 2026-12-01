@@ -208,6 +208,14 @@ pub fn document_key(scroll: &mut u16, key: crossterm::event::KeyCode, back: char
 }
 
 #[cfg(feature = "gui")]
+pub fn gui_text_input(value: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value)
+        .font(egui::FontId::proportional(20.0))
+        .margin(egui::Margin::symmetric(10, 7))
+        .min_size(egui::vec2(0.0, 40.0))
+}
+
+#[cfg(feature = "gui")]
 impl SettingsForm {
     /// Returns true when the user requests to apply this draft.
     pub fn gui(&mut self, ui: &mut egui::Ui) -> bool {
@@ -216,18 +224,18 @@ impl SettingsForm {
         ui.label(SESSION_HELP);
         ui.label("Proton Drive Viewer link");
         ui.add(
-            egui::TextEdit::singleline(&mut self.access.link)
+            gui_text_input(&mut self.access.link)
                 .password(!self.show_viewer_link)
-                .desired_width(520.0),
+                .desired_width(ui.available_width().min(720.0)),
         );
         ui.label("Share password (only if set separately in Proton Drive)");
         ui.add(
-            egui::TextEdit::singleline(&mut self.access.password)
+            gui_text_input(&mut self.access.password)
                 .password(true)
-                .desired_width(520.0),
+                .desired_width(ui.available_width().min(720.0)),
         );
         ui.label(self.label);
-        ui.add(egui::TextEdit::singleline(&mut self.directory).desired_width(520.0));
+        ui.add(gui_text_input(&mut self.directory).desired_width(ui.available_width().min(720.0)));
         ui.label(self.help);
         ui.button("Apply").clicked()
     }

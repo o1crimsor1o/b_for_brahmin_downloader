@@ -6,6 +6,8 @@ mod nexus_search;
 mod plan;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod presets;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod profile_import;
 mod publish;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod remote;
@@ -32,7 +34,7 @@ const HELP: &str = "Usage:
   brahmin-admin gui [<catalog.json> <mod-directory>]
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
-  brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
+  brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--preset] [--apply]
   brahmin-admin generate-json <catalog.json> <mod-directory>
   brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
@@ -51,7 +53,10 @@ Search Nexus Mods works without a key. To use a personal Nexus Mods key,
 export NEXUS_MODS_API_KEY before launching the publisher.
 Search in browser opens DuckDuckGo.
 
-Import previews changes by default. Backup and restore use the authenticated Proton Drive CLI.
+Use Import profile (X in the TUI) to preview and apply a saved profile.
+On the CLI, --preset adds or updates a preset in saved load order.
+Import previews changes by default. Add --apply to save.
+Backup and restore use the authenticated Proton Drive CLI.
 The default backup directory is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
@@ -192,11 +197,16 @@ fn import(args: &[OsString]) -> Result<()> {
     };
     let mut options = options;
     let mut apply = false;
+    let mut preset = false;
     let mut root = None;
     while !options.is_empty() {
         match options {
             [flag, rest @ ..] if flag == "--apply" && !apply => {
                 apply = true;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--preset" && !preset => {
+                preset = true;
                 options = rest;
             }
             [flag, value, rest @ ..] if flag == "--root" && root.is_none() => {
@@ -213,7 +223,20 @@ fn import(args: &[OsString]) -> Result<()> {
         .transpose()?;
     let catalog = store::load_or_create_catalog(catalog_path)?;
     let export: BrahminExport = store::read_json(Path::new(export))?;
-    let preview = export.preview_import(&catalog, root)?;
+    let mut preview = export.preview_import(&catalog, root)?;
+    if preset {
+        let change = export.stage_profile(&mut preview)?;
+        println!("Preset {:?}", change.name);
+        for (index, id) in change.order.iter().enumerate() {
+            println!("  {}. {}", index + 1, preview.catalog.mods[id].name);
+        }
+        for id in &change.removed {
+            println!("  Removed from preset {id:?}");
+        }
+    }
+    for (source, target) in &preview.matched {
+        println!("  Matched {source:?} to {target:?}");
+    }
     println!(
         "{} added, {} updated, {} unchanged, {} missing files",
         preview.added.len(),

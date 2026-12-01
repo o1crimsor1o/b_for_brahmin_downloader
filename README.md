@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.16.1**.
+Current workspace version **0.17.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -30,9 +30,15 @@ The TUI opens Settings automatically if no Viewer link is configured.
 Paste into the highlighted field, press **Tab** to move, and press **Enter**
 to apply or **Esc** to return to the main screen.
 Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
-publishing or downloading, and troubleshooting.
+publishing or downloading, and troubleshooting. Desktop text fields use
+larger type and taller boxes, with extra room for links and paths.
 
 ## Publish and browse presets
+
+To publish a saved B-for-Brahmin profile, export it from Profiles in the mod
+manager. In the publisher, choose **Import profile…** (**X** in the TUI) to
+preview the enabled mods in saved order and apply them as a downloader preset.
+[Profile import guide](docs/publisher.md#import-a-saved-profile)
 
 Keep each mod's metadata in the master list in `admin_catalog.json`.
 In the publisher, use **Add mod** to create a record. To reopen it, choose

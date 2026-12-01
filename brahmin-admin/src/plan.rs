@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     catalog::AdminCatalog,
     integrity::hash_reader,
-    manifest::{Manifest, ManifestFile, Mod, Preset, validate_destinations},
+    manifest::{Manifest, ManifestFile, Mod, Preset, is_relative_path, validate_destinations},
 };
 
 use crate::extra;
@@ -19,7 +19,7 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
         .context("opening local mods root")?;
     let extras = extra::prepare(catalog, mods_root)?;
     let (candidate, previous_files) = prepare(catalog, previous)?;
-    validate_sources(&candidate, &root)?;
+    validate_sources(catalog, &candidate, &root)?;
     let mut desired_paths = BTreeSet::new();
     let mut added = 0;
     let mut replaced = 0;
@@ -85,11 +85,22 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
     Ok(())
 }
 
-pub fn validate_sources(manifest: &Manifest, root: &Path) -> Result<()> {
+pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -> Result<&'a str> {
+    let file = catalog
+        .mods
+        .get(id)
+        .and_then(|entry| entry.files.get(filename))
+        .with_context(|| format!("Missing local source for {id:?}/{filename}"))?;
+    let path = file.source.as_deref().unwrap_or(filename);
+    ensure!(is_relative_path(path), "Invalid local source path {path:?}");
+    Ok(path)
+}
+
+pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path) -> Result<()> {
     ensure!(root.is_dir(), "local mods root must be a directory");
     for entry in &manifest.mods {
         for file in &entry.files {
-            let path = root.join(&file.filename);
+            let path = root.join(source_path(catalog, &entry.id, &file.filename)?);
             let source = path
                 .canonicalize()
                 .with_context(|| format!("resolving source {path:?}"))?;
