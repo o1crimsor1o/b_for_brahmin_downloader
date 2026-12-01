@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.14.0**.
+Current workspace version **0.14.1**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -36,8 +36,7 @@ publishing or downloading, and troubleshooting.
 
 Keep each mod's metadata in the master list in `admin_catalog.json`.
 In the publisher, use **Add mod** or **Edit mod** to manage metadata and
-attached files. **Search Nexus Mods** helps fill the mod's URL by name.
-**Select upload files** shows mod rows with expandable
+attached files. **Select upload files** shows mod rows with expandable
 file lists and a checkbox for the whole mod.
 Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
 deletions, and membership edits. **Upload & publish** can publish only
@@ -50,6 +49,16 @@ selected remote file to Proton Drive Trash.
 Choose a preset above the downloader's mod list. Use **Refresh catalog**
 (**R** in the terminal) to check for changes after the publisher updates
 the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
+
+## Search for Nexus Mods links
+
+In the publisher's **Add mod** or **Edit mod** form, enter a mod name and
+choose **Search Nexus Mods** (**S** in the TUI). Set
+`BRAVE_SEARCH_API_KEY` in the environment that launches the publisher to
+see up to six Fallout 76 results in the app. Choose a result to fill the
+URL and **Save mod** to keep it. Without a key, the app opens DuckDuckGo
+in your browser so you can copy the URL into the editor.
+[Set up the Brave key](docs/publisher.md#set-up-the-brave-search-key)
 
 ## Build with Make
 

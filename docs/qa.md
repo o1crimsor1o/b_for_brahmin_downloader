@@ -167,3 +167,14 @@ displayed the build target, profile, compiler, and Git revision in About.
 All 16 workspace tests passed, as did formatting and Clippy. Linux release
 variants were staged and both Windows downloader variants cross-compiled.
 Interactive GUI layout and native Windows interaction remain to verify.
+
+
+## Publisher Nexus Mods search
+
+Use a scratch catalog and a known Fallout 76 mod name. Launch once without
+`BRAVE_SEARCH_API_KEY`, choose **Search Nexus Mods**, and check that the
+default browser opens the filtered DuckDuckGo query. Then launch with an
+exported key, check that at most six distinct Fallout 76 mod pages appear,
+and select a result. Save and reopen the mod to confirm the URL persists.
+Keep the key out of test output, screenshots, and committed files.
+[Publisher key setup](publisher.md#set-up-the-brave-search-key)

@@ -46,7 +46,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Find a Nexus Mods link",
-        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). With BRAVE_SEARCH_API_KEY set, select one of up to six Fallout 76 results. Without a key, DuckDuckGo opens in your browser so you can copy the URL. Save mod to keep the link.",
+        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). Choose Use link or press a result number (1–6) to fill the URL. Save mod to keep it.",
+    ),
+    (
+        "Configure the Brave Search key",
+        "Create a key in the Brave Search API dashboard. Set BRAVE_SEARCH_API_KEY in a private local launch file and restart the publisher from that environment. With a key, you can choose from up to six results in the app. Without a key, DuckDuckGo opens in your browser for you to copy the link.",
     ),
     (
         "Manage downloader presets",

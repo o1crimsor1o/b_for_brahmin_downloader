@@ -80,6 +80,49 @@ from the TUI upload list or mod editor. The log keeps up to 30 recent
 errors in memory, with the configured Viewer link,
 token, fragment, and separate password redacted.
 
+## Find a Nexus Mods URL
+
+In **Add mod** or **Edit mod**, enter a mod name and choose **Search Nexus
+Mods** or press **S** in the TUI. Finish editing a text field before using
+the shortcut. The request includes the mod name and a Fallout 76 site
+filter. With a Brave key, the publisher shows up to six distinct Fallout 76
+mod pages. Choose **Use link** in the GUI or press the result number
+(**1–6**) in the TUI. The chosen page fills **Nexus Mods URL**. Choose
+**Save mod** to keep it.
+
+Without a key, the publisher opens DuckDuckGo in the default browser using
+`xdg-open`. Copy the Nexus Mods page URL into the editor and save the mod.
+
+### Set up the Brave Search key
+
+1. Create a Search API key in the Brave dashboard.
+   [Brave Search API quickstart](https://api-dashboard.search.brave.com/documentation/quickstart)
+2. Add an export to your existing private publisher launch file, or create
+   `~/.config/brahmin-admin/search.env` outside the repository. Use your key
+   in place of the placeholder.
+
+   ```sh
+   export BRAVE_SEARCH_API_KEY='your-brave-search-api-key'
+   ```
+
+3. Restrict access to the file and launch the publisher from the same shell.
+   The TUI binary accepts the same environment.
+
+   ```sh
+   chmod 600 ~/.config/brahmin-admin/search.env
+   . ~/.config/brahmin-admin/search.env
+   brahmin-admin-gui
+   ```
+
+If you use a desktop launcher, have its launch script source the private
+environment file before starting the publisher. A running publisher reads
+its launch environment, so restart it after changing the key. Keep the key
+out of the repo and catalog JSON. The downloader needs no search key.
+
+If the publisher opens DuckDuckGo unexpectedly, check that the key was
+exported before launch. If the error log reports an HTTP error from Brave,
+check the API key and the account's search quota.
+
 ## Import a catalog
 
 Run the import once to review the changes, then add `--apply` to save them.
@@ -209,19 +252,6 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
 5. Choose **Upload & publish** and confirm (**U**, then **Y** in the TUI).
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
-
-### Find a Nexus Mods URL
-
-In **Add mod** or **Edit mod**, enter the mod name and choose **Search Nexus
-Mods** or press **S** in the TUI. The search sends the mod name and a Fallout
-76 site filter to the search provider. With `BRAVE_SEARCH_API_KEY` set in
-the publisher's launch environment, the editor shows up to six distinct
-Fallout 76 mod pages. Choose **Use link** or press its result number in the
-TUI to fill the URL field, then choose **Save mod**. Keep the key in your
-local launch environment. [Brave Search API setup](https://api-dashboard.search.brave.com/documentation/quickstart)
-
-Without a key, **Search Nexus Mods** opens the filtered DuckDuckGo search
-in your default browser. Copy the mod page URL into the editor and save it.
 
 The upload command can add mods and attachments to a previously published manifest.
 Previously published entries are preserved. Clearing a selection affects
