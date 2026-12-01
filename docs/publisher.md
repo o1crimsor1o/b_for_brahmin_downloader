@@ -76,7 +76,7 @@ separate password. Start the publisher from that environment.
 
 The error log stays above the status bar. Scroll it with **PgUp** and **PgDn**
 in the TUI. To expand the log, choose **Error log** in the GUI or press **L**
-from the TUI upload list or bundle builder. The log keeps up to 30 recent
+from the TUI upload list or mod editor. The log keeps up to 30 recent
 errors in memory, with the configured Viewer link,
 token, fragment, and separate password redacted.
 
@@ -184,27 +184,25 @@ Run `brahmin-admin-gui` or `brahmin-admin-tui` to open the publisher. It uses
 `admin_catalog.json` in the working directory and the detected B-for-Brahmin
 library. If library detection finds no configured library, it uses the working
 directory. Pass both paths to override the defaults. The catalog is created when
-a selection or bundle is first saved.
+a selection or mod is first saved.
 
 ```sh
 brahmin-admin-gui admin_catalog.json /path/to/mods
 brahmin-admin-tui admin_catalog.json /path/to/mods
 ```
 
-1. Use **Select files or mods…** (**E** in the TUI) to check imported mods or
-   select standalone files from the mods directory and its subdirectories.
-   The GUI has checkboxes and a **Select / deselect** button. In the TUI,
-   use the arrow keys and **Enter**, **Space**, or **S**. Choose **Add to upload
-   list** (**A**) to save and return to the main screen.
-2. Use **New mod bundle…** (**B**) to combine local files into one downloadable
-   mod. Use **Select all** or **Deselect all** (**T** or **D** in the TUI)
-   to update the whole file list. Set the name and version in the labeled
-   fields (**N** and **M** in the TUI). A blank name uses the first selected filename, and the version starts at
-   `1.0.0`. New INI and JSON files use
-   `install_if_missing` so the downloader preserves edited configs.
-3. Use **Generate JSON** (**G**) to write `fallout76_mods_versions.json`
-   alongside the private catalog. It contains the selected mod bundles.
-   Standalone files in the upload list are shared directly under `extra/`.
+1. Use **Add mod…** (**A** from the TUI upload list) to create a master
+   record with a name, version, optional Nexus Mods URL, and attached files.
+2. Use **Select upload files…** (**E**) to expand mod rows and review their
+   files. Use the parent checkbox to turn all the files in that mod on or off.
+   Expand **Standalone files** to select files that will publish under
+   `extra/`. In the TUI, use **Right** to expand, **Left** to collapse,
+   **Space** to toggle, and **A** to save the upload selection.
+3. Choose **Edit mod** next to the mod (**I** in the TUI) to change its
+   name, version, URL, or selected attachments. The mod ID stays stable
+   for presets. New INI and JSON attachments use `install_if_missing` so
+   the downloader preserves existing configs. Other new files use
+   `overwrite`. **Generate JSON** (**G**) previews the selected mod files.
 4. Review the selection offline through **Generate JSON** or the `plan`
    command. Complete [publishing settings](#configure-publishing) before
    uploading.
@@ -212,7 +210,7 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
 
-The upload command can add bundles to a previously published manifest.
+The upload command can add mods and attachments to a previously published manifest.
 Previously published entries are preserved. Clearing a selection affects
 the local list and generated JSON. Existing remote removals and replacements
 still require a separate sync workflow.
@@ -259,7 +257,7 @@ the same Drive folder before uploading. It creates a private temporary copy
 of each source and checks its size and SHA-256 before upload. Allow enough free
 space in the system temporary directory for the largest file being published.
 The publisher streams public copies back to verify them and uploads the
-manifest after the bundle files have passed. If an upload fails
+manifest after the selected mod files have passed. If an upload fails
 before the manifest is published, retry with the same catalog. Matching files
 from the earlier attempt are reused. A share that already contains a manifest
 or unrelated files is rejected.

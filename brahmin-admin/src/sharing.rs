@@ -42,7 +42,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Decide what to publish",
-        "Select files or mods (E) adds imported mods and standalone files to the upload list. Standalone files are shared separately. To make a downloadable mod, choose New mod bundle (B), fill in its name and version, and select its files. Use Select all or Deselect all (T or D in the terminal) to update the whole file list.",
+        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Choose Edit mod (I) to change details or attach files. Standalone files are shared separately.",
     ),
     (
         "Manage downloader presets",
@@ -63,6 +63,7 @@ struct Sharing {
     root: PathBuf,
     state: AdminCatalog,
     picker: Option<Picker>,
+    upload_picker: Option<Picker>,
     view: View,
     presets: presets::Editor,
     remote: Option<remote::Inventory>,
@@ -94,19 +95,31 @@ enum TaskOutput {
 
 enum Choice {
     Mod { id: String, name: String },
+    ModFile { id: String, path: String },
+    Standalone,
     File(String),
+}
+
+enum PickerMode {
+    Upload,
+    Add,
+    Edit(String),
 }
 
 struct Picker {
     rows: Vec<Choice>,
-    mods: BTreeMap<String, bool>,
+    mods: BTreeMap<String, selection::UploadMod>,
+    expanded: BTreeSet<String>,
+    standalone_open: bool,
+    local: Vec<String>,
     files: BTreeSet<String>,
     cursor: usize,
-    bundle: bool,
+    mode: PickerMode,
     name: String,
     version: String,
+    nexus_url: String,
     #[cfg(feature = "tui")]
-    bundle_field: Option<BundleField>,
+    field: Option<ModField>,
     status: String,
     #[cfg(feature = "tui")]
     terminal_list: ListState,
@@ -114,43 +127,159 @@ struct Picker {
 
 #[cfg(feature = "tui")]
 #[derive(Clone, Copy)]
-enum BundleField {
+enum ModField {
     Name,
     Version,
+    NexusUrl,
 }
 
 impl Choice {
     fn label(&self) -> &str {
         match self {
             Self::Mod { name, .. } => name,
-            Self::File(name) => name,
+            Self::ModFile { path, .. } | Self::File(path) => path,
+            Self::Standalone => "Standalone files",
+        }
+    }
+
+    fn mod_id(&self) -> Option<&str> {
+        match self {
+            Self::Mod { id, .. } | Self::ModFile { id, .. } => Some(id),
+            _ => None,
         }
     }
 }
 
 impl Picker {
+    fn is_mod(&self) -> bool {
+        !matches!(self.mode, PickerMode::Upload)
+    }
+
+    fn rebuild(&mut self, catalog: &AdminCatalog) {
+        self.rows.clear();
+        for (id, entry) in &catalog.mods {
+            if !self.mods.contains_key(id) {
+                continue;
+            }
+            self.rows.push(Choice::Mod {
+                id: id.clone(),
+                name: entry.name.clone(),
+            });
+            if self.expanded.contains(id) {
+                self.rows
+                    .extend(self.mods[id].files.keys().map(|path| Choice::ModFile {
+                        id: id.clone(),
+                        path: path.clone(),
+                    }));
+            }
+        }
+        self.rows.push(Choice::Standalone);
+        if self.standalone_open {
+            self.rows
+                .extend(self.local.iter().cloned().map(Choice::File));
+        }
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
     fn checked(&self, choice: &Choice) -> bool {
         match choice {
-            Choice::Mod { id, .. } => self.mods[id],
+            Choice::Mod { id, .. } => {
+                self.mods[id].shared && self.mods[id].files.values().all(|checked| *checked)
+            }
+            Choice::ModFile { id, path } => self.mods[id].shared && self.mods[id].files[path],
             Choice::File(path) => self.files.contains(path),
+            Choice::Standalone => false,
+        }
+    }
+
+    fn mixed(&self, row: &Choice) -> bool {
+        match row {
+            Choice::Mod { id, .. } => {
+                let entry = &self.mods[id];
+                entry.shared
+                    && entry.files.values().any(|file| *file)
+                    && entry.files.values().any(|file| !*file)
+            }
+            _ => false,
         }
     }
 
     fn select_all_files(&mut self) {
-        self.files
-            .extend(self.rows.iter().filter_map(|row| match row {
-                Choice::File(path) => Some(path.clone()),
-                Choice::Mod { .. } => None,
-            }));
+        self.files.extend(self.local.iter().cloned());
     }
 
-    fn toggle(&mut self, index: usize) {
+    fn expand(&mut self, index: usize, catalog: &AdminCatalog) {
+        match self.rows.get(index) {
+            Some(Choice::Mod { id, .. }) => {
+                if !self.expanded.remove(id) {
+                    self.expanded.insert(id.clone());
+                }
+            }
+            Some(Choice::Standalone) => self.standalone_open = !self.standalone_open,
+            _ => return,
+        }
+        self.cursor = index;
+        self.rebuild(catalog);
+    }
+
+    #[cfg(feature = "tui")]
+    fn navigate_tree(&mut self, open: bool, catalog: &AdminCatalog) {
+        match self.rows.get(self.cursor) {
+            Some(Choice::Mod { id, .. }) if self.expanded.contains(id) != open => {
+                self.expand(self.cursor, catalog);
+            }
+            Some(Choice::Standalone) if self.standalone_open != open => {
+                self.expand(self.cursor, catalog);
+            }
+            Some(Choice::ModFile { id, .. }) if !open => {
+                if let Some(parent) = self
+                    .rows
+                    .iter()
+                    .position(|row| matches!(row, Choice::Mod { id: parent, .. } if parent == id))
+                {
+                    self.expand(parent, catalog);
+                }
+            }
+            Some(Choice::File(_)) if !open => {
+                if let Some(parent) = self
+                    .rows
+                    .iter()
+                    .position(|row| matches!(row, Choice::Standalone))
+                {
+                    self.expand(parent, catalog);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle(&mut self, index: usize, catalog: &AdminCatalog) {
         if let Some(choice) = self.rows.get(index) {
             self.cursor = index;
             match choice {
                 Choice::Mod { id, .. } => {
-                    if let Some(value) = self.mods.get_mut(id) {
-                        *value = !*value;
+                    if let Some(entry) = self.mods.get_mut(id) {
+                        let enabled =
+                            !(entry.shared && entry.files.values().any(|checked| *checked));
+                        entry.shared = enabled;
+                        entry
+                            .files
+                            .values_mut()
+                            .for_each(|checked| *checked = enabled);
+                    }
+                }
+                Choice::ModFile { id, path } => {
+                    if let Some(entry) = self.mods.get_mut(id) {
+                        if !entry.shared {
+                            entry
+                                .files
+                                .values_mut()
+                                .for_each(|checked| *checked = false);
+                        }
+                        if let Some(enabled) = entry.files.get_mut(path) {
+                            *enabled = !*enabled;
+                        }
+                        entry.shared = entry.files.values().any(|checked| *checked);
                     }
                 }
                 Choice::File(path) => {
@@ -158,6 +287,7 @@ impl Picker {
                         self.files.insert(path.clone());
                     }
                 }
+                Choice::Standalone => self.expand(index, catalog),
             }
         }
     }
@@ -170,6 +300,7 @@ impl Sharing {
             root: mods_root.to_owned(),
             state: store::load_or_create_catalog(catalog)?,
             picker: None,
+            upload_picker: None,
             view: View::Upload,
             presets: presets::Editor::default(),
             remote: None,
@@ -188,23 +319,45 @@ impl Sharing {
         })
     }
 
-    fn open_picker(&mut self, bundle: bool) -> Result<()> {
-        self.state = store::load_or_create_catalog(&self.catalog)?;
+    fn open_picker(&mut self, mode: PickerMode) -> Result<()> {
+        let state = store::load_or_create_catalog(&self.catalog)?;
         let mut mods = BTreeMap::new();
-        let mut rows = Vec::new();
         let mut files = BTreeSet::new();
-        if !bundle {
-            mods.extend(
-                self.state
+        let mut name = String::new();
+        let mut version = "1.0.0".to_owned();
+        let mut nexus_url = String::new();
+        let mut attachments = Vec::new();
+        match &mode {
+            PickerMode::Upload => {
+                mods.extend(
+                    state
+                        .mods
+                        .iter()
+                        .map(|(id, entry)| (id.clone(), selection::UploadMod::from(entry))),
+                );
+                files = extra::selected_sources(&state);
+            }
+            PickerMode::Edit(id) => {
+                let entry = state
                     .mods
-                    .iter()
-                    .map(|(id, entry)| (id.clone(), entry.shared)),
-            );
-            rows.extend(self.state.mods.iter().map(|(id, entry)| Choice::Mod {
-                id: id.clone(),
-                name: entry.name.clone(),
-            }));
-            files = extra::selected_sources(&self.state);
+                    .get(id)
+                    .context("This mod was removed. Reopen the upload selection.")?;
+                name.clone_from(&entry.name);
+                version = entry.version.clone().unwrap_or_default();
+                nexus_url = entry.nexus_url.clone().unwrap_or_default();
+                let upload = self.picker.as_ref().and_then(|picker| picker.mods.get(id));
+                for (path, file) in &entry.files {
+                    attachments.push(path.clone());
+                    if upload
+                        .and_then(|entry| entry.files.get(path))
+                        .copied()
+                        .unwrap_or(file.upload)
+                    {
+                        files.insert(path.clone());
+                    }
+                }
+            }
+            PickerMode::Add => {}
         }
         let (mut local, status) = match extra::browse(&self.root) {
             Ok(paths) => (paths, String::new()),
@@ -214,7 +367,7 @@ impl Sharing {
                     .record("Browse mods directory", &error, &self.access),
             ),
         };
-        if bundle && let Ok(root) = self.root.canonicalize() {
+        if let Ok(root) = self.root.canonicalize() {
             for path in [&self.catalog, &store::catalog_lock_path(&self.catalog)] {
                 if let Ok(path) = path.canonicalize()
                     && let Ok(relative) = path.strip_prefix(&root)
@@ -224,40 +377,62 @@ impl Sharing {
             }
         }
         local.extend(files.iter().cloned());
+        local.extend(attachments);
         local.sort();
         local.dedup();
-        rows.extend(local.into_iter().map(Choice::File));
-        self.picker = Some(Picker {
-            rows,
+        let mut picker = Picker {
+            rows: Vec::new(),
             mods,
+            expanded: BTreeSet::new(),
+            standalone_open: false,
+            local,
             files,
             cursor: 0,
-            bundle,
-            name: String::new(),
-            version: "1.0.0".into(),
+            mode,
+            name,
+            version,
+            nexus_url,
             #[cfg(feature = "tui")]
-            bundle_field: None,
+            field: None,
             status,
             #[cfg(feature = "tui")]
             terminal_list: ListState::default(),
-        });
+        };
+        if picker.is_mod() {
+            picker.rows = picker.local.iter().cloned().map(Choice::File).collect();
+        } else {
+            picker.rebuild(&state);
+        }
+        if matches!(picker.mode, PickerMode::Edit(_)) {
+            self.upload_picker = self.picker.take();
+        }
+        self.state = state;
+        self.picker = Some(picker);
         Ok(())
     }
 
-    fn show_picker(&mut self, bundle: bool) {
-        if let Err(error) = self.open_picker(bundle) {
+    fn show_picker(&mut self, mode: PickerMode) {
+        if let Err(error) = self.open_picker(mode) {
             self.status = self
                 .errors
                 .record("Open file selection", &error, &self.access);
         }
     }
 
+    fn cancel_picker(&mut self) {
+        self.picker = self.upload_picker.take();
+    }
+
     fn save(&mut self) {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let result = if picker.bundle {
-            let name = if picker.name.trim().is_empty() {
+        let edited_id = match &picker.mode {
+            PickerMode::Edit(id) => Some(id.clone()),
+            _ => None,
+        };
+        let result = if picker.is_mod() {
+            let name = if picker.name.trim().is_empty() && edited_id.is_none() {
                 picker
                     .files
                     .first()
@@ -267,12 +442,16 @@ impl Sharing {
             } else {
                 &picker.name
             };
-            selection::add_bundle(
+            selection::save_mod(
                 &self.catalog,
                 &self.root,
-                &picker.files,
-                name,
-                &picker.version,
+                selection::ModEdit {
+                    existing_id: edited_id.as_deref(),
+                    name,
+                    version: &picker.version,
+                    nexus_url: &picker.nexus_url,
+                    files: &picker.files,
+                },
             )
         } else {
             selection::save(&self.catalog, &self.root, &picker.mods, &picker.files)
@@ -280,13 +459,25 @@ impl Sharing {
         match result {
             Ok(state) => {
                 self.state = state;
-                self.status = "Saved upload selection".into();
-                self.picker = None;
+                self.status = if picker.is_mod() {
+                    "Saved mod".into()
+                } else {
+                    "Saved upload selection".into()
+                };
+                self.cancel_picker();
+                if let Some(id) = edited_id
+                    && let Some(upload) = &mut self.picker
+                {
+                    let mut updated = selection::UploadMod::from(&self.state.mods[&id]);
+                    updated.shared = upload.mods[&id].shared;
+                    upload.mods.insert(id, updated);
+                    upload.rebuild(&self.state);
+                }
             }
             Err(error) => {
-                picker.status = self
-                    .errors
-                    .record("Save upload selection", &error, &self.access)
+                picker.status =
+                    self.errors
+                        .record("Save mod or upload selection", &error, &self.access)
             }
         }
     }
@@ -631,15 +822,16 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 continue;
             }
             if let Some(picker) = &mut app.picker
-                && let Some(field) = picker.bundle_field
+                && let Some(field) = picker.field
             {
                 if matches!(&event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Enter))
                 {
-                    picker.bundle_field = None;
+                    picker.field = None;
                 } else {
                     let target = match field {
-                        BundleField::Name => &mut picker.name,
-                        BundleField::Version => &mut picker.version,
+                        ModField::Name => &mut picker.name,
+                        ModField::Version => &mut picker.version,
+                        ModField::NexusUrl => &mut picker.nexus_url,
                     };
                     presentation::edit_text(target, event);
                 }
@@ -701,22 +893,40 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 }
             } else if let Some(picker) = &mut app.picker {
                 match key.code {
-                    KeyCode::Esc => app.picker = None,
+                    KeyCode::Esc => app.cancel_picker(),
                     KeyCode::Char('a' | 'A') => app.save(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
-                    KeyCode::Char('t' | 'T') if picker.bundle => picker.select_all_files(),
-                    KeyCode::Char('d' | 'D') if picker.bundle => picker.files.clear(),
-                    KeyCode::Char('n' | 'N') if picker.bundle => {
-                        picker.bundle_field = Some(BundleField::Name)
+                    KeyCode::Char('t' | 'T') if picker.is_mod() => picker.select_all_files(),
+                    KeyCode::Char('d' | 'D') if picker.is_mod() => picker.files.clear(),
+                    KeyCode::Char('n' | 'N') if picker.is_mod() => {
+                        picker.field = Some(ModField::Name)
                     }
-                    KeyCode::Char('m' | 'M') if picker.bundle => {
-                        picker.bundle_field = Some(BundleField::Version)
+                    KeyCode::Char('m' | 'M') if picker.is_mod() => {
+                        picker.field = Some(ModField::Version)
+                    }
+                    KeyCode::Char('k' | 'K') if picker.is_mod() => {
+                        picker.field = Some(ModField::NexusUrl)
+                    }
+                    KeyCode::Char('i' | 'I') if !picker.is_mod() => {
+                        if let Some(id) = picker
+                            .rows
+                            .get(picker.cursor)
+                            .and_then(Choice::mod_id)
+                            .map(str::to_owned)
+                        {
+                            app.show_picker(PickerMode::Edit(id));
+                        }
+                    }
+                    KeyCode::Left | KeyCode::Right if !picker.is_mod() => {
+                        picker.navigate_tree(key.code == KeyCode::Right, &app.state)
                     }
                     KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
                     KeyCode::Down => {
                         picker.cursor = (picker.cursor + 1).min(picker.rows.len().saturating_sub(1))
                     }
-                    KeyCode::Enter | KeyCode::Char(' ' | 's' | 'S') => picker.toggle(picker.cursor),
+                    KeyCode::Enter | KeyCode::Char(' ' | 's' | 'S') => {
+                        picker.toggle(picker.cursor, &app.state)
+                    }
                     _ => {}
                 }
             } else if upload_confirmed {
@@ -736,8 +946,8 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('s' | 'S') => screen = app.settings(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
-                    KeyCode::Char('e') => app.show_picker(false),
-                    KeyCode::Char('b') => app.show_picker(true),
+                    KeyCode::Char('e') => app.show_picker(PickerMode::Upload),
+                    KeyCode::Char('a' | 'A') => app.show_picker(PickerMode::Add),
                     KeyCode::Char('g') => app.generate(),
                     KeyCode::Char('c' | 'C') => app.check_setup(),
                     KeyCode::Char('p' | 'P') => app.open_presets(),
@@ -854,31 +1064,38 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         return;
     }
     if let Some(picker) = &mut app.picker {
-        let list = if picker.bundle {
+        let list = if picker.is_mod() {
             let [fields, list] =
-                Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(list);
+                Layout::vertical([Constraint::Length(6), Constraint::Min(1)]).areas(list);
+            let [top, nexus] =
+                Layout::vertical([Constraint::Length(3), Constraint::Length(3)]).areas(fields);
             let [name, version] =
                 Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
-                    .areas(fields);
-            let name_value = if picker.name.is_empty()
-                && !matches!(picker.bundle_field, Some(BundleField::Name))
-            {
-                "(uses first selected filename)"
-            } else {
-                &picker.name
-            };
+                    .areas(top);
+            let name_value =
+                if picker.name.is_empty() && !matches!(picker.field, Some(ModField::Name)) {
+                    "(uses first selected filename)"
+                } else {
+                    &picker.name
+                };
             for (area, title, value, active) in [
                 (
                     name,
-                    "Bundle name · N",
+                    "Mod name · N",
                     name_value,
-                    matches!(picker.bundle_field, Some(BundleField::Name)),
+                    matches!(picker.field, Some(ModField::Name)),
                 ),
                 (
                     version,
                     "Version · M",
                     &picker.version,
-                    matches!(picker.bundle_field, Some(BundleField::Version)),
+                    matches!(picker.field, Some(ModField::Version)),
+                ),
+                (
+                    nexus,
+                    "Nexus Mods URL · K",
+                    &picker.nexus_url,
+                    matches!(picker.field, Some(ModField::NexusUrl)),
                 ),
             ] {
                 let value = presentation::terminal_text(value);
@@ -920,21 +1137,46 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             .rows
             .iter()
             .map(|row| {
-                let mark = if picker.checked(row) { "x" } else { " " };
-                let kind = if matches!(row, Choice::Mod { .. }) {
-                    "Mod"
+                let mark = if picker.mixed(row) {
+                    "-"
+                } else if picker.checked(row) {
+                    "x"
                 } else {
-                    "File"
+                    " "
                 };
-                format!("[{mark}] {kind}  {:?}", row.label())
+                let label = presentation::terminal_text(row.label());
+                match row {
+                    Choice::Mod { id, .. } => {
+                        let arrow = if picker.expanded.contains(id) {
+                            "▾"
+                        } else {
+                            "▸"
+                        };
+                        let files = &picker.mods[id];
+                        let selected = if files.shared {
+                            files.files.values().filter(|enabled| **enabled).count()
+                        } else {
+                            0
+                        };
+                        format!(
+                            "{arrow} [{mark}] {label} · {selected}/{} files",
+                            files.files.len()
+                        )
+                    }
+                    Choice::Standalone => {
+                        format!("{} {label}", if picker.standalone_open { "▾" } else { "▸" })
+                    }
+                    Choice::ModFile { .. } => format!("    [{mark}] {label}"),
+                    Choice::File(_) => format!("  [{mark}] {label}"),
+                }
             })
             .collect();
         frame.render_stateful_widget(
             List::new(rows)
                 .highlight_style(Style::new().fg(Color::Black).bg(accent))
-                .block(Block::bordered().title(if picker.bundle {
+                .block(Block::bordered().title(if picker.is_mod() {
                     format!(
-                        "Bundle files · {} of {} selected",
+                        "Mod files · {} of {} selected",
                         picker.files.len(),
                         picker.rows.len()
                     )
@@ -944,13 +1186,13 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             list,
             &mut picker.terminal_list,
         );
-        let controls = if picker.bundle_field.is_some() {
+        let controls = if picker.field.is_some() {
             "Type or paste    Ctrl+U Clear    Enter / Esc Finish editing".to_owned()
-        } else if picker.bundle {
-            "N Edit name    M Edit version    T Select all    D Deselect all\nEnter / Space Toggle file    A Add bundle    Esc Cancel".to_owned()
+        } else if picker.is_mod() {
+            "N Name    M Version    K Nexus Mods URL    T Select all    D Deselect all\nEnter / Space Toggle file    A Save mod    Esc Cancel".to_owned()
         } else {
             format!(
-                "{}\nEnter / Space Select    A Add to list    Esc Cancel",
+                "{}\n← Collapse / → Expand    Enter / Space Toggle    I Edit mod\nA Save selection    Esc Cancel",
                 presentation::terminal_text(&app.root.display().to_string())
             )
         };
@@ -975,11 +1217,9 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     let block = Block::bordered().title(format!("Upload list · {pending} pending preset changes"));
     if app.rows().next().is_none() {
         frame.render_widget(
-            Paragraph::new(
-                "Press E to select files or imported mods, or B to make a downloadable mod bundle.",
-            )
-            .block(block)
-            .wrap(Wrap { trim: true }),
+            Paragraph::new("Press E to select upload files or A to add a mod.")
+                .block(block)
+                .wrap(Wrap { trim: true }),
             list,
         );
     } else {
@@ -994,7 +1234,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "P Presets    R Show remote    U Upload & publish    G Generate JSON\nE Select    B New mod bundle    C Check Drive    S Settings\nH Help    L Error log    V About    Q Quit"
+        "P Presets    R Show remote    U Upload & publish    G Generate JSON\nE Select upload files    A Add mod    C Check Drive    S Settings\nH Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -1040,7 +1280,8 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
         "B-for-Brahmin Publisher",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([760.0, 570.0])
+                .with_inner_size([1020.0, 730.0])
+                .with_min_inner_size([620.0, 520.0])
                 .with_icon(icon),
             ..Default::default()
         },
@@ -1048,15 +1289,35 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             let mut visuals = egui::Visuals::dark();
             let (r, g, b) = startup::CLASSIC_BACKGROUND;
             visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
+            let surface = egui::Color32::from_rgb(0x14, 0x1f, 0x26);
+            let raised = egui::Color32::from_rgb(0x24, 0x2e, 0x35);
+            let border = egui::Color32::from_rgb(0x5a, 0x7b, 0x84);
             let (r, g, b) = startup::CLASSIC_ACCENT;
             let accent = egui::Color32::from_rgb(r, g, b);
-            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
+            visuals.window_fill = surface;
+            visuals.extreme_bg_color = surface;
+            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 4, g / 4, b / 4);
             visuals.selection.stroke = egui::Stroke::new(1.0, accent);
             visuals.hyperlink_color = accent;
-            visuals.text_edit_bg_color = Some(egui::Color32::from_rgb(31, 39, 34));
-            visuals.widgets.inactive.bg_stroke =
-                egui::Stroke::new(1.0, egui::Color32::from_gray(140));
-            context.egui_ctx.set_visuals(visuals);
+            visuals.text_edit_bg_color = Some(surface);
+            visuals.widgets.inactive.bg_fill = raised;
+            visuals.widgets.inactive.weak_bg_fill = raised;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+            context.egui_ctx.set_theme(egui::Theme::Dark);
+            context.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
+            context.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
+                use egui::{FontId, TextStyle};
+                for (text, size) in [
+                    (TextStyle::Heading, 25.0),
+                    (TextStyle::Body, 17.0),
+                    (TextStyle::Button, 17.0),
+                    (TextStyle::Small, 14.0),
+                ] {
+                    style.text_styles.insert(text, FontId::proportional(size));
+                }
+                style.spacing.interact_size.y = 28.0;
+            });
             let screen = if app.access.link.is_empty() {
                 app.settings()
             } else {
@@ -1192,19 +1453,29 @@ impl eframe::App for Desktop {
         }
         if let Some(picker) = &mut app.picker {
             ui.label(app.root.display().to_string());
-            if picker.bundle {
-                ui.heading("New mod bundle");
-                egui::Grid::new("bundle_fields")
+            if picker.is_mod() {
+                ui.heading(if matches!(picker.mode, PickerMode::Edit(_)) {
+                    "Edit mod"
+                } else {
+                    "Add mod"
+                });
+                egui::Grid::new("mod_fields")
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
                         for (label, value, hint, width) in [
                             (
-                                "Bundle name",
+                                "Mod name",
                                 &mut picker.name,
                                 "Uses first selected filename if blank",
                                 300.0,
                             ),
                             ("Version", &mut picker.version, "e.g. 1.0.0", 120.0),
+                            (
+                                "Nexus Mods URL",
+                                &mut picker.nexus_url,
+                                "https://www.nexusmods.com/…",
+                                300.0,
+                            ),
                         ] {
                             let label = ui.label(label);
                             ui.add(
@@ -1243,68 +1514,101 @@ impl eframe::App for Desktop {
             let mut save = false;
             let mut cancel = false;
             let mut toggle = None;
-            let mut focus = picker.cursor;
-            ui.horizontal(|ui| {
-                if !picker.bundle
-                    && ui
-                        .add_enabled(
-                            !picker.rows.is_empty(),
-                            egui::Button::new("Select / deselect"),
-                        )
-                        .clicked()
-                {
-                    toggle = Some(picker.cursor);
-                }
-                let label = if picker.bundle {
-                    "Add bundle to upload list"
+            let mut expand = None;
+            let mut edit = None;
+            ui.horizontal_wrapped(|ui| {
+                let label = if picker.is_mod() {
+                    "Save mod"
                 } else {
-                    "Add to upload list"
+                    "Save upload selection"
                 };
                 save = ui
                     .add_enabled(
-                        !picker.bundle || !picker.files.is_empty(),
+                        !matches!(picker.mode, PickerMode::Add) || !picker.files.is_empty(),
                         egui::Button::new(label),
                     )
                     .clicked();
                 cancel = ui.button("Cancel").clicked();
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (index, row) in picker.rows.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let mut checked = picker.checked(row);
-                        if picker.bundle {
-                            if ui.checkbox(&mut checked, row.label()).changed() {
-                                toggle = Some(index);
-                            }
-                            return;
-                        }
-                        if ui.checkbox(&mut checked, "").changed() {
-                            toggle = Some(index);
-                        }
-                        if ui
-                            .selectable_label(
-                                picker.cursor == index,
-                                if matches!(row, Choice::Mod { .. }) {
-                                    format!("Mod  {}", row.label())
-                                } else {
-                                    row.label().to_owned()
-                                },
-                            )
-                            .clicked()
-                        {
-                            focus = index;
-                        }
-                    });
-                }
-            });
-            picker.cursor = focus;
+            egui::ScrollArea::vertical()
+                .id_salt(if picker.is_mod() {
+                    "mod_files"
+                } else {
+                    "upload_tree"
+                })
+                .show(ui, |ui| {
+                    for (index, row) in picker.rows.iter().enumerate() {
+                        ui.push_id(index, |ui| {
+                            ui.horizontal_wrapped(|ui| match row {
+                                Choice::Mod { id, .. } => {
+                                    let open = picker.expanded.contains(id);
+                                    if ui
+                                        .button(if open { "▾" } else { "▸" })
+                                        .on_hover_text(if open {
+                                            "Collapse files"
+                                        } else {
+                                            "Expand files"
+                                        })
+                                        .clicked()
+                                    {
+                                        expand = Some(index);
+                                    }
+                                    let entry = &picker.mods[id];
+                                    let selected = if entry.shared {
+                                        entry.files.values().filter(|enabled| **enabled).count()
+                                    } else {
+                                        0
+                                    };
+                                    let mut checked = picker.checked(row);
+                                    let label = format!(
+                                        "{} · {selected}/{} files",
+                                        row.label(),
+                                        entry.files.len()
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Checkbox::new(&mut checked, label)
+                                                .indeterminate(picker.mixed(row)),
+                                        )
+                                        .changed()
+                                    {
+                                        toggle = Some(index);
+                                    }
+                                    if ui.button("Edit mod").clicked() {
+                                        edit = Some(id.clone());
+                                    }
+                                }
+                                Choice::Standalone => {
+                                    let arrow = if picker.standalone_open { "▾" } else { "▸" };
+                                    if ui.button(format!("{arrow} Standalone files")).clicked() {
+                                        expand = Some(index);
+                                    }
+                                }
+                                Choice::ModFile { .. } | Choice::File(_) => {
+                                    if !picker.is_mod() {
+                                        ui.add_space(29.0);
+                                    }
+                                    let mut checked = picker.checked(row);
+                                    if ui.checkbox(&mut checked, row.label()).changed() {
+                                        toggle = Some(index);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
             if let Some(index) = toggle {
-                picker.toggle(index);
+                picker.toggle(index, &app.state);
+            }
+            if let Some(index) = expand {
+                picker.expand(index, &app.state);
             }
             if save {
                 app.save();
             } else if cancel {
-                app.picker = None;
+                app.cancel_picker();
+            } else if let Some(id) = edit {
+                app.show_picker(PickerMode::Edit(id));
             }
             return;
         }
@@ -1319,13 +1623,13 @@ impl eframe::App for Desktop {
                     *confirm = false;
                     app.show_remote(screen);
                 }
-                if ui.button("Select files or mods…").clicked() {
+                if ui.button("Select upload files…").clicked() {
                     *confirm = false;
-                    app.show_picker(false);
+                    app.show_picker(PickerMode::Upload);
                 }
-                if ui.button("New mod bundle…").clicked() {
+                if ui.button("Add mod…").clicked() {
                     *confirm = false;
-                    app.show_picker(true);
+                    app.show_picker(PickerMode::Add);
                 }
                 if ui.button("Generate JSON").clicked() {
                     app.generate();
@@ -1391,12 +1695,57 @@ impl eframe::App for Desktop {
             );
         }
         if app.rows().next().is_none() {
-            ui.label("Select files or imported mods, or make a downloadable mod bundle.");
+            ui.label("Select upload files or add a mod.");
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for row in app.rows() {
                 ui.label(row);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggling_a_mod_controls_its_file_rows() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let catalog = temp.path().join("admin_catalog.json");
+        let paths = BTreeSet::from(["alpha.ba2".into(), "settings.ini".into()]);
+        std::fs::write(temp.path().join("alpha.ba2"), b"archive")?;
+        std::fs::write(temp.path().join("settings.ini"), b"settings")?;
+        selection::save_mod(
+            &catalog,
+            temp.path(),
+            selection::ModEdit {
+                existing_id: None,
+                name: "Mod",
+                version: "1.0",
+                nexus_url: "",
+                files: &paths,
+            },
+        )?;
+
+        let mut app = Sharing::open(&catalog, temp.path())?;
+        app.open_picker(PickerMode::Upload)?;
+        let picker = app.picker.as_mut().context("missing upload picker")?;
+        picker.expand(0, &app.state);
+        assert!(picker.checked(&picker.rows[1]));
+        assert!(picker.checked(&picker.rows[2]));
+
+        picker.toggle(0, &app.state);
+        assert!(!picker.checked(&picker.rows[1]));
+        assert!(!picker.checked(&picker.rows[2]));
+        picker.toggle(1, &app.state);
+        assert!(picker.mixed(&picker.rows[0]));
+        assert!(picker.checked(&picker.rows[1]));
+        assert!(!picker.checked(&picker.rows[2]));
+        picker.toggle(0, &app.state);
+        picker.toggle(0, &app.state);
+        assert!(picker.checked(&picker.rows[1]));
+        assert!(picker.checked(&picker.rows[2]));
+        Ok(())
     }
 }

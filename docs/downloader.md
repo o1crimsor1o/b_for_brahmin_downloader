@@ -100,6 +100,10 @@ with **Catalog** in the GUI or **V** or **Esc** in the TUI.
 
 ## Download behavior
 
+Selecting a mod shows its file count and Nexus Mods URL when provided.
+Download installs the files attached to that mod in the public catalog.
+Presets group mod records for browsing.
+
 The downloader validates the public manifest and checks free space on the
 destination drive before downloading. It stages the selected bundle inside
 `.staging/`, verifies the declared size and SHA-256 of each file, and starts

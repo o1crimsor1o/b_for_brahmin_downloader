@@ -237,6 +237,7 @@ impl Inventory {
             style::{Color, Style},
             widgets::{Block, List, Paragraph, Wrap},
         };
+        let (r, g, b) = brahmin_core::startup::CLASSIC_ACCENT;
         let [summary, body] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
         frame.render_widget(
@@ -263,7 +264,7 @@ impl Inventory {
         frame.render_stateful_widget(
             List::new(items)
                 .block(Block::bordered().title("Public Drive paths"))
-                .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan)),
+                .highlight_style(Style::new().fg(Color::Black).bg(Color::Rgb(r, g, b))),
             files,
             selection,
         );

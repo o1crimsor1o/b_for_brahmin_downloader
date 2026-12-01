@@ -33,7 +33,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
-                    Constraint::Length(4),
+                    Constraint::Length(5),
                     Constraint::Length(if matches!(screen, Screen::Main) {
                         (frame.area().height / 3).clamp(4, 10)
                     } else {
@@ -136,19 +136,23 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                         &mut list,
                     );
                 }
-                let requirements = browser
-                    .selected_mod()
-                    .filter(|entry| !entry.requires.is_empty())
-                    .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
-                    .unwrap_or_default();
+                let details = browser.selected_mod().map_or_else(String::new, |entry| {
+                    let mut details = format!("{} files", entry.files.len());
+                    if !entry.requires.is_empty() {
+                        details.push_str(&format!(" · Prerequisites {:?}", entry.requires));
+                    }
+                    if let Some(url) = &entry.nexus_url {
+                        details.push_str(&format!("\nNexus Mods {}", presentation::terminal_text(url)));
+                    }
+                    details.push('\n');
+                    details
+                });
                 let status_text = format!(
-                    "{}\n{}Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit",
+                    "Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit\n{}{details}",
                     browser.root.as_deref().map_or_else(
-                        || "Mods directory is unset. Open Settings to choose a folder."
-                            .into(),
-                        |path| presentation::terminal_text(&path.display().to_string()),
+                        || "Mods directory is unset. Open Settings to choose a folder.\n".into(),
+                        |path| format!("{}\n", presentation::terminal_text(&path.display().to_string())),
                     ),
-                    requirements
                 );
                 frame.render_widget(
                     Paragraph::new(status_text).wrap(Wrap { trim: true }),

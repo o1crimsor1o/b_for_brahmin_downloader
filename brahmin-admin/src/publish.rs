@@ -277,19 +277,27 @@ fn merge_additions(selected: &Manifest, previous: &Manifest) -> Result<Manifest>
     plan::retain_legacy_presets(&mut merged.presets, &previous.presets);
     for entry in &selected.mods {
         if let Some(old) = merged.mods.iter_mut().find(|old| old.id == entry.id) {
+            let mut updated = entry.clone();
             for old_file in &old.files {
-                ensure!(
-                    entry.files.iter().any(|file| {
+                if let Some(file) = entry
+                    .files
+                    .iter()
+                    .find(|file| file.path.eq_ignore_ascii_case(&old_file.path))
+                {
+                    ensure!(
                         file.filename == old_file.filename
                             && file.path == old_file.path
                             && file.size_bytes == old_file.size_bytes
-                            && file.sha256.eq_ignore_ascii_case(&old_file.sha256)
-                    }),
-                    "published mod {:?} has changed or removed files; only additions are supported here",
-                    entry.id
-                );
+                            && file.sha256.eq_ignore_ascii_case(&old_file.sha256),
+                        "published mod {:?} has changed file {:?}; file replacement is not supported",
+                        entry.id,
+                        old_file.path,
+                    );
+                } else {
+                    updated.files.push(old_file.clone());
+                }
             }
-            *old = entry.clone();
+            *old = updated;
         } else {
             merged.mods.push(entry.clone());
         }

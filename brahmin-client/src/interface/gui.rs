@@ -154,12 +154,22 @@ impl eframe::App for Application {
                 }
             });
         });
-        if let Some(entry) = self
-            .browser
-            .selected_mod()
-            .filter(|entry| !entry.requires.is_empty())
-        {
-            ui.label(format!("Prerequisites: {:?}", entry.requires));
+        if let Some(entry) = self.browser.selected_mod() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} files", entry.files.len()));
+                if let Some(url) = &entry.nexus_url {
+                    if url.starts_with("https://www.nexusmods.com/")
+                        || url.starts_with("https://nexusmods.com/")
+                    {
+                        ui.hyperlink_to("Nexus Mods", url);
+                    } else {
+                        ui.label(url);
+                    }
+                }
+            });
+            if !entry.requires.is_empty() {
+                ui.label(format!("Prerequisites: {:?}", entry.requires));
+            }
         }
         ui.separator();
         if !self.browser.busy() && self.browser.catalog.is_none() {

@@ -39,7 +39,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Browse presets and download a mod",
-        "Choose a publisher preset above the catalog (Left or Right in the terminal). Move through its mods with Up or Down, check the listed prerequisites, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
+        "Choose a publisher preset above the catalog (Left or Right in the terminal). Move through its mods with Up or Down, check the listed prerequisites, and choose Download selected mod (Enter). The downloader verifies the selected mod files before installation and keeps existing files marked for preservation.",
     ),
     (
         "Check for catalog updates",
@@ -176,7 +176,7 @@ impl Browser {
         let access = self.access.clone();
         self.start(
             "Download",
-            "Downloading and verifying bundle…",
+            "Downloading and verifying mod files…",
             move || {
                 let backend = PublicLinkBackend::new(access.password());
                 let result = runtime()?.block_on(download::install(

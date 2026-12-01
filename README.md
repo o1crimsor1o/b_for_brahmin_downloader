@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.12.0**.
+Current workspace version **0.13.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -9,8 +9,7 @@ import previews, downloader state, directory detection, and startup assets.
 The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
 catalog import, an upload list for mods and standalone files, public JSON
 generation, publishing, and private backup and restore. Both platforms offer
-separate GUI and TUI downloader builds with CLI commands. Both download verified mod bundles from the public
-catalog.
+separate GUI and TUI downloader builds with CLI commands. Both download verified mod files from the public catalog.
 
 Two animated Brahmins walk across the full-width status bar in the desktop
 and terminal interfaces. Open **About** in the desktop interface or press
@@ -36,6 +35,9 @@ publishing or downloading, and troubleshooting.
 ## Publish and browse presets
 
 Keep each mod's metadata in the master list in `admin_catalog.json`.
+In the publisher, use **Add mod** or **Edit mod** to manage metadata and
+attached files. **Select upload files** shows mod rows with expandable
+file lists and a checkbox for the whole mod.
 Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
 deletions, and membership edits. **Upload & publish** can publish only
 the updated JSON or include selected files. Deleting a preset keeps its
