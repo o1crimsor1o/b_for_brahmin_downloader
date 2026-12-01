@@ -51,6 +51,10 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 4. Choose **Apply**. In the TUI, use **Tab** or the arrow keys to select a
    field, **Ctrl+U** to clear it, **Enter** to apply, or **Esc** to cancel.
 
+The TUI opens Settings if no Viewer link is configured and highlights
+**Viewer link**. Use your terminal's Paste command as soon as you see
+**Editing → Viewer link**. The link stays hidden after entry.
+
 Settings changes are held in memory for the current session. To prefill
 settings at startup, set `BRAHMIN_SHARE_URL`, optionally
 `BRAHMIN_SHARE_PASSWORD`, and `BRAHMIN_DRIVE_ROOT` in the launch environment.

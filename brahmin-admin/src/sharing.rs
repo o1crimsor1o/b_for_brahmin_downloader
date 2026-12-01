@@ -383,7 +383,11 @@ impl Sharing {
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
     let mut upload_confirmed = false;
-    let mut screen = Screen::Main;
+    let mut screen = if app.access.link.is_empty() {
+        app.settings()
+    } else {
+        Screen::Main
+    };
     let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
         let _paste = presentation::BracketedPaste::enable()?;

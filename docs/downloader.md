@@ -62,6 +62,9 @@ the catalog. Applying the settings loads the catalog. In the TUI, use **Tab**
 or the arrow keys to change fields, **Ctrl+U** to clear a field, **Enter** to
 apply, or **Esc** to cancel.
 
+If the TUI starts without a Viewer link, it opens Settings with **Viewer
+link** already selected. Use your terminal's Paste command in that field.
+
 Settings apply for the current session. To prefill them at startup, use
 `BRAHMIN_SHARE_URL`, `BRAHMIN_SHARE_PASSWORD` and `--mods-dir` as needed.
 Open **Error log** in the GUI or press **L** in the TUI for the last 30

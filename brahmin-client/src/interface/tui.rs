@@ -18,7 +18,11 @@ use super::{Browser, HELP};
 pub fn run(root: Option<PathBuf>) -> Result<()> {
     let mut browser = Browser::new(root);
     let mut list = ListState::default();
-    let mut screen = Screen::Main;
+    let mut screen = if browser.access.link.is_empty() {
+        browser.settings()
+    } else {
+        Screen::Main
+    };
     let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
         let _paste = presentation::BracketedPaste::enable()?;

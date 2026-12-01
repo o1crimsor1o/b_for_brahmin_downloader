@@ -210,37 +210,54 @@ impl SettingsForm {
 #[cfg(feature = "tui")]
 impl SettingsForm {
     pub fn tui(&self) -> ratatui::widgets::Paragraph<'static> {
-        use ratatui::widgets::{Block, Paragraph, Wrap};
-        let masked = |secret: &str| {
+        use ratatui::{
+            style::{Color, Style},
+            text::Line,
+            widgets::{Block, Paragraph, Wrap},
+        };
+        let masked = |secret: &str, empty: &'static str| {
             if secret.is_empty() {
-                "Not set"
+                empty
             } else {
-                "••••••••"
+                "Entered (hidden)"
             }
         };
-        let mut lines = vec![
-            VIEWER_LINK_HELP.to_owned(),
-            SESSION_HELP.into(),
-            String::new(),
-        ];
-        for (index, (label, value)) in [
-            ("Proton Drive Viewer link", masked(&self.access.link).into()),
+        let (r, g, b) = crate::startup::CLASSIC_ACCENT;
+        let focus = Style::new().fg(Color::Black).bg(Color::Rgb(r, g, b));
+        let mut lines: Vec<_> = [
             (
-                "Share password (optional)",
-                masked(&self.access.password).into(),
+                "Viewer link",
+                masked(&self.access.link, "Paste the full link here").to_owned(),
+            ),
+            (
+                "Share password",
+                masked(&self.access.password, "Leave blank unless set separately").to_owned(),
             ),
             (self.label, super::terminal_text(&self.directory)),
         ]
         .into_iter()
         .enumerate()
-        {
-            let marker = if index == self.field { ">" } else { " " };
-            lines.push(format!("{marker} {label}: {value}"));
-        }
-        lines.extend([String::new(), self.help.into()]);
-        Paragraph::new(lines.join("\n"))
+        .map(|(index, (label, value))| {
+            let editing = index == self.field;
+            let marker = if editing {
+                "Editing → "
+            } else {
+                "          "
+            };
+            let line = Line::from(format!("{marker}{label}: {value}"));
+            if editing { line.style(focus) } else { line }
+        })
+        .collect();
+        lines.extend([
+            Line::from(""),
+            Line::from("Type or use your terminal's Paste command in the highlighted field."),
+            Line::from(VIEWER_LINK_HELP),
+            Line::from(self.help),
+            Line::from(SESSION_HELP),
+        ]);
+        Paragraph::new(lines)
             .block(Block::bordered().title("Settings"))
-            .wrap(Wrap { trim: true })
+            .wrap(Wrap { trim: false })
     }
 
     /// Tab selects a field. Editing appends text, and Ctrl+U clears the current value.
@@ -315,7 +332,7 @@ impl Drop for BracketedPaste {
 }
 
 #[cfg(feature = "tui")]
-pub const SETTINGS_KEYS: &str = "Tab / ↑↓ Field    Ctrl+U Clear field    Enter Apply    Esc Cancel";
+pub const SETTINGS_KEYS: &str = "Tab Next field    Ctrl+U Clear field    Enter Apply    Esc Back";
 
 #[cfg(feature = "gui")]
 pub fn gui_navigation(
