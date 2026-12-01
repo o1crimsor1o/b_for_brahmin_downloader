@@ -54,7 +54,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Inspect the public share",
-        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Refresh remote (R) to read the share again. Open Error log (L) to expand recent failures.",
+        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
     ),
 ];
 
@@ -66,8 +66,9 @@ struct Sharing {
     view: View,
     presets: presets::Editor,
     remote: Option<remote::Inventory>,
+    trash_target: Option<remote::TrashTarget>,
     #[cfg(feature = "tui")]
-    remote_scroll: u16,
+    remote_selection: ListState,
     drive: String,
     access: ShareAccess,
     errors: ErrorLog,
@@ -87,6 +88,7 @@ enum TaskOutput {
     Status(String),
     Published(AdminCatalog),
     Remote(remote::Inventory),
+    Trashed(Result<remote::Inventory>),
     Setup([setup::Check; 3]),
 }
 
@@ -171,8 +173,9 @@ impl Sharing {
             view: View::Upload,
             presets: presets::Editor::default(),
             remote: None,
+            trash_target: None,
             #[cfg(feature = "tui")]
-            remote_scroll: 0,
+            remote_selection: ListState::default(),
             access: ShareAccess::from_env(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
@@ -380,6 +383,7 @@ impl Sharing {
             return;
         }
         self.view = View::Remote;
+        self.trash_target = None;
         let access = self.access.clone();
         self.start(
             "Show remote",
@@ -389,6 +393,36 @@ impl Sharing {
                 Ok(TaskOutput::Remote(inventory))
             },
         );
+    }
+
+    fn trash_remote(&mut self) {
+        let Some(target) = self.trash_target.take() else {
+            return;
+        };
+        let access = self.access.clone();
+        let root = self.drive.clone();
+        self.start(
+            "Delete remote file",
+            "Moving the file to Proton Drive Trash…",
+            move || {
+                let runtime = publisher_runtime()?;
+                runtime.block_on(target.trash(&root, &access))?;
+                Ok(TaskOutput::Trashed(
+                    runtime.block_on(remote::inspect(&access)),
+                ))
+            },
+        );
+    }
+
+    fn apply_inventory(&mut self, mut inventory: remote::Inventory) {
+        if let Some(error) = inventory.manifest_error.take() {
+            self.errors
+                .record("Read remote catalog", &error, &self.access);
+        }
+        #[cfg(feature = "tui")]
+        self.remote_selection
+            .select((!inventory.rows.is_empty()).then_some(0));
+        self.remote = Some(inventory);
     }
 
     fn can_publish(&self) -> bool {
@@ -497,19 +531,19 @@ impl Sharing {
                 self.remote = None;
                 "Upload verified and public JSON published".into()
             }
-            Ok(Ok(TaskOutput::Remote(mut inventory))) => {
-                let message = if let Some(error) = inventory.manifest_error.take() {
-                    self.errors
-                        .record("Read remote catalog", &error, &self.access)
-                } else {
-                    "Remote view refreshed".into()
-                };
-                self.remote = Some(inventory);
-                #[cfg(feature = "tui")]
-                {
-                    self.remote_scroll = 0;
-                }
-                message
+            Ok(Ok(TaskOutput::Remote(inventory))) => {
+                self.apply_inventory(inventory);
+                "Remote view refreshed".into()
+            }
+            Ok(Ok(TaskOutput::Trashed(Ok(inventory)))) => {
+                self.apply_inventory(inventory);
+                "File moved to Proton Drive Trash".into()
+            }
+            Ok(Ok(TaskOutput::Trashed(Err(error)))) => {
+                self.remote = None;
+                self.errors
+                    .record("Refresh after moving file to Trash", &error, &self.access);
+                "File moved to Trash. Refresh remote to reload the inventory.".into()
             }
             Ok(Ok(TaskOutput::Setup(checks))) => {
                 let mut labels = setup::LABELS.into_iter();
@@ -633,11 +667,35 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     screen = Screen::Main;
                 }
             } else if app.view == View::Remote {
+                if app.trash_target.is_some() {
+                    match key.code {
+                        KeyCode::Char('y' | 'Y') => app.trash_remote(),
+                        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.trash_target = None,
+                        _ => {}
+                    }
+                    continue;
+                }
+                let count = app
+                    .remote
+                    .as_ref()
+                    .map_or(0, |inventory| inventory.rows.len());
+                let index = app.remote_selection.selected().unwrap_or(0);
                 match key.code {
                     KeyCode::Esc => app.view = View::Upload,
                     KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
-                    KeyCode::Up => app.remote_scroll = app.remote_scroll.saturating_sub(1),
-                    KeyCode::Down => app.remote_scroll = app.remote_scroll.saturating_add(1),
+                    KeyCode::Up if count > 0 => {
+                        app.remote_selection.select(Some(index.saturating_sub(1)))
+                    }
+                    KeyCode::Down if count > 0 => app
+                        .remote_selection
+                        .select(Some((index + 1).min(count - 1))),
+                    KeyCode::Delete | KeyCode::Char('d' | 'D') => {
+                        app.trash_target = app
+                            .remote
+                            .as_ref()
+                            .and_then(|inventory| inventory.rows.get(index))
+                            .and_then(|row| row.target.clone());
+                    }
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     _ => {}
                 }
@@ -761,16 +819,33 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     let controls = match app.view {
         View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
         View::Remote => {
-            let block = Block::bordered().title("Show remote");
-            if let Some(inventory) = &app.remote {
-                inventory.tui(frame, list, &mut app.remote_scroll);
-            } else {
+            if let Some(target) = &app.trash_target {
+                let text = format!(
+                    "Move this remote file to Proton Drive Trash?\n{}\n{}",
+                    presentation::terminal_text(&target.label),
+                    target.impact
+                );
                 frame.render_widget(
-                    Paragraph::new("Remote inventory has not loaded.").block(block),
+                    Paragraph::new(text)
+                        .block(Block::bordered().title("Confirm remote deletion"))
+                        .wrap(Wrap { trim: false }),
                     list,
                 );
+                Some("Y Move to Trash    N / Esc Cancel")
+            } else {
+                if let Some(inventory) = &app.remote {
+                    inventory.tui(frame, list, &mut app.remote_selection);
+                } else {
+                    frame.render_widget(
+                        Paragraph::new("Remote inventory has not loaded.")
+                            .block(Block::bordered().title("Show remote")),
+                        list,
+                    );
+                }
+                Some(
+                    "↑↓ Select file    Del / D Delete    R Refresh remote    L Error log    Esc Back",
+                )
             }
-            Some("↑↓ Scroll    R Refresh remote    L Full error log    Esc Back")
         }
         View::Upload => None,
     };
@@ -1081,6 +1156,20 @@ impl eframe::App for Desktop {
                 return;
             }
             View::Remote => {
+                if let Some(target) = &app.trash_target {
+                    ui.heading("Move remote file to Trash?");
+                    ui.label(&target.label);
+                    ui.label(target.impact);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Move to Trash").clicked() {
+                            app.trash_remote();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            app.trash_target = None;
+                        }
+                    });
+                    return;
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Back to upload list").clicked() {
                         app.view = View::Upload;
@@ -1093,7 +1182,7 @@ impl eframe::App for Desktop {
                     }
                 });
                 if let Some(inventory) = &app.remote {
-                    inventory.gui(ui);
+                    app.trash_target = inventory.gui(ui, app.task.is_none());
                 } else {
                     ui.label("Remote inventory has not loaded.");
                 }

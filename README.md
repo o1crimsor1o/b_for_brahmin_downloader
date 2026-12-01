@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.11.0**.
+Current workspace version **0.12.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -40,7 +40,8 @@ Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
 deletions, and membership edits. **Upload & publish** can publish only
 the updated JSON or include selected files. Deleting a preset keeps its
 mods and files. **Show remote** (**R** in the publisher) compares the
-public Drive file list with the published catalog.
+public Drive file list with the published catalog and lets you move a
+selected remote file to Proton Drive Trash.
 [Publisher guide](docs/publisher.md#edit-presets-in-the-publisher)
 
 Choose a preset above the downloader's mod list. Use **Refresh catalog**

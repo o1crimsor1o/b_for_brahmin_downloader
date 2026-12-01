@@ -162,13 +162,21 @@ the new names, membership, and ordering.
 ## Show remote
 
 From the upload list choose **Show remote** or press **R** in the TUI. The
-read-only view combines the actual public file paths with the published
+view combines the actual public file paths with the published
 catalog. It shows mod or app name and version, Nexus Mods link or app URL,
 preset names, and the expected size, SHA-256, and update policy from the JSON.
 It flags files on Drive without a catalog entry and catalog files missing
 from Drive. Standalone files under `extra/` may legitimately have no catalog
 entry. The view reads metadata and does not download the files to verify their
 contents. Choose **Refresh remote** or press **R** to recheck.
+
+To remove a file from the share, click **Delete…** on its row or select it
+and press **Delete** or **D** in the TUI. Review the file path and confirm
+**Move to Trash** (**Y** in the TUI). The publisher uses the signed-in
+Proton Drive CLI and verifies the file belongs to the configured Viewer
+share. The view refreshes after the file is moved to Proton Drive Trash.
+Catalog references stay in the JSON. If a download needs a deleted file,
+it will fail until the file is restored or the catalog is updated.
 
 ## Select, generate, and publish
 

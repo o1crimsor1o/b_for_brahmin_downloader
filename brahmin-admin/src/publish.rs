@@ -428,7 +428,10 @@ mod tests {
                 .borrow()
                 .keys()
                 .cloned()
-                .map(|path| RemoteEntry { path })
+                .map(|path| RemoteEntry {
+                    uid: path.clone(),
+                    path,
+                })
                 .collect())
         }
 
@@ -663,7 +666,23 @@ mod tests {
                 password: String::new(),
             };
             let inventory = crate::remote::inspect_backend(&drive, &access).await?;
-            let rows: BTreeMap<_, _> = inventory.rows.into_iter().collect();
+            assert!(
+                inventory
+                    .rows
+                    .iter()
+                    .any(|row| row.path == "mods/test.ini" && row.target.is_none())
+            );
+            assert!(
+                inventory
+                    .rows
+                    .iter()
+                    .any(|row| row.path == "extra/unlisted.txt" && row.target.is_some())
+            );
+            let rows: BTreeMap<_, _> = inventory
+                .rows
+                .into_iter()
+                .map(|row| (row.path, row.detail))
+                .collect();
             assert!(rows["mods/test.ini"].contains("Missing from Drive"));
             assert!(rows["extra/unlisted.txt"].contains("No catalog entry"));
             assert!(rows["mods/bonus.ba2"].contains("Expected SHA-256"));

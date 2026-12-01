@@ -42,11 +42,11 @@ fn pinned_path(path: &str, uid: &str) -> Result<String> {
             && uid
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_~=".contains(&byte)),
-        "invalid folder ID from Proton Drive"
+        "invalid node ID from Proton Drive"
     );
     let (parent, _) = path
         .rsplit_once('/')
-        .context("expected a Proton Drive folder path")?;
+        .context("expected a Proton Drive path")?;
     Ok(format!("{parent}/{uid}"))
 }
 
@@ -110,6 +110,30 @@ impl CliBackend {
     #[cfg(any(feature = "gui", feature = "tui"))]
     pub async fn check_account() -> Result<()> {
         Self::filesystem("list", &["/my-files".as_ref()]).await?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn trash_public_file(
+        &mut self,
+        root: &str,
+        link: &str,
+        path: &str,
+        uid: &str,
+    ) -> Result<()> {
+        let root = self.verify_publish_destination(root, link).await?;
+        ensure!(
+            self.public.shared_file_id(link, path).await? == uid,
+            "The remote file changed. Refresh the inventory before trying again."
+        );
+        let path = format!("{root}/{path}");
+        let node = Self::node_info(&path).await?;
+        ensure!(
+            node.kind == "file" && node.uid == uid,
+            "The authenticated file does not match the selected public file."
+        );
+        let pinned = pinned_path(&path, uid)?;
+        Self::filesystem("trash", &[pinned.as_ref()]).await?;
         Ok(())
     }
 

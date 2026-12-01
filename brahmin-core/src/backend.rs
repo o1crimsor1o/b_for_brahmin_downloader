@@ -12,6 +12,7 @@ use proton_sdk::config::ProtonClientConfiguration;
 #[derive(Debug)]
 pub struct RemoteEntry {
     pub path: String,
+    pub uid: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +81,44 @@ impl PublicLinkBackend {
         Ok(root.uid.to_string())
     }
 
+    pub async fn shared_file_id(&self, share_url: &str, relative_path: &str) -> Result<String> {
+        let (_, node) = self.open_file(share_url, relative_path).await?;
+        Ok(node.uid.to_string())
+    }
+
+    async fn open_file(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+    ) -> Result<(ProtonDrivePublicLinkClient, Node)> {
+        ensure!(is_share_path(relative_path), "invalid relative share path");
+        let (client, mut node) = self.open_folder(share_url).await?;
+        for component in relative_path.split('/') {
+            ensure!(
+                node.is_folder(),
+                "a parent of the requested file is not a folder"
+            );
+            let children = client
+                .enumerate_folder_children_node_uids(&node.uid)
+                .await
+                .context("listing the requested file's parent")?;
+            let nodes = client
+                .enumerate_nodes(&children)
+                .await
+                .context("reading details for the requested file's parent")?;
+            let mut matches = nodes
+                .into_iter()
+                .filter(|child| !child.trashed && child.name == component);
+            node = matches.next().context("file not found in the share")?;
+            ensure!(
+                matches.next().is_none(),
+                "ambiguous share path {relative_path:?}"
+            );
+        }
+        ensure!(node.is_file(), "expected a file at {relative_path:?}");
+        Ok((client, node))
+    }
+
     async fn list_files(&self, url: &str) -> Result<BTreeMap<String, Node>> {
         let (client, root) = self.open_folder(url).await?;
         let nodes = client
@@ -122,7 +161,13 @@ impl PublicLinkBackend {
 impl ProtonBackend for PublicLinkBackend {
     async fn list_shared_folder(&self, share_url: &str) -> Result<Vec<RemoteEntry>> {
         let files = self.list_files(share_url).await?;
-        Ok(files.into_keys().map(|path| RemoteEntry { path }).collect())
+        Ok(files
+            .into_iter()
+            .map(|(path, node)| RemoteEntry {
+                path,
+                uid: node.uid.to_string(),
+            })
+            .collect())
     }
 
     async fn download_file_stream(
@@ -132,31 +177,7 @@ impl ProtonBackend for PublicLinkBackend {
         dest_writer: &mut dyn Write,
         rate_limiter: Option<&mut RateLimiter<'_>>,
     ) -> Result<()> {
-        ensure!(is_share_path(relative_path), "invalid relative share path");
-        let (client, mut node) = self.open_folder(share_url).await?;
-        for component in relative_path.split('/') {
-            ensure!(
-                node.is_folder(),
-                "a parent of the requested file is not a folder"
-            );
-            let children = client
-                .enumerate_folder_children_node_uids(&node.uid)
-                .await
-                .context("listing the requested file's parent")?;
-            let nodes = client
-                .enumerate_nodes(&children)
-                .await
-                .context("reading details for the requested file's parent")?;
-            let mut matches = nodes
-                .into_iter()
-                .filter(|child| !child.trashed && child.name == component);
-            node = matches.next().context("file not found in the share")?;
-            ensure!(
-                matches.next().is_none(),
-                "ambiguous share path {relative_path:?}"
-            );
-        }
-        ensure!(node.is_file(), "expected a file at {relative_path:?}");
+        let (client, node) = self.open_file(share_url, relative_path).await?;
         let mut writer = RateLimitedWriter {
             dest_writer,
             rate_limiter,

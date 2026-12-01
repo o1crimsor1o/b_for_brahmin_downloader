@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyhow::Result;
 use brahmin_core::{
@@ -11,8 +11,31 @@ use crate::publish::read_public_manifest;
 
 pub struct Inventory {
     pub summary: String,
-    pub rows: Vec<(String, String)>,
+    pub rows: Vec<Row>,
     pub manifest_error: Option<anyhow::Error>,
+}
+
+pub struct Row {
+    pub path: String,
+    pub detail: String,
+    pub target: Option<TrashTarget>,
+}
+
+#[derive(Clone)]
+pub struct TrashTarget {
+    path: String,
+    uid: String,
+    pub label: String,
+    pub impact: &'static str,
+}
+
+impl TrashTarget {
+    pub async fn trash(self, root: &str, access: &ShareAccess) -> Result<()> {
+        crate::drive_path(root)?;
+        crate::drive::CliBackend::new(access.password())
+            .trash_public_file(root, &access.link, &self.path, &self.uid)
+            .await
+    }
 }
 
 pub async fn inspect(access: &ShareAccess) -> Result<Inventory> {
@@ -24,15 +47,15 @@ pub(crate) async fn inspect_backend(
     backend: &impl ProtonBackend,
     access: &ShareAccess,
 ) -> Result<Inventory> {
-    let paths: BTreeSet<_> = backend
+    let paths: BTreeMap<_, _> = backend
         .list_shared_folder(&access.link)
         .await?
         .into_iter()
-        .map(|entry| entry.path)
+        .map(|entry| (entry.path, entry.uid))
         .collect();
     let mut configured = BTreeMap::new();
     let mut manifest_error = None;
-    let summary = if paths.contains(MANIFEST_FILENAME) {
+    let summary = if paths.contains_key(MANIFEST_FILENAME) {
         match read_public_manifest(backend, &access.link).await {
             Ok((manifest, _)) => {
                 for entry in &manifest.mods {
@@ -104,32 +127,62 @@ pub(crate) async fn inspect_backend(
     } else {
         format!("{} remote files · No published catalog", paths.len())
     };
-    let has_catalog = paths.contains(MANIFEST_FILENAME) && manifest_error.is_none();
+    let has_catalog = paths.contains_key(MANIFEST_FILENAME) && manifest_error.is_none();
     let mut rows = BTreeMap::new();
-    for path in paths {
-        let detail = if path == MANIFEST_FILENAME {
-            "Published catalog JSON".to_owned()
+    for (path, uid) in paths {
+        let (detail, impact) = if path == MANIFEST_FILENAME {
+            (
+                "Published catalog JSON".into(),
+                "Downloaders will be unable to load or refresh the catalog.",
+            )
         } else if let Some(metadata) = configured.remove(&path) {
-            format!("On Drive and in catalog\n{metadata}")
+            (
+                format!("On Drive and in catalog\n{metadata}"),
+                "The published catalog will still reference this file. Downloads that need it will fail.",
+            )
         } else if has_catalog {
-            "On Drive · No catalog entry".to_owned()
+            (
+                "On Drive · No catalog entry".into(),
+                "The file will disappear from the public share.",
+            )
         } else {
-            "On Drive · Catalog metadata unavailable".to_owned()
+            (
+                "On Drive · Catalog metadata unavailable".into(),
+                "The file will disappear from the share. Its catalog references could not be checked.",
+            )
         };
-        rows.insert(path, detail);
-    }
-    rows.extend(configured.into_iter().map(|(path, detail)| {
-        (
+        let label = access.redact(&path);
+        let target = TrashTarget {
+            path: path.clone(),
+            uid,
+            label: label.clone(),
+            impact,
+        };
+        rows.insert(
             path,
-            format!("Missing from Drive · Listed in catalog\n{detail}"),
-        )
-    }));
+            Row {
+                path: label,
+                detail: access.redact(&detail),
+                target: Some(target),
+            },
+        );
+    }
+    for (path, detail) in configured {
+        rows.insert(
+            path.clone(),
+            Row {
+                path: access.redact(&path),
+                detail: format!(
+                    "Missing from Drive · Listed in catalog\n{}",
+                    access.redact(&detail)
+                ),
+                target: None,
+            },
+        );
+    }
     Ok(Inventory {
         summary: access.redact(&summary),
-        rows: rows
-            .into_iter()
-            .map(|(path, detail)| (access.redact(&path), access.redact(&detail)))
-            .collect(),
+        rows: rows.into_values().collect(),
         manifest_error,
     })
 }
@@ -143,19 +196,32 @@ fn file_detail(info: &str, file: &ManifestFile) -> String {
 
 impl Inventory {
     #[cfg(feature = "gui")]
-    pub fn gui(&self, ui: &mut eframe::egui::Ui) {
+    pub fn gui(&self, ui: &mut eframe::egui::Ui, enabled: bool) -> Option<TrashTarget> {
         use eframe::egui;
+        let mut selected = None;
         ui.heading("Public Drive files and catalog");
         ui.label(&self.summary);
         egui::ScrollArea::vertical()
             .id_salt("remote_files")
             .show(ui, |ui| {
-                for (path, detail) in &self.rows {
-                    ui.label(egui::RichText::new(path).strong());
-                    ui.add(egui::Label::new(detail).selectable(true));
-                    ui.separator();
+                for (index, row) in self.rows.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&row.path).strong());
+                            if let Some(target) = &row.target
+                                && ui
+                                    .add_enabled(enabled, egui::Button::new("Delete…"))
+                                    .clicked()
+                            {
+                                selected = Some(target.clone());
+                            }
+                        });
+                        ui.add(egui::Label::new(&row.detail).selectable(true));
+                        ui.separator();
+                    });
                 }
             });
+        selected
     }
 
     #[cfg(feature = "tui")]
@@ -163,38 +229,60 @@ impl Inventory {
         &self,
         frame: &mut ratatui::Frame<'_>,
         area: ratatui::layout::Rect,
-        scroll: &mut u16,
+        selection: &mut ratatui::widgets::ListState,
     ) {
         use brahmin_core::presentation::terminal_text;
-        use ratatui::widgets::{Block, Paragraph, Wrap};
-
-        let block = Block::bordered().title("Public Drive files and catalog");
-        let inner = block.inner(area);
-        let text = self
-            .summary
+        use ratatui::{
+            layout::{Constraint, Layout},
+            style::{Color, Style},
+            widgets::{Block, List, Paragraph, Wrap},
+        };
+        let [summary, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(
+                self.summary
+                    .lines()
+                    .map(terminal_text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            summary,
+        );
+        let [files, details] =
+            Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)])
+                .areas(body);
+        let items = self.rows.iter().map(|row| {
+            let path = terminal_text(&row.path);
+            if row.target.is_some() {
+                path
+            } else {
+                format!("[Missing] {path}")
+            }
+        });
+        frame.render_stateful_widget(
+            List::new(items)
+                .block(Block::bordered().title("Public Drive paths"))
+                .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan)),
+            files,
+            selection,
+        );
+        let detail = selection
+            .selected()
+            .and_then(|index| self.rows.get(index))
+            .map_or("Choose a file to see its details.", |row| {
+                row.detail.as_str()
+            });
+        let text = detail
             .lines()
             .map(terminal_text)
-            .chain(self.rows.iter().flat_map(|(path, detail)| {
-                std::iter::once(String::new())
-                    .chain(std::iter::once(terminal_text(path)))
-                    .chain(detail.lines().map(terminal_text))
-            }))
             .collect::<Vec<_>>()
             .join("\n");
-        let width = usize::from(inner.width).max(1);
-        let lines: usize = text
-            .lines()
-            .map(|line| line.chars().count().div_ceil((width / 2).max(1)).max(1))
-            .sum();
-        *scroll = (*scroll).min(
-            u16::try_from(lines.saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX),
-        );
         frame.render_widget(
             Paragraph::new(text)
-                .block(block)
-                .wrap(Wrap { trim: false })
-                .scroll((*scroll, 0)),
-            area,
+                .block(Block::bordered().title("Catalog details"))
+                .wrap(Wrap { trim: false }),
+            details,
         );
     }
 }
