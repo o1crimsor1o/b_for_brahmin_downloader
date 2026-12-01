@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.9.0**. Linux has separate publisher and downloader
+The workspace is at **0.10.0**. Linux has separate publisher and downloader
 GUI and TUI executables. Windows has separate downloader GUI and TUI
 executables. Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).
@@ -20,7 +20,7 @@ executables. Each variant also exposes CLI commands. See the
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
 | Linux publisher | CLI catalog import and planning, native upload list and bundle creation, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks | Publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
-| Linux and Windows downloader | Library detection and destination override, public catalog browsing, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog | Transfer progress and cancellation, recovery after interrupted transfers or partial installs, installed-version tracking, cached catalog, app downloads and updates |
+| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog | Transfer progress and cancellation, recovery after interrupted transfers or partial installs, installed-version tracking, cached catalog, app downloads and updates |
 | Release verification | Workspace tests, formatting, Clippy, staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and earlier Wine coverage of the CLI | Current interactive Linux GUI and native Windows QA, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
@@ -142,7 +142,7 @@ This file lives at the root of the shared Proton Drive folder alongside the uplo
 
 * **Separation of Concerns:** Keep `apps` (B-for-Brahmin family, including the downloader client itself) and `mods` (Fallout 76 modules) in distinct top-level arrays.
 
-* **Presets & Optional Dependencies:** Support predefined filter presets (`ALL`, `Current Rotation`, `No NSFW`) via tags/flags on each mod entry, plus optional `requires` mod IDs so the client can surface missing prerequisites when selecting individual mods.
+* **Presets & Optional Dependencies:** Support predefined filter presets (`ALL`, `Current Rotation`, `No NSFW`) using ordered `mod_ids` on publisher-defined presets. Older presets use per-mod tags or built-in filters. Refresh compares the published `last_updated` and manifest contents. Use optional `requires` mod IDs so the client can surface missing prerequisites when selecting individual mods.
 
 ```json
 {
@@ -150,7 +150,7 @@ This file lives at the root of the shared Proton Drive folder alongside the uplo
   "last_updated": "2026-11-30T00:00:00Z",
   "presets": [
     { "id": "all", "label": "ALL" },
-    { "id": "current_rotation", "label": "Current Rotation" },
+    { "id": "current_rotation", "label": "Current Rotation", "mod_ids": ["example-mod"] },
     { "id": "no_nsfw", "label": "No NSFW" }
   ],
   "apps": [

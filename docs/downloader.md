@@ -5,6 +5,18 @@ the existing B-for-Brahmin mod library when it finds one. Pass `--mods-dir`
 with an existing directory to choose the destination explicitly, or enter
 the path in the desktop interface.
 
+## Presets and catalog refresh
+
+Choose a preset above the mod catalog. In the TUI, use **Left** and
+**Right** to change presets and **Up** and **Down** to select a mod.
+Preset names, membership, and mod order come from the published catalog.
+
+Choose **Refresh catalog** in the GUI or press **R** in the TUI to fetch
+the latest published manifest. The status reports whether the catalog
+updated or was already current. The downloader keeps your active preset
+and selected mod when they remain available, and keeps displaying the
+last loaded catalog if a refresh fails.
+
 ## Build and run on Windows
 
 From the repository root on Linux, run `make windows` with stable Rust,

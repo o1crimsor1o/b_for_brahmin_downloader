@@ -7,7 +7,7 @@ use crate::integrity::is_sha256;
 
 pub const MANIFEST_FILENAME: &str = "fallout76_mods_versions.json";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Manifest {
     pub schema_version: u32,
     pub last_updated: String,
@@ -16,13 +16,16 @@ pub struct Manifest {
     pub mods: Vec<Mod>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Preset {
     pub id: String,
     pub label: String,
+    /// Explicit ordered membership. Older presets use per-mod tags or a built-in filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_ids: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -31,7 +34,7 @@ pub struct App {
     pub files: Vec<AppFile>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Mod {
     pub id: String,
     pub name: String,
@@ -45,21 +48,21 @@ pub struct Mod {
     pub files: Vec<ManifestFile>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppFile {
     pub platform: Platform,
     #[serde(flatten)]
     pub file: ManifestFile,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Linux,
     Windows,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManifestFile {
     pub filename: String,
     pub path: String,
@@ -149,6 +152,24 @@ impl Manifest {
         validate_ids(self.mods.iter().map(|entry| entry.id.as_str()), "mod")?;
         validate_ids(self.apps.iter().map(|entry| entry.id.as_str()), "app")?;
         validate_ids(self.presets.iter().map(|entry| entry.id.as_str()), "preset")?;
+        let mod_ids: HashSet<_> = self.mods.iter().map(|entry| entry.id.as_str()).collect();
+        for preset in &self.presets {
+            ensure!(
+                !preset.label.trim().is_empty(),
+                "empty label for preset {:?}",
+                preset.id
+            );
+            if let Some(members) = &preset.mod_ids {
+                validate_ids(members.iter().map(String::as_str), "preset member")?;
+                for id in members {
+                    ensure!(
+                        mod_ids.contains(id.as_str()),
+                        "unknown mod {id:?} in preset {:?}",
+                        preset.id
+                    );
+                }
+            }
+        }
         for entry in &self.mods {
             validate_files(&entry.id, entry.files.iter())?;
         }

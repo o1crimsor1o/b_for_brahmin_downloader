@@ -35,7 +35,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     Constraint::Min(0),
                     Constraint::Length(4),
                     Constraint::Length(if matches!(screen, Screen::Main) {
-                        (frame.area().height / 2).saturating_sub(3)
+                        (frame.area().height / 3).clamp(4, 10)
                     } else {
                         0
                     }),
@@ -100,25 +100,49 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     browser.errors.tui_panel(errors, "Status and errors · PgUp/PgDn"),
                     errors,
                 );
-                let items = browser
-                    .catalog
-                    .iter()
-                    .flat_map(|catalog| &catalog.mods)
-                    .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
-                frame.render_stateful_widget(
-                    List::new(items)
-                        .highlight_style(Style::new().fg(Color::Black).bg(accent))
-                        .block(Block::bordered().title("Mod catalog")),
-                    files,
-                    &mut list,
-                );
+                let files = if let Some(catalog) = &browser.catalog {
+                    let [presets, files] =
+                        Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(files);
+                    let label = browser.active_preset().map_or_else(
+                        || "All mods".to_owned(),
+                        |preset| presentation::terminal_text(&preset.label),
+                    );
+                    let choice = if catalog.presets.len() > 1 {
+                        format!("←  {label}  →    ({}/{})", browser.preset + 1, catalog.presets.len())
+                    } else {
+                        label
+                    };
+                    frame.render_widget(
+                        Paragraph::new(choice)
+                            .style(Style::new().fg(accent))
+                            .block(Block::bordered().title("Presets")),
+                        presets,
+                    );
+                    files
+                } else {
+                    files
+                };
+                let block = Block::bordered().title(format!("Mod catalog · {}", browser.visible.len()));
+                if browser.catalog.is_some() && browser.visible.is_empty() {
+                    frame.render_widget(Paragraph::new("No mods in this preset.").block(block), files);
+                } else {
+                    let items = browser.visible_mods()
+                        .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
+                    frame.render_stateful_widget(
+                        List::new(items)
+                            .highlight_style(Style::new().fg(Color::Black).bg(accent))
+                            .block(block),
+                        files,
+                        &mut list,
+                    );
+                }
                 let requirements = browser
                     .selected_mod()
                     .filter(|entry| !entry.requires.is_empty())
                     .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
                     .unwrap_or_default();
                 let status_text = format!(
-                    "{}\n{}Enter Download    R Load catalog\nS Settings    H Help    L Full error log    V About    Q Quit",
+                    "{}\n{}Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit",
                     browser.root.as_deref().map_or_else(
                         || "Mods directory is unset. Open Settings to choose a folder."
                             .into(),
@@ -186,17 +210,24 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('r' | 'R') => {
-                    if !browser.load() {
+                    if !browser.refresh() {
                         screen = browser.settings();
                     }
                 }
                 KeyCode::Enter => browser.install(&mut screen),
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
-                    if let Some(catalog) = &browser.catalog {
-                        browser.selected =
-                            (browser.selected + 1).min(catalog.mods.len().saturating_sub(1));
-                    }
+                    browser.selected =
+                        (browser.selected + 1).min(browser.visible.len().saturating_sub(1));
+                }
+                KeyCode::Left if browser.preset > 0 => browser.select_preset(browser.preset - 1),
+                KeyCode::Right
+                    if browser
+                        .catalog
+                        .as_ref()
+                        .is_some_and(|catalog| browser.preset + 1 < catalog.presets.len()) =>
+                {
+                    browser.select_preset(browser.preset + 1);
                 }
                 _ => {}
             }

@@ -116,9 +116,18 @@ This example assumes `better-map` and `clean-hud` already exist in `mods`.
 ```
 
 Edit a mod once under `mods` to update the record referenced by every list.
-A mod can appear in several lists and once per list. List membership is
-independent of the existing `shared` and `presets` fields. Lists are edited
-in the private JSON and included in private catalog backup and restore.
+A mod can appear in several lists and once per list. Edit the lists in the
+private JSON. They are included in private catalog backup and restore.
+
+**Generate JSON** and **Upload & publish** turn each list into a downloader
+preset. The public manifest includes its ID, display name, and ordered IDs
+of selected shared mods with downloadable files. List descriptions stay in
+the private catalog. The generated **ALL** preset shows the entire published
+catalog by default. A list with ID `all` supplies its label and membership.
+
+To rename a preset, update the list name and keep its ID. To change or remove
+a preset, edit or delete the list and publish again. The publisher stamps
+`last_updated` on the manifest so clients can detect the new publication.
 
 ## Select, generate, and publish
 

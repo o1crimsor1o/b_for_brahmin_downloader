@@ -116,8 +116,31 @@ impl eframe::App for Application {
                 });
         }
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Load catalog").clicked() && !self.browser.load() {
+            if let Some(catalog) = &self.browser.catalog {
+                let mut preset = self.browser.preset;
+                ui.horizontal(|ui| {
+                    let label = ui.label("Preset");
+                    egui::ComboBox::from_id_salt("catalog_preset")
+                        .selected_text(
+                            self.browser
+                                .active_preset()
+                                .map_or("All mods", |entry| entry.label.as_str()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (index, entry) in catalog.presets.iter().enumerate() {
+                                ui.selectable_value(&mut preset, index, &entry.label);
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.label(format!("{} mods", self.browser.visible.len()));
+                });
+                if preset != self.browser.preset {
+                    self.browser.select_preset(preset);
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Refresh catalog").clicked() && !self.browser.refresh() {
                     self.screen = self.browser.settings();
                 }
                 if ui
@@ -142,20 +165,24 @@ impl eframe::App for Application {
         if !self.browser.busy() && self.browser.catalog.is_none() {
             ui.label("Add the folder Viewer link in Settings to see the list of mods.");
         }
-        if let Some(catalog) = &self.browser.catalog {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (index, entry) in catalog.mods.iter().enumerate() {
-                    if ui
-                        .selectable_label(
-                            self.browser.selected == index,
+        if self.browser.catalog.is_some() {
+            let mut selected = self.browser.selected;
+            if self.browser.visible.is_empty() {
+                ui.label("No mods in this preset.");
+            }
+            let preset = self.browser.active_preset().map(|preset| &preset.id);
+            egui::ScrollArea::vertical()
+                .id_salt(("preset_mods", preset))
+                .show(ui, |ui| {
+                    for (index, entry) in self.browser.visible_mods().enumerate() {
+                        ui.selectable_value(
+                            &mut selected,
+                            index,
                             format!("{}  •  {}", entry.name, entry.version),
-                        )
-                        .clicked()
-                    {
-                        self.browser.selected = index;
+                        );
                     }
-                }
-            });
+                });
+            self.browser.selected = selected;
         }
     }
 }

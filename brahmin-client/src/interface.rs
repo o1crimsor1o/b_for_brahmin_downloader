@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
@@ -7,7 +8,7 @@ use std::{
 use anyhow::{Context, Result};
 use brahmin_core::{
     backend::PublicLinkBackend,
-    manifest::Manifest,
+    manifest::{Manifest, Mod, Preset},
     presentation::{self, ErrorLog, Screen, SettingsForm},
     share_settings::ShareAccess,
 };
@@ -37,12 +38,12 @@ const HELP: &[(&str, &str)] = &[
         "Use the detected B-for-Brahmin library or choose an existing folder under Mods directory in Settings. You can leave it blank to browse the catalog.",
     ),
     (
-        "Download a mod",
-        "Select a mod, check the prerequisites shown below the catalog controls, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
+        "Browse presets and download a mod",
+        "Choose a preset above the catalog (Left or Right in the terminal). Select a mod, check the prerequisites shown below the catalog controls, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
     ),
     (
         "If the catalog or download fails",
-        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher. Retry with Load catalog (R).",
+        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher. Use Refresh catalog (R) to check for an updated list.",
     ),
 ];
 
@@ -51,6 +52,8 @@ pub struct Browser {
     root: Option<PathBuf>,
     errors: ErrorLog,
     catalog: Option<Arc<Manifest>>,
+    preset: usize,
+    visible: Vec<usize>,
     selected: usize,
     status: String,
     pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
@@ -68,12 +71,14 @@ impl Browser {
             root,
             errors: ErrorLog::default(),
             catalog: None,
+            preset: 0,
+            visible: Vec::new(),
             selected: 0,
             status: "Open Settings to add a Proton Drive Viewer link.".into(),
             pending: None,
         };
         if !browser.access.link.is_empty() {
-            browser.load();
+            browser.refresh();
         }
         browser
     }
@@ -114,8 +119,14 @@ impl Browser {
             }
         };
         self.root = root;
+        if self.access != form.access {
+            self.catalog = None;
+            self.preset = 0;
+            self.visible.clear();
+            self.selected = 0;
+        }
         self.access = form.access.clone();
-        self.load();
+        self.refresh();
         true
     }
 
@@ -123,18 +134,16 @@ impl Browser {
         self.pending.is_some()
     }
 
-    fn load(&mut self) -> bool {
+    fn refresh(&mut self) -> bool {
         if self.busy() {
             return true;
         }
         if let Err(error) = self.access.validate(presentation::SETTINGS_LOCATION) {
-            self.status = self.errors.record("Load catalog", &error, &self.access);
+            self.status = self.errors.record("Refresh catalog", &error, &self.access);
             return false;
         }
-        self.catalog = None;
-        self.selected = 0;
         let access = self.access.clone();
-        self.start("Load catalog", "Loading catalog…", move || {
+        self.start("Refresh catalog", "Checking for catalog updates…", move || {
             let backend = PublicLinkBackend::new(access.password());
             let catalog = runtime()?.block_on(download::load_manifest(&backend, &access.link))
                 .context("Check the Viewer link and optional password in Settings, then retry. See Error log for details")?;
@@ -150,9 +159,9 @@ impl Browser {
         let Some(catalog) = self.catalog.clone() else {
             return;
         };
-        if self.selected >= catalog.mods.len() {
+        let Some(&selected) = self.visible.get(self.selected) else {
             return;
-        }
+        };
         let Some(root) = self.root.clone().filter(|path| path.is_dir()) else {
             let error =
                 anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
@@ -161,7 +170,6 @@ impl Browser {
             return;
         };
         let access = self.access.clone();
-        let selected = self.selected;
         self.start(
             "Download",
             "Downloading and verifying bundle…",
@@ -212,11 +220,7 @@ impl Browser {
         };
         self.pending = None;
         self.status = match outcome {
-            Ok(Outcome::Catalog(catalog)) => {
-                let count = catalog.mods.len();
-                self.catalog = Some(catalog);
-                format!("{count} mods available")
-            }
+            Ok(Outcome::Catalog(catalog)) => self.update_catalog(catalog),
             Ok(Outcome::Installed(result)) => {
                 format!(
                     "Installed {} files, preserved {} existing files",
@@ -250,8 +254,77 @@ impl Browser {
         ]
     }
 
-    fn selected_mod(&self) -> Option<&brahmin_core::manifest::Mod> {
-        self.catalog.as_ref()?.mods.get(self.selected)
+    fn update_catalog(&mut self, catalog: Arc<Manifest>) -> String {
+        if self.catalog.as_deref() == Some(catalog.as_ref()) {
+            return "Catalog is up to date".into();
+        }
+        let had_catalog = self.catalog.is_some();
+        let preset_id = self.active_preset().map(|preset| preset.id.clone());
+        let mod_id = self.selected_mod().map(|entry| entry.id.clone());
+        let count = catalog.mods.len();
+        let preset = preset_id
+            .and_then(|id| catalog.presets.iter().position(|preset| preset.id == id))
+            .unwrap_or(0);
+        self.catalog = Some(catalog);
+        self.select_preset(preset);
+        let selection = mod_id.and_then(|id| self.visible_mods().position(|entry| entry.id == id));
+        if let Some(index) = selection {
+            self.selected = index;
+        }
+        if had_catalog {
+            format!("Catalog updated · {count} mods available")
+        } else {
+            format!("Catalog loaded · {count} mods available")
+        }
+    }
+
+    fn active_preset(&self) -> Option<&Preset> {
+        self.catalog.as_ref()?.presets.get(self.preset)
+    }
+
+    fn select_preset(&mut self, index: usize) {
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        self.preset = index.min(catalog.presets.len().saturating_sub(1));
+        self.selected = 0;
+        let preset = catalog.presets.get(self.preset);
+        self.visible = if let Some(ids) = preset.and_then(|preset| preset.mod_ids.as_ref()) {
+            let by_id: HashMap<_, _> = catalog
+                .mods
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.id.as_str(), index))
+                .collect();
+            ids.iter()
+                .filter_map(|id| by_id.get(id.as_str()).copied())
+                .collect()
+        } else {
+            catalog
+                .mods
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let included = match preset.map(|preset| preset.id.as_str()) {
+                        None | Some("all") => true,
+                        Some("no_nsfw") => !entry.nsfw,
+                        Some(id) => entry.presets.iter().any(|tag| tag == id),
+                    };
+                    included.then_some(index)
+                })
+                .collect()
+        };
+    }
+
+    fn visible_mods(&self) -> impl Iterator<Item = &Mod> {
+        self.catalog
+            .iter()
+            .flat_map(|catalog| self.visible.iter().map(|&index| &catalog.mods[index]))
+    }
+
+    fn selected_mod(&self) -> Option<&Mod> {
+        let &index = self.visible.get(self.selected)?;
+        self.catalog.as_ref()?.mods.get(index)
     }
 }
 
@@ -260,4 +333,54 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()
         .context("starting the downloader runtime")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_keeps_selection_by_id_when_preset_order_and_label_change() -> Result<()> {
+        let mut browser = Browser {
+            access: ShareAccess::default(),
+            root: None,
+            errors: ErrorLog::default(),
+            catalog: None,
+            preset: 0,
+            visible: Vec::new(),
+            selected: 0,
+            status: String::new(),
+            pending: None,
+        };
+        let mut catalog: Manifest = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "last_updated": "2026-12-01T00:00:00Z",
+            "apps": [],
+            "presets": [
+                {"id": "all", "label": "All"},
+                {"id": "rotation", "label": "Rotation", "mod_ids": ["second", "first"]}
+            ],
+            "mods": [
+                {"id": "first", "name": "First", "version": "1", "nsfw": false, "files": []},
+                {"id": "second", "name": "Second", "version": "1", "nsfw": false, "files": []}
+            ]
+        }))?;
+        browser.update_catalog(Arc::new(catalog.clone()));
+        browser.select_preset(1);
+        assert_eq!(browser.selected_mod().unwrap().id, "second");
+
+        catalog.presets.swap(0, 1);
+        catalog.presets[0].label = "Current Rotation".into();
+        catalog.presets[0].mod_ids = Some(vec!["first".into(), "second".into()]);
+        let catalog = Arc::new(catalog);
+        assert_eq!(
+            browser.update_catalog(catalog.clone()),
+            "Catalog updated · 2 mods available"
+        );
+        assert_eq!(browser.active_preset().unwrap().label, "Current Rotation");
+        assert_eq!(browser.selected, 1);
+        assert_eq!(browser.selected_mod().unwrap().id, "second");
+        assert_eq!(browser.update_catalog(catalog), "Catalog is up to date");
+        Ok(())
+    }
 }

@@ -214,6 +214,8 @@ async fn read_public_manifest(
 fn merge_additions(selected: &Manifest, previous: &Manifest) -> Result<Manifest> {
     let mut merged = previous.clone();
     merged.last_updated.clone_from(&selected.last_updated);
+    merged.presets.clone_from(&selected.presets);
+    plan::retain_legacy_presets(&mut merged.presets, &previous.presets);
     for entry in &selected.mods {
         if let Some(old) = merged.mods.iter_mut().find(|old| old.id == entry.id) {
             for old_file in &old.files {
@@ -346,7 +348,7 @@ mod tests {
 
     use brahmin_core::{
         backend::{RateLimiter, RemoteEntry},
-        catalog::{CatalogFile, CatalogMod},
+        catalog::{CatalogFile, CatalogMod, ModList},
         integrity::hash_reader,
         manifest::{Manifest, UpdatePolicy},
     };
@@ -457,10 +459,17 @@ mod tests {
                 },
             );
         }
-        let catalog = AdminCatalog {
+        let mut catalog = AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
-            mod_lists: BTreeMap::new(),
+            mod_lists: BTreeMap::from([(
+                "rotation".into(),
+                ModList {
+                    name: "Rotation".into(),
+                    description: Some("Private publishing notes".into()),
+                    mod_ids: vec!["private".into(), "test".into()],
+                },
+            )]),
             mods: BTreeMap::from([(
                 "test".to_owned(),
                 CatalogMod {
@@ -480,6 +489,9 @@ mod tests {
                 },
             )]),
         };
+        let mut private = catalog.mods["test"].clone();
+        private.shared = false;
+        catalog.mods.insert("private".into(), private);
         let drive = FakeDrive::default();
         drive.fail_upload.replace(Some("mods/test.ini".to_owned()));
         let publish_test = || {
@@ -505,6 +517,15 @@ mod tests {
         let remote_manifest: Manifest =
             serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
         assert_eq!(remote_manifest.mods[0].files.len(), 2);
+        assert_eq!(
+            remote_manifest.presets[1].mod_ids,
+            Some(vec!["test".into()])
+        );
+        assert!(
+            !drive.files.borrow()[MANIFEST_FILENAME]
+                .windows(b"Private publishing notes".len())
+                .any(|bytes| bytes == b"Private publishing notes")
+        );
         assert!(publish_test().await.is_err());
         assert_eq!(drive.uploads.borrow().len(), 3);
 
@@ -527,6 +548,15 @@ mod tests {
             },
         );
         additions.mods.insert("bonus".to_owned(), entry);
+        additions.mod_lists.clear();
+        additions.mod_lists.insert(
+            "featured".into(),
+            ModList {
+                name: "Featured".into(),
+                description: None,
+                mod_ids: vec!["bonus".into()],
+            },
+        );
         publish(
             &drive,
             &additions,
@@ -541,6 +571,13 @@ mod tests {
             serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
         assert!(remote_manifest.mods.iter().any(|entry| entry.id == "test"));
         assert!(remote_manifest.mods.iter().any(|entry| entry.id == "bonus"));
+        assert_eq!(remote_manifest.last_updated, "2026-12-01T00:00:00Z");
+        assert_eq!(remote_manifest.presets.len(), 2);
+        assert_eq!(remote_manifest.presets[1].label, "Featured");
+        assert_eq!(
+            remote_manifest.presets[1].mod_ids,
+            Some(vec!["bonus".into()])
+        );
         assert_eq!(
             &drive.uploads.borrow()[3..],
             ["mods/bonus.ba2", MANIFEST_FILENAME]

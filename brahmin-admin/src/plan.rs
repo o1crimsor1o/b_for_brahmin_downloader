@@ -123,7 +123,7 @@ pub fn prepare(
     );
     catalog.validate_mod_lists()?;
     let mut previous_files = BTreeMap::new();
-    let (apps, presets) = if let Some(previous) = previous {
+    let (apps, previous_presets) = if let Some(previous) = previous {
         previous.validate()?;
         validate_remote_paths(&previous)?;
         for file in previous.mods.into_iter().flat_map(|entry| entry.files) {
@@ -131,13 +131,7 @@ pub fn prepare(
         }
         (previous.apps, previous.presets)
     } else {
-        (
-            Vec::new(),
-            vec![Preset {
-                id: "all".to_owned(),
-                label: "ALL".to_owned(),
-            }],
-        )
+        (Vec::new(), Vec::new())
     };
     let mut mods = Vec::new();
     for (id, entry) in catalog.mods.iter().filter(|(_, entry)| entry.shared) {
@@ -172,6 +166,31 @@ pub fn prepare(
             files,
         });
     }
+    let public_ids: BTreeSet<_> = mods.iter().map(|entry| entry.id.as_str()).collect();
+    let mut presets = vec![Preset {
+        id: "all".into(),
+        label: "ALL".into(),
+        mod_ids: None,
+    }];
+    for (id, list) in &catalog.mod_lists {
+        let members: Vec<_> = list
+            .mod_ids
+            .iter()
+            .filter(|id| public_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let preset = Preset {
+            id: id.clone(),
+            label: list.name.clone(),
+            mod_ids: Some(members),
+        };
+        if id == "all" {
+            presets[0] = preset;
+        } else {
+            presets.push(preset);
+        }
+    }
+    retain_legacy_presets(&mut presets, &previous_presets);
     let candidate = Manifest {
         schema_version: 1,
         last_updated: String::new(),
@@ -182,6 +201,14 @@ pub fn prepare(
     candidate.validate()?;
     validate_remote_paths(&candidate)?;
     Ok((candidate, previous_files))
+}
+
+pub fn retain_legacy_presets(presets: &mut Vec<Preset>, previous: &[Preset]) {
+    for preset in previous {
+        if preset.mod_ids.is_none() && !presets.iter().any(|entry| entry.id == preset.id) {
+            presets.push(preset.clone());
+        }
+    }
 }
 
 pub fn validate_remote_paths(manifest: &Manifest) -> Result<()> {
