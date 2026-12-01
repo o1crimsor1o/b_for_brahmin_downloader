@@ -5,6 +5,15 @@ terminal publisher. Each target also builds the matching downloader.
 `make install` installs the separate `brahmin-admin-gui` and
 `brahmin-admin-tui` binaries in `/usr/local/bin` by default.
 
+## Status and About
+
+The full-width bottom bar shows the current publisher task, its result,
+or any error beneath two walking Brahmins. Open **About** in the GUI or
+press **V** from the TUI upload list to see the version, platform, resident
+memory, private catalog path, mods directory, public Drive folder, and
+upload-list count. Return with **Upload list** in the GUI or **V** or
+**Esc** in the TUI.
+
 ## Proton Drive folders
 
 Create these siblings under **My files**. Share only `Fallout76_Public` using

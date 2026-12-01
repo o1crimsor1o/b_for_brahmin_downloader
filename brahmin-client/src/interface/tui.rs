@@ -1,7 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
-use brahmin_core::startup;
+use brahmin_core::{
+    presentation::{self, Herd},
+    startup,
+};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
@@ -24,15 +27,18 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
         browser.load(connection.clone());
     }
     let mut list = ListState::default();
+    let mut about = false;
+    let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
         loop {
             browser.poll();
             list.select(browser.selected_mod().map(|_| browser.selected));
             terminal.draw(|frame| {
-                let [banner, files, status] = Layout::vertical([
+                let [banner, files, controls, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
-                    Constraint::Length(5),
+                    Constraint::Length(4),
+                    Constraint::Length(3),
                 ])
                 .areas(frame.area());
                 let (r, g, b) = startup::CLASSIC_ACCENT;
@@ -57,6 +63,26 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     })
                     .collect::<Vec<_>>();
                 frame.render_widget(Paragraph::new(logo).style(Style::new().fg(accent)), banner);
+                let activity = if browser.status.is_empty() {
+                    "Ready"
+                } else {
+                    &browser.status
+                };
+                frame.render_widget(
+                    presentation::tui_status(&herd, activity, status.width),
+                    status,
+                );
+                if about {
+                    let root = root.as_deref().unwrap_or_else(|| std::path::Path::new(""));
+                    frame.render_widget(
+                        Paragraph::new(presentation::tui_about(&browser.about_details(root)))
+                            .block(Block::bordered().title("About"))
+                            .wrap(Wrap { trim: true }),
+                        files,
+                    );
+                    frame.render_widget(Paragraph::new("V / Esc Back"), controls);
+                    return;
+                }
                 let items = browser
                     .catalog
                     .iter()
@@ -75,18 +101,17 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
                     .unwrap_or_default();
                 let status_text = format!(
-                    "{}\n{}\n{}Enter Download    R Reload    Q Quit",
+                    "{}\n{}Enter Download    R Reload    V About    Q Quit",
                     root.as_deref().map_or_else(
                         || "B-for-Brahmin library was not detected. Relaunch with --mods-dir."
                             .into(),
-                        |path| path.display().to_string(),
+                        |path| presentation::terminal_text(&path.display().to_string()),
                     ),
-                    browser.status,
                     requirements
                 );
                 frame.render_widget(
                     Paragraph::new(status_text).wrap(Wrap { trim: true }),
-                    status,
+                    controls,
                 );
             })?;
             if !event::poll(Duration::from_millis(100))? {
@@ -98,7 +123,14 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             if key.kind != KeyEventKind::Press || browser.busy() {
                 continue;
             }
+            if about {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
+                    about = false;
+                }
+                continue;
+            }
             match key.code {
+                KeyCode::Char('v' | 'V') => about = true,
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('r') if !connection.link.is_empty() => {
                     browser.load(connection.clone())

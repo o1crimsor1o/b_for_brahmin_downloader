@@ -18,5 +18,5 @@ ratatui = { version = "0.30.2", optional = true }
 
 [features]
 default = ["gui", "tui"]
-gui = ["dep:eframe"]
-tui = ["dep:crossterm", "dep:ratatui"]
+gui = ["dep:eframe", "brahmin-core/gui"]
+tui = ["dep:crossterm", "dep:ratatui", "brahmin-core/tui"]

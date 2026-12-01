@@ -11,10 +11,11 @@
 
 ## Current status
 
-The workspace is at 0.5.1. Linux has separate admin and downloader GUI and
+The workspace is at 0.6.0. Linux has separate admin and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
-They use the shared B-for-Brahmin artwork and Classic palette. The admin
-can queue imported mods, create local bundles, generate the manifest and
+They use the shared B-for-Brahmin artwork and Classic palette, with full-width
+animated Brahmin status bars and About views. The admin can queue imported
+mods, create local bundles, generate the manifest and
 publish additions. Remote replacements and removals remain pending.
 The Tauri workflow, app downloads, persistent queue, and self-update remain
 Phase 3 deliverables. See the [README build matrix](README.md#build-with-make)
@@ -393,7 +394,8 @@ Because downloading up to ~65GB of mods can take a long time, provide full syste
 
 4. **About View:**
 
-   * Standard B-for-Brahmin telemetry/stats panel (memory usage, current download speed, app version, manifest sync timestamp, and manual "Check for App Update" button).
+   * The native About view shows version, resident memory, platform, mods directory, and the loaded manifest timestamp and mod count.
+   * Live download speed and a manual app update check are planned.
 
 ## 5. Application 2: Publisher / Admin App (`brahmin-admin` — Linux-Only GUI or TUI)
 
@@ -503,7 +505,7 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ### About & App-Family Publisher Page
 
-* Display standard B-for-Brahmin stats (memory used, upload/download speed).
+* The native About view shows version, resident memory, platform, catalog and mod paths, the public Drive folder, and upload-list count. Live transfer speed is planned.
 
 * Include an **App Publisher** section on this page to upload other applications in the B-for-Brahmin family (Linux & Windows binaries, using `--file-conflict-strategy replace`) to the shared Proton Drive folder and update the `apps` array in `fallout76_mods_versions.json` for the Client App.
 

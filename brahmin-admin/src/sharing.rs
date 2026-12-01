@@ -1,12 +1,17 @@
+#[cfg(feature = "tui")]
+use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
-use brahmin_core::{catalog::AdminCatalog, startup};
+use brahmin_core::{
+    catalog::AdminCatalog,
+    presentation::{self, Herd},
+    startup,
+};
 #[cfg(feature = "tui")]
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 #[cfg(feature = "gui")]
@@ -181,6 +186,15 @@ impl Sharing {
         }
     }
 
+    fn about_details(&self) -> [(&str, String); 4] {
+        [
+            ("Private catalog", self.catalog.display().to_string()),
+            ("Mods directory", self.root.display().to_string()),
+            ("Public Drive folder", self.drive.clone()),
+            ("Upload list entries", self.rows().count().to_string()),
+        ]
+    }
+
     fn rows(&self) -> impl Iterator<Item = String> + '_ {
         let mods = self
             .state
@@ -265,10 +279,12 @@ impl Sharing {
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
     let mut upload_confirmed = false;
+    let mut about = false;
+    let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
         loop {
             app.poll();
-            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed))?;
+            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed, about, &herd))?;
             if !event::poll(Duration::from_millis(100))? {
                 continue;
             }
@@ -278,7 +294,11 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             if key.kind != KeyEventKind::Press || app.task.is_some() {
                 continue;
             }
-            if let Some(picker) = &mut app.picker {
+            if about {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
+                    about = false;
+                }
+            } else if let Some(picker) = &mut app.picker {
                 match key.code {
                     KeyCode::Esc => app.picker = None,
                     KeyCode::Char('a' | 'A') => app.save(),
@@ -297,6 +317,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             } else {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                    KeyCode::Char('v' | 'V') => about = true,
                     KeyCode::Char('e') => app.show_picker(false),
                     KeyCode::Char('b') => app.show_picker(true),
                     KeyCode::Char('g') => app.generate(),
@@ -309,19 +330,39 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "tui")]
-fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool) {
+fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, about: bool, herd: &Herd) {
     let (r, g, b) = startup::CLASSIC_ACCENT;
     let accent = Color::Rgb(r, g, b);
-    let [banner, list, footer] = Layout::vertical([
+    let [banner, list, footer, status_bar] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(1),
-        Constraint::Length(5),
+        Constraint::Length(4),
+        Constraint::Length(3),
     ])
     .areas(frame.area());
     frame.render_widget(
         Paragraph::new(brand_lines("B-for-Brahmin • Publisher")).style(Style::new().fg(accent)),
         banner,
     );
+    let status = app
+        .picker
+        .as_ref()
+        .map_or(app.status.as_str(), |picker| &picker.status);
+    let status = if status.is_empty() { "Ready" } else { status };
+    frame.render_widget(
+        presentation::tui_status(herd, status, status_bar.width),
+        status_bar,
+    );
+    if about {
+        frame.render_widget(
+            Paragraph::new(presentation::tui_about(&app.about_details()))
+                .block(Block::bordered().title("About"))
+                .wrap(Wrap { trim: true }),
+            list,
+        );
+        frame.render_widget(Paragraph::new("V / Esc Back"), footer);
+        return;
+    }
     if let Some(picker) = &mut app.picker {
         picker
             .terminal_list
@@ -352,9 +393,8 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool) {
         );
         frame.render_widget(
             Paragraph::new(format!(
-                "{}\nEnter / Space Select    A Add to list    Esc Cancel\n{}",
-                app.root.display(),
-                picker.status
+                "{}\nEnter / Space Select    A Add to list    Esc Cancel",
+                presentation::terminal_text(&app.root.display().to_string())
             ))
             .wrap(Wrap { trim: true }),
             footer,
@@ -368,10 +408,14 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool) {
     let keys = if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "E Select    B New bundle    G Generate JSON    U Upload & publish    Q Quit"
+        "E Select    B New bundle    G Generate JSON    U Upload & publish    V About    Q Quit"
     };
     frame.render_widget(
-        Paragraph::new(format!("{}\n{keys}\n{}", app.drive, app.status)).wrap(Wrap { trim: true }),
+        Paragraph::new(format!(
+            "{}\n{keys}",
+            presentation::terminal_text(&app.drive)
+        ))
+        .wrap(Wrap { trim: true }),
         footer,
     );
 }
@@ -425,6 +469,8 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             Ok(Box::new(Desktop {
                 app,
                 confirm: false,
+                about: false,
+                herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
                     "brahmin-logo",
                     egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
@@ -440,18 +486,45 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
 struct Desktop {
     app: Sharing,
     confirm: bool,
+    about: bool,
+    herd: Herd,
     logo: egui::TextureHandle,
 }
 
 #[cfg(feature = "gui")]
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let Self { app, confirm, logo } = self;
+        let Self {
+            app,
+            confirm,
+            about,
+            herd,
+            logo,
+        } = self;
         app.poll();
+        let status = app
+            .picker
+            .as_ref()
+            .map_or(app.status.as_str(), |picker| &picker.status);
+        presentation::gui_status(ui, herd, if status.is_empty() { "Ready" } else { status });
+        if app.task.is_some() && ui.ctx().input(|input| input.viewport().close_requested()) {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         ui.horizontal(|ui| {
             ui.image((logo.id(), egui::vec2(42.0, 42.0)));
             ui.heading("B-for-Brahmin Publisher");
+            if ui
+                .button(if *about { "Upload list" } else { "About" })
+                .clicked()
+            {
+                *about = !*about;
+            }
         });
+        if *about {
+            presentation::gui_about(ui, &app.about_details());
+            return;
+        }
         if let Some(picker) = &mut app.picker {
             ui.label(app.root.display().to_string());
             if picker.bundle {
@@ -479,9 +552,6 @@ impl eframe::App for Desktop {
                 save = ui.button("Add to upload list").clicked();
                 cancel = ui.button("Cancel").clicked();
             });
-            if !picker.status.is_empty() {
-                ui.label(&picker.status);
-            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (index, row) in picker.rows.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -517,13 +587,6 @@ impl eframe::App for Desktop {
             return;
         }
 
-        if app.task.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-            if ui.ctx().input(|input| input.viewport().close_requested()) {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
-        }
         ui.add_enabled_ui(app.task.is_none(), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Select files or mods…").clicked() {
@@ -566,7 +629,6 @@ impl eframe::App for Desktop {
                 });
             }
         });
-        ui.label(&app.status);
         ui.separator();
         ui.heading("Upload list");
         egui::ScrollArea::vertical().show(ui, |ui| {

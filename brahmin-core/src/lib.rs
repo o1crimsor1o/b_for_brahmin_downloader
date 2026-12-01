@@ -4,4 +4,6 @@ pub mod client_state;
 pub mod detection;
 pub mod integrity;
 pub mod manifest;
+#[cfg(any(feature = "gui", feature = "tui"))]
+pub mod presentation;
 pub mod startup;

@@ -10,7 +10,9 @@ Deserialize the manifest and call `Manifest::validate` before using its file
 entries. Validation checks schema version, entry IDs, bundle presence, file
 paths, and SHA-256 syntax. Across mod bundles, local filenames must be unique
 case-insensitively and a file cannot occupy another file's parent directory.
-Each bundle file carries its own size, expected hash, and update policy.
+Path validation rejects Windows device names, including the console devices
+`CONIN$` and `CONOUT$`. Each bundle file carries its own size, expected hash,
+and update policy.
 
 `integrity::hash_reader` computes a SHA-256 digest and byte count in one pass.
 `integrity::HashingWriter` hashes bytes as they are written. The Phase 0 probe
@@ -79,3 +81,13 @@ existing main screen.
 The B-for-Brahmin logo comes from the original project's bundled terminal
 artwork. The Rust startup module exposes the original RGBA image and
 Classic palette for the Linux and Windows GUI and TUI variants.
+
+## Native status bar and About
+
+The optional `gui` and `tui` features expose the shared `presentation`
+module. It renders the full-width status bar with the eight-frame walking
+sprite reused from the B-for-Brahmin mod manager. Each app supplies its
+current status and catalog details. The shared About view supplies build
+identity, resident memory from Linux or Windows, and project credits.
+Terminal rendering removes control characters from external values before
+display.

@@ -50,6 +50,14 @@ brahmin-client-tui
 In the TUI, set `BRAHMIN_SHARE_URL` before starting, then use the arrow keys
 to choose a mod and press Enter to download.
 
+## Status and About
+
+The full-width bottom bar shows catalog and download activity, completion
+messages, and errors beneath two walking Brahmins. Open **About** in the
+GUI or press **V** in the TUI to see the app version, platform, resident
+memory, mods directory, catalog timestamp, and available mod count. Return
+with **Catalog** in the GUI or **V** or **Esc** in the TUI.
+
 ## Download behavior
 
 The downloader validates the public manifest and checks free space on the

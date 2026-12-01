@@ -132,6 +132,31 @@ impl Browser {
         };
     }
 
+    fn about_details(&self, root: &std::path::Path) -> [(&str, String); 3] {
+        let catalog = self.catalog.as_deref();
+        [
+            (
+                "Mods directory",
+                if root.as_os_str().is_empty() {
+                    "Not set".into()
+                } else {
+                    root.display().to_string()
+                },
+            ),
+            (
+                "Catalog timestamp",
+                catalog.map_or_else(
+                    || "No catalog loaded".into(),
+                    |catalog| catalog.last_updated.clone(),
+                ),
+            ),
+            (
+                "Available mods",
+                catalog.map_or(0, |catalog| catalog.mods.len()).to_string(),
+            ),
+        ]
+    }
+
     fn selected_mod(&self) -> Option<&brahmin_core::manifest::Mod> {
         self.catalog.as_ref()?.mods.get(self.selected)
     }

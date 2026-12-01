@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.5.1**.
+Current workspace version **0.6.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -11,6 +11,10 @@ catalog import, an upload list for mods and standalone files, public JSON
 generation, publishing, and private backup and restore. Both platforms offer
 separate GUI and TUI downloader builds with CLI commands. Both download verified mod bundles from the public
 catalog.
+
+Two animated Brahmins walk across the full-width status bar in the desktop
+and terminal interfaces. Open **About** in the desktop interface or press
+**V** in the terminal for build, memory, and catalog information.
 
 ## Build with Make
 

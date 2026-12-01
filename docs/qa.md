@@ -107,3 +107,42 @@ client. A staged `make install` placed both combined Linux binaries in
 Viewer catalog and downloaded a byte-identical QA fixture. The Windows
 GUI-enabled build reported version 0.4.0 under Wine using its CLI.
 Interactive GUI verification is pending.
+
+For 0.6.0, all 15 workspace tests passed. Formatting and Clippy passed.
+The Linux GUI and TUI release binaries were staged with `make install`,
+and both Windows client variants cross-compiled. Both Linux TUIs opened
+About with **V**, returned to the main screen, and quit normally. Both
+Linux GUIs opened and displayed the full-width animated status bar.
+Interactive GUI About navigation and native Windows UI remain to verify.
+
+## 0.6.0 code and security review
+
+The review covered manifest path validation, staged bundle installation,
+authenticated publisher destinations, and dependency advisories. The release
+rejects Windows console-device paths and strips control characters from
+external values displayed in terminal status and About views.
+
+- A local process with write access to the mods directory can change a
+  destination parent between validation and final placement. The downloader
+  checks for symbolic links and reparse points, and its lock coordinates
+  downloader instances. It still resolves final placement by pathname.
+- A local I/O failure during the final per-file commits can leave a verified
+  bundle partly installed. A rerun can complete installation.
+- Publishing verifies the prior manifest before replacement. Concurrent
+  publishers can both pass that check before either writes the replacement,
+  so the last write can omit another publisher's additions.
+
+On 2026-12-01, a refreshed `cargo audit` flagged three transitive crypto
+advisories and an unmaintained `chrono` warning. The Proton crates at 0.14.0
+still require the same `pgp` 0.21 and `chrono` 0.4 series.
+
+- `crypto-bigint` 0.5.5 uses affected timing-variable arithmetic.
+  [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+- `curve25519-dalek` 4.1.3 is flagged for an AVX-512 arithmetic bug. RustSec
+  lists building 4.1.3 with stable Rust as a workaround, and the release
+  verification used stable Rust.
+  [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+- `rsa` 0.9.10 is flagged for a timing side channel in private-key operations.
+  [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+- `chrono` 0.4.45 is flagged as unmaintained.
+  [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)

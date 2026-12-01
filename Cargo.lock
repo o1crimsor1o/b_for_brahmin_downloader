@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-admin"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "brahmin-core",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-client"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "brahmin-core",
@@ -498,18 +498,21 @@ dependencies = [
 
 [[package]]
 name = "brahmin-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "directories",
+ "egui",
  "hex",
  "proton-drive-rs",
  "proton-sdk",
+ "ratatui",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

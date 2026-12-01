@@ -1,7 +1,10 @@
 use std::{env, path::PathBuf, time::Duration};
 
 use anyhow::Result;
-use brahmin_core::startup;
+use brahmin_core::{
+    presentation::{self, Herd},
+    startup,
+};
 use eframe::egui;
 
 use super::{Browser, Connection};
@@ -36,6 +39,8 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             let application = Application {
                 browser: Browser::new(),
                 logo,
+                about: false,
+                herd: Herd::new(),
                 link: env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
                 password: env::var("BRAHMIN_SHARE_PASSWORD").unwrap_or_default(),
                 root: root.unwrap_or_default().to_string_lossy().into_owned(),
@@ -49,6 +54,8 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
 struct Application {
     browser: Browser,
     logo: egui::TextureHandle,
+    about: bool,
+    herd: Herd,
     link: String,
     password: String,
     root: String,
@@ -57,6 +64,13 @@ struct Application {
 impl eframe::App for Application {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.browser.poll();
+        let status = &self.browser.status;
+        presentation::gui_status(
+            ui,
+            &mut self.herd,
+            if status.is_empty() { "Ready" } else { status },
+        );
+
         if self.browser.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             if ui.ctx().input(|input| input.viewport().close_requested()) {
@@ -68,7 +82,22 @@ impl eframe::App for Application {
         ui.horizontal(|ui| {
             ui.image((self.logo.id(), egui::vec2(42.0, 42.0)));
             ui.heading("B-for-Brahmin Downloader");
+            if ui
+                .button(if self.about { "Catalog" } else { "About" })
+                .clicked()
+            {
+                self.about = !self.about;
+            }
         });
+        if self.about {
+            presentation::gui_about(
+                ui,
+                &self
+                    .browser
+                    .about_details(std::path::Path::new(self.root.trim())),
+            );
+            return;
+        }
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
             egui::Grid::new("connection").show(ui, |ui| {
                 ui.label("Proton Drive Viewer link");
@@ -120,9 +149,6 @@ impl eframe::App for Application {
                 }
             });
         });
-        if !self.browser.status.is_empty() {
-            ui.label(&self.browser.status);
-        }
         if let Some(entry) = self
             .browser
             .selected_mod()
