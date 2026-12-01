@@ -58,13 +58,14 @@ brahmin-client-gui
 brahmin-client-tui
 ```
 
-In the TUI, use the arrow keys to choose a mod and press **Enter** to
-download. Press **R** to load or reload the catalog.
+In the TUI, use **Left** and **Right** for presets and **Up** and **Down**
+for mods. Press **Enter** to download the selected mod.
 
 ## Settings and Error log
 
 Open **Help** in the GUI or press **H** from the TUI catalog for a walkthrough
-of connecting to the share, choosing a mods directory, and downloading.
+of connecting to the share, browsing presets, refreshing the catalog, and
+downloading.
 
 Open **Settings** in the GUI or press **S** in the TUI. Paste the full
 folder Viewer link supplied by the publisher, including the part after
@@ -85,7 +86,7 @@ Viewer link, token, fragment, and separate password redacted.
 
 ## Status and About
 
-The lower half of the main catalog view shows current activity and errors
+The panel below the mod list shows current activity and errors
 as they happen. The latest error appears first, including its cause. Scroll
 the panel with the mouse in the GUI or **Page Up** and **Page Down** in the
 TUI. **Error log** (**L** in the TUI) opens a larger view of the same history.

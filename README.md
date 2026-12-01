@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.10.0**.
+Current workspace version **0.10.1**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -16,7 +16,8 @@ Two animated Brahmins walk across the full-width status bar in the desktop
 and terminal interfaces. Open **About** in the desktop interface or press
 **V** in the terminal for build target, profile, Rust compiler, Git revision,
 memory, and catalog information.
-The downloader also shows live status and errors below its catalog.
+The publisher keeps its error log above the status bar. The downloader shows
+live status and errors below the catalog.
 
 Open **Settings** in either app (**S** in the terminal) and paste the full
 Proton Drive folder **Viewer link**, including the part after `#`. Enter a
@@ -31,6 +32,18 @@ Paste into the highlighted field, press **Tab** to move, and press **Enter**
 to apply or **Esc** to return to the main screen.
 Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
 publishing or downloading, and troubleshooting.
+
+## Publish and browse presets
+
+Keep each mod's metadata in the master list in `admin_catalog.json`. Create
+named `mod_lists` by referencing the same mod IDs in different lists.
+**Generate JSON** previews how those lists will appear as presets.
+**Upload & publish** publishes their names and ordered shared mods to the
+Viewer link. [Publisher guide](docs/publisher.md#master-catalog-and-mod-lists)
+
+Choose a preset above the downloader's mod list. Use **Refresh catalog**
+(**R** in the terminal) to check for changes after the publisher updates
+the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
 
 ## Build with Make
 
@@ -85,9 +98,9 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 
 ## Project documentation
 
-- [Windows and Linux downloader](docs/downloader.md) covers building and using the client CLI.
+- [Windows and Linux downloader](docs/downloader.md) covers presets, manual refresh, and the client interfaces.
 - [Shared core](docs/core.md) describes manifest validation and catalog imports.
-- [Linux publisher](docs/publisher.md) covers Drive folder setup, catalog imports, extra-file sharing, backup, and restore.
+- [Linux publisher](docs/publisher.md) covers Drive setup, the master catalog, presets, publishing, and backups.
 - [Proton Drive QA](docs/qa.md) covers live public downloads, authenticated publisher operations, and recorded QA results.
 - [Code and dependency review](docs/review.md) records publisher risks, RustSec advisories, and upgrade candidates.
 - [Implementation plan](plan.md) defines the data contracts, architecture, and remaining milestones.

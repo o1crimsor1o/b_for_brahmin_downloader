@@ -42,11 +42,15 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Decide what to publish",
-        "Select files or mods (E) adds imported mods and standalone files to the upload list. Standalone files are shared separately. To make files appear as a downloadable mod, choose New mod bundle (B), select its files, and add the bundle to the list.",
+        "Select files or mods (E) adds imported mods and standalone files to the upload list. Standalone files are shared separately. To make a downloadable mod, choose New mod bundle (B), fill in its name and version, and select its files. Use Select all or Deselect all (T or D in the terminal) to update the whole file list.",
+    ),
+    (
+        "Manage downloader presets",
+        "Edit mod_lists in admin_catalog.json. Give each list a name and put existing mod IDs in mod_ids in the order you want. Reuse the same mod IDs in several lists. The public presets show list names and shared mods with downloadable files.",
     ),
     (
         "Preview or publish",
-        "Generate JSON (G) writes a local preview. Upload & publish (U, then Y to confirm) sends the files, verifies the public copies, and publishes the catalog. If it fails, open Error log (L) for the cause and check the folder, Viewer link, or sign-in described there.",
+        "Generate JSON (G) writes a local preview. Upload & publish (U, then Y to confirm) verifies the public files and publishes the catalog and presets. Downloaders can use Refresh catalog to get the update. The error log above the status bar shows failures. Open Error log (L) to expand it.",
     ),
 ];
 

@@ -128,6 +128,8 @@ catalog by default. A list with ID `all` supplies its label and membership.
 To rename a preset, update the list name and keep its ID. To change or remove
 a preset, edit or delete the list and publish again. The publisher stamps
 `last_updated` on the manifest so clients can detect the new publication.
+Downloaders can then choose **Refresh catalog** (**R** in the TUI) to fetch
+the new names, membership, and ordering.
 
 ## Select, generate, and publish
 

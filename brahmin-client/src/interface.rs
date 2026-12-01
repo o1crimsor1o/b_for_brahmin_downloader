@@ -39,11 +39,15 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Browse presets and download a mod",
-        "Choose a preset above the catalog (Left or Right in the terminal). Select a mod, check the prerequisites shown below the catalog controls, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
+        "Choose a publisher preset above the catalog (Left or Right in the terminal). Move through its mods with Up or Down, check the listed prerequisites, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
+    ),
+    (
+        "Check for catalog updates",
+        "Choose Refresh catalog (R) to fetch the latest published presets and mods. The status reports whether the catalog changed. If the check fails, you can still browse the last loaded catalog.",
     ),
     (
         "If the catalog or download fails",
-        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher. Use Refresh catalog (R) to check for an updated list.",
+        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher.",
     ),
 ];
 

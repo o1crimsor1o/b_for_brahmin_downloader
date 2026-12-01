@@ -14,11 +14,21 @@ Path validation rejects Windows device names, including the console devices
 `CONIN$` and `CONOUT$`. Each bundle file carries its own size, expected hash,
 and update policy.
 
+A public preset can provide ordered `mod_ids`. Validation rejects duplicate
+or unknown mod IDs in that list. Presets without explicit membership use
+the existing mod tags or built-in filters. The publisher stamps
+`last_updated`, and the client's manual refresh compares that value and
+the manifest contents with the currently loaded catalog.
+
 `integrity::hash_reader` computes a SHA-256 digest and byte count in one pass.
 `integrity::HashingWriter` hashes bytes as they are written. The Phase 0 probe
 uses it to verify the temporary output before saving to the requested path.
 
 ## Private catalog and imports
+
+`AdminCatalog` stores one record per mod. Optional `mod_lists` reference those
+records by stable ID. The publisher copies list labels and eligible mod IDs
+into the public presets. List descriptions and maintainer notes stay private.
 
 `BrahminExport::preview_import` accepts a version 1 B-for-Brahmin export, the
 current private catalog, and an optional local override for the export's mods
