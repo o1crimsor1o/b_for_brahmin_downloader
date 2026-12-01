@@ -49,8 +49,8 @@ const HELP: &[(&str, &str)] = &[
         "Enter a mod name, then choose Search Nexus Mods (S in the terminal). Choose Use link or press a result number (1–6) to fill the URL. Save mod to keep it.",
     ),
     (
-        "Configure the Brave Search key",
-        "Create a key in the Brave Search API dashboard. Set BRAVE_SEARCH_API_KEY in a private local launch file and restart the publisher from that environment. With a key, you can choose from up to six results in the app. Without a key, DuckDuckGo opens in your browser for you to copy the link.",
+        "Search options",
+        "The app searches Nexus Mods directly and shows up to six results without a key. To use a personal Nexus Mods key, set NEXUS_MODS_API_KEY in your private launch environment. Search in browser (W in the terminal) opens DuckDuckGo.",
     ),
     (
         "Manage downloader presets",
@@ -494,7 +494,7 @@ impl Sharing {
         }
     }
 
-    fn search_nexus(&mut self) {
+    fn search_nexus(&mut self, in_browser: bool) {
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -513,7 +513,8 @@ impl Sharing {
             "Search Nexus Mods",
             "Searching for Fallout 76 mods…",
             move || {
-                let outcome = publisher_runtime()?.block_on(nexus_search::search(&name))?;
+                let outcome =
+                    publisher_runtime()?.block_on(nexus_search::search(&name, in_browser))?;
                 Ok(TaskOutput::NexusSearch(outcome))
             },
         );
@@ -986,7 +987,8 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('m' | 'M') if picker.is_mod() => {
                         picker.field = Some(ModField::Version)
                     }
-                    KeyCode::Char('s' | 'S') if picker.is_mod() => app.search_nexus(),
+                    KeyCode::Char('s' | 'S') if picker.is_mod() => app.search_nexus(false),
+                    KeyCode::Char('w' | 'W') if picker.is_mod() => app.search_nexus(true),
                     KeyCode::Char('k' | 'K') if picker.is_mod() => {
                         picker.field = Some(ModField::NexusUrl)
                     }
@@ -1291,7 +1293,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         let controls = if picker.field.is_some() {
             "Type or paste    Ctrl+U Clear    Enter / Esc Finish editing".to_owned()
         } else if picker.is_mod() {
-            "N Name    M Version    K Nexus Mods URL    S Search Nexus Mods\nT Select all    D Deselect all    Enter / Space Toggle file\nA Save mod    Esc Cancel".to_owned()
+            "N Name    M Version    K Nexus Mods URL    S Search Nexus Mods\nW Search in browser    T Select all    D Deselect all\nSpace Toggle file    A Save mod    Esc Cancel".to_owned()
         } else {
             format!(
                 "{}\n← Collapse / → Expand    Enter / Space Toggle    I Edit mod\nA Save selection    Esc Cancel",
@@ -1650,8 +1652,9 @@ impl eframe::App for Desktop {
                     .clicked()
                     || (!ui.ctx().egui_wants_keyboard_input()
                         && ui.input(|input| input.key_pressed(egui::Key::S))));
-            if search {
-                app.search_nexus();
+            let browser = picker.is_mod() && ui.button("Search in browser").clicked();
+            if search || browser {
+                app.search_nexus(browser);
                 return;
             }
             let mut save = false;

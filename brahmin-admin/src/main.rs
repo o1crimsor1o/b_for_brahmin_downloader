@@ -44,9 +44,9 @@ GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
 
-For in-app Nexus Mods results, export BRAVE_SEARCH_API_KEY before launching
-the GUI or TUI. With no key, Search Nexus Mods opens DuckDuckGo in your browser.
-See docs/publisher.md for key setup.
+Search Nexus Mods works without a key. To use a personal Nexus Mods key,
+export NEXUS_MODS_API_KEY before launching the publisher.
+Search in browser opens DuckDuckGo.
 
 Import previews changes by default. Backup and restore use the authenticated Proton Drive CLI.
 The default backup directory is /my-files/Fallout76_Private_Archive.";

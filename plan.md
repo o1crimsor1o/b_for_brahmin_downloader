@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.14.2**. Linux has separate publisher and downloader
+The workspace is at **0.14.3**. Linux has separate publisher and downloader
 GUI and TUI executables. Windows has separate downloader GUI and TUI
 executables. Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).
@@ -19,7 +19,7 @@ executables. Each variant also exposes CLI commands. See the
 | Area | Available now | Open work |
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, expandable upload selection and mod editing with optional Brave Search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, and remote inventory with single-file trash | Publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
+| Linux publisher | CLI catalog import and planning, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, and remote inventory with single-file trash | Publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
 | Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog | Transfer progress and cancellation, recovery after interrupted transfers or partial installs, installed-version tracking, cached catalog, app downloads and updates |
 | Release verification | Workspace tests, formatting, Clippy, staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and earlier Wine coverage of the CLI | Current interactive Linux GUI and native Windows QA, clean-machine packaging and upgrade checks |
 

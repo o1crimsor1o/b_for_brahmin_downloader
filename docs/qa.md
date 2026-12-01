@@ -171,10 +171,9 @@ Interactive GUI layout and native Windows interaction remain to verify.
 
 ## Publisher Nexus Mods search
 
-Use a scratch catalog and a known Fallout 76 mod name. Launch once without
-`BRAVE_SEARCH_API_KEY`, choose **Search Nexus Mods**, and check that the
-default browser opens the filtered DuckDuckGo query. Then launch with an
-exported key, check that at most six distinct Fallout 76 mod pages appear,
-and select a result. Save and reopen the mod to confirm the URL persists.
-Keep the key out of test output, screenshots, and committed files.
-[Publisher key setup](publisher.md#set-up-the-brave-search-key)
+Use a scratch catalog and a known Fallout 76 mod name. With
+`NEXUS_MODS_API_KEY` unset, choose **Search Nexus Mods** and check that
+up to six Fallout 76 mod pages appear. Select a page, save, and reopen
+the mod to confirm the URL persists. Use **Search in browser** to check
+the filtered DuckDuckGo search. If testing with a personal Nexus Mods
+key, keep it out of output, screenshots, and committed files.

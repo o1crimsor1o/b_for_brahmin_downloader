@@ -83,45 +83,28 @@ token, fragment, and separate password redacted.
 ## Find a Nexus Mods URL
 
 In **Add mod** or **Edit mod**, enter a mod name and choose **Search Nexus
-Mods** or press **S** in the TUI. Finish editing a text field before using
-the shortcut. The request includes the mod name and a Fallout 76 site
-filter. With a Brave key, the publisher shows up to six distinct Fallout 76
-mod pages. Choose **Use link** in the GUI or press the result number
-(**1–6**) in the TUI. The chosen page fills **Nexus Mods URL**. Choose
-**Save mod** to keep it.
+Mods** or press **S** in the TUI. The publisher searches Nexus Mods directly
+and shows up to six Fallout 76 results without a key. Choose **Use link**
+or press the result number (**1–6**) in the TUI, then choose **Save mod**.
 
-Without a key, the publisher opens DuckDuckGo in the default browser using
-`xdg-open`. Copy the Nexus Mods page URL into the editor and save the mod.
+**Search in browser** (**W** in the TUI) opens a filtered DuckDuckGo search
+using `xdg-open`. Copy the page URL into the editor and save the mod.
 
-### Set up the Brave Search key
+### Optional personal Nexus Mods key
 
-1. Create a Search API key in the Brave dashboard.
-   [Brave Search API quickstart](https://api-dashboard.search.brave.com/documentation/quickstart)
-2. Add an export to your existing private publisher launch file, or create
-   `~/.config/brahmin-admin/search.env` outside the repository. Use your key
-   in place of the placeholder.
+For a personal publisher, you can create a free key in your Nexus Mods
+account and export it in your private launch file before starting the
+publisher. Keep the key outside the repository and catalog JSON.
+[API key policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy)
 
-   ```sh
-   export BRAVE_SEARCH_API_KEY='your-brave-search-api-key'
-   ```
+```sh
+export NEXUS_MODS_API_KEY='your-personal-nexus-mods-key'
+brahmin-admin-gui
+```
 
-3. Restrict access to the file and launch the publisher from the same shell.
-   The TUI binary accepts the same environment.
-
-   ```sh
-   chmod 600 ~/.config/brahmin-admin/search.env
-   . ~/.config/brahmin-admin/search.env
-   brahmin-admin-gui
-   ```
-
-If you use a desktop launcher, have its launch script source the private
-environment file before starting the publisher. A running publisher reads
-its launch environment, so restart it after changing the key. Keep the key
-out of the repo and catalog JSON. The downloader needs no search key.
-
-If the publisher opens DuckDuckGo unexpectedly, check that the key was
-exported before launch. If the error log reports an HTTP error from Brave,
-check the API key and the account's search quota.
+The TUI accepts the same environment variable. Restart the publisher after
+changing the key. The downloader uses the published Nexus Mods URLs and
+needs no key.
 
 ## Import a catalog
 
