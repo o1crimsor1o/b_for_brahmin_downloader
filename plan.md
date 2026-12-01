@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.14.1**. Linux has separate publisher and downloader
+The workspace is at **0.14.2**. Linux has separate publisher and downloader
 GUI and TUI executables. Windows has separate downloader GUI and TUI
 executables. Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).

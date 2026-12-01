@@ -152,6 +152,7 @@ impl Choice {
         }
     }
 
+    #[cfg(feature = "tui")]
     fn mod_id(&self) -> Option<&str> {
         match self {
             Self::Mod { id, .. } | Self::ModFile { id, .. } => Some(id),
