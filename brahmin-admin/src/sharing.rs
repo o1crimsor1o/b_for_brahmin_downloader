@@ -1,9 +1,12 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use brahmin_core::{catalog::AdminCatalog, startup};
 #[cfg(feature = "tui")]
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 #[cfg(feature = "gui")]
@@ -11,136 +14,293 @@ use eframe::egui;
 #[cfg(feature = "tui")]
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
-    style::Style,
+    layout::{Constraint, Layout},
+    style::{Color, Style},
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::{extra, store};
+use crate::{extra, publish, selection, store};
 
 struct Sharing {
     catalog: PathBuf,
     root: PathBuf,
-    mods: Vec<String>,
+    state: AdminCatalog,
     picker: Option<Picker>,
+    drive: String,
     status: String,
+    task: Option<mpsc::Receiver<Result<String>>>,
+}
+
+enum Choice {
+    Mod { id: String, name: String },
+    File(String),
 }
 
 struct Picker {
-    files: Vec<String>,
-    selected: BTreeSet<String>,
-    #[cfg(feature = "tui")]
-    cursor: ListState,
+    rows: Vec<Choice>,
+    mods: BTreeMap<String, bool>,
+    files: BTreeSet<String>,
+    cursor: usize,
+    bundle: bool,
+    name: String,
+    version: String,
     status: String,
+    #[cfg(feature = "tui")]
+    terminal_list: ListState,
+}
+
+impl Choice {
+    fn label(&self) -> &str {
+        match self {
+            Self::Mod { name, .. } => name,
+            Self::File(name) => name,
+        }
+    }
+}
+
+impl Picker {
+    fn checked(&self, choice: &Choice) -> bool {
+        match choice {
+            Choice::Mod { id, .. } => self.mods[id],
+            Choice::File(path) => self.files.contains(path),
+        }
+    }
+
+    fn toggle(&mut self, index: usize) {
+        if let Some(choice) = self.rows.get(index) {
+            self.cursor = index;
+            match choice {
+                Choice::Mod { id, .. } => {
+                    if let Some(value) = self.mods.get_mut(id) {
+                        *value = !*value;
+                    }
+                }
+                Choice::File(path) => {
+                    if !self.files.remove(path) {
+                        self.files.insert(path.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Sharing {
     fn open(catalog: &Path, mods_root: &Path) -> Result<Self> {
-        let state = store::load_or_create_catalog(catalog)?;
-        let mods = state
-            .mods
-            .values()
-            .map(|entry| {
-                format!(
-                    "{}  {}",
-                    if entry.shared { "Shared" } else { "Private" },
-                    entry.name
-                )
-            })
-            .collect();
         Ok(Self {
             catalog: catalog.to_owned(),
             root: mods_root.to_owned(),
-            mods,
+            state: store::load_or_create_catalog(catalog)?,
             picker: None,
-            status: format!("{} extra files selected", state.extra_files.len()),
+            drive: std::env::var("BRAHMIN_DRIVE_ROOT")
+                .unwrap_or_else(|_| "/my-files/Fallout76_Public".into()),
+            status: String::new(),
+            task: None,
         })
     }
 
-    fn open_picker(&mut self) -> Result<()> {
-        let catalog = store::load_or_create_catalog(&self.catalog)?;
-        let selected = extra::selected_sources(&catalog);
-        let (mut files, status) = match extra::browse(&self.root) {
-            Ok(files) => (files, String::new()),
+    fn open_picker(&mut self, bundle: bool) -> Result<()> {
+        self.state = store::load_or_create_catalog(&self.catalog)?;
+        let mut mods = BTreeMap::new();
+        let mut rows = Vec::new();
+        let mut files = BTreeSet::new();
+        if !bundle {
+            mods.extend(
+                self.state
+                    .mods
+                    .iter()
+                    .map(|(id, entry)| (id.clone(), entry.shared)),
+            );
+            rows.extend(self.state.mods.iter().map(|(id, entry)| Choice::Mod {
+                id: id.clone(),
+                name: entry.name.clone(),
+            }));
+            files = extra::selected_sources(&self.state);
+        }
+        let (mut local, status) = match extra::browse(&self.root) {
+            Ok(paths) => (paths, String::new()),
             Err(error) => (Vec::new(), format!("{error:#}")),
         };
-        files.extend(selected.iter().cloned());
-        files.sort();
-        files.dedup();
-        #[cfg(feature = "tui")]
-        let cursor = ListState::default().with_selected((!files.is_empty()).then_some(0));
+        local.extend(files.iter().cloned());
+        local.sort();
+        local.dedup();
+        rows.extend(local.into_iter().map(Choice::File));
         self.picker = Some(Picker {
+            rows,
+            mods,
             files,
-            selected,
-            #[cfg(feature = "tui")]
-            cursor,
+            cursor: 0,
+            bundle,
+            name: String::new(),
+            version: "1.0.0".into(),
             status,
+            #[cfg(feature = "tui")]
+            terminal_list: ListState::default(),
         });
         Ok(())
+    }
+
+    fn show_picker(&mut self, bundle: bool) {
+        if let Err(error) = self.open_picker(bundle) {
+            self.status = format!("{error:#}");
+        }
     }
 
     fn save(&mut self) {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        match extra::save_selection(&self.catalog, &self.root, &picker.selected) {
-            Ok(()) => {
-                self.status = format!("{} extra files selected", picker.selected.len());
+        let result = if picker.bundle {
+            let name = if picker.name.trim().is_empty() {
+                picker
+                    .files
+                    .first()
+                    .and_then(|path| Path::new(path).file_stem())
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+            } else {
+                &picker.name
+            };
+            selection::add_bundle(
+                &self.catalog,
+                &self.root,
+                &picker.files,
+                name,
+                &picker.version,
+            )
+        } else {
+            selection::save(&self.catalog, &self.root, &picker.mods, &picker.files)
+        };
+        match result {
+            Ok(state) => {
+                self.state = state;
+                self.status = "Saved upload selection".into();
                 self.picker = None;
             }
             Err(error) => picker.status = format!("{error:#}"),
         }
+    }
+
+    fn rows(&self) -> impl Iterator<Item = String> + '_ {
+        let mods = self
+            .state
+            .mods
+            .values()
+            .filter(|entry| entry.shared)
+            .flat_map(|entry| {
+                entry
+                    .files
+                    .iter()
+                    .filter(|(_, file)| file.upload)
+                    .map(move |(name, _)| format!("{}  ·  mods/{name}", entry.name))
+            });
+        mods.chain(
+            self.state
+                .extra_files
+                .keys()
+                .map(|name| format!("extra/{name}")),
+        )
+    }
+
+    fn generate(&mut self) {
+        let (catalog, root) = (self.catalog.clone(), self.root.clone());
+        self.start("Generating public JSON…", move || {
+            let output = selection::export_manifest(&catalog, &root)?;
+            Ok(format!("Saved {}", output.display()))
+        });
+    }
+
+    fn upload(&mut self) {
+        let (catalog, root, drive) = (
+            self.catalog.clone(),
+            self.root.clone(),
+            self.drive.trim().to_owned(),
+        );
+        self.start(
+            "Uploading selected files and verifying public copies…",
+            move || {
+                let catalog = store::load_or_create_catalog(&catalog)?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("starting publisher runtime")?;
+                runtime.block_on(publish::selected(&catalog, &root, &drive))?;
+                Ok("Upload verified and public JSON published".into())
+            },
+        );
+    }
+
+    fn start(&mut self, status: &str, work: impl FnOnce() -> Result<String> + Send + 'static) {
+        if self.task.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("brahmin-publisher".into())
+            .spawn(move || {
+                let _ = sender.send(work());
+            }) {
+            Ok(_) => {
+                self.status = status.into();
+                self.task = Some(receiver);
+            }
+            Err(error) => self.status = format!("Could not start publisher task: {error}"),
+        }
+    }
+
+    fn poll(&mut self) {
+        let Some(task) = &self.task else { return };
+        let status = match task.try_recv() {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => format!("{error:#}"),
+            Err(mpsc::TryRecvError::Disconnected) => "Publisher task stopped unexpectedly".into(),
+            Err(mpsc::TryRecvError::Empty) => return,
+        };
+        self.status = status;
+        self.task = None;
     }
 }
 
 #[cfg(feature = "tui")]
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
+    let mut upload_confirmed = false;
     ratatui::run(|terminal| -> Result<()> {
         loop {
-            terminal.draw(|frame| draw(frame, &mut app))?;
+            app.poll();
+            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed))?;
+            if !event::poll(Duration::from_millis(100))? {
+                continue;
+            }
             let Event::Key(key) = event::read()? else {
                 continue;
             };
-            if key.kind != KeyEventKind::Press {
+            if key.kind != KeyEventKind::Press || app.task.is_some() {
                 continue;
             }
             if let Some(picker) = &mut app.picker {
                 match key.code {
                     KeyCode::Esc => app.picker = None,
-                    KeyCode::Enter => app.save(),
-                    KeyCode::Up => {
-                        if !picker.files.is_empty() {
-                            picker.cursor.select_previous();
-                        }
-                    }
+                    KeyCode::Char('a' | 'A') => app.save(),
+                    KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
                     KeyCode::Down => {
-                        if let Some(index) = picker.cursor.selected() {
-                            picker
-                                .cursor
-                                .select(Some((index + 1).min(picker.files.len() - 1)));
-                        }
+                        picker.cursor = (picker.cursor + 1).min(picker.rows.len().saturating_sub(1))
                     }
-                    KeyCode::Char(' ') => {
-                        if let Some(file) = picker
-                            .cursor
-                            .selected()
-                            .and_then(|index| picker.files.get(index))
-                            && !picker.selected.remove(file)
-                        {
-                            picker.selected.insert(file.clone());
-                        }
-                    }
+                    KeyCode::Enter | KeyCode::Char(' ' | 's' | 'S') => picker.toggle(picker.cursor),
                     _ => {}
+                }
+            } else if upload_confirmed {
+                upload_confirmed = false;
+                if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                    app.upload();
                 }
             } else {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('e') => {
-                        if let Err(error) = app.open_picker() {
-                            app.status = format!("{error:#}");
-                        }
-                    }
+                    KeyCode::Char('e') => app.show_picker(false),
+                    KeyCode::Char('b') => app.show_picker(true),
+                    KeyCode::Char('g') => app.generate(),
+                    KeyCode::Char('u') if app.rows().next().is_some() => upload_confirmed = true,
                     _ => {}
                 }
             }
@@ -149,119 +309,269 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "tui")]
-fn draw(frame: &mut Frame<'_>, app: &mut Sharing) {
+fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool) {
+    let (r, g, b) = startup::CLASSIC_ACCENT;
+    let accent = Color::Rgb(r, g, b);
+    let [banner, list, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(1),
+        Constraint::Length(5),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Paragraph::new(brand_lines("B-for-Brahmin • Publisher")).style(Style::new().fg(accent)),
+        banner,
+    );
     if let Some(picker) = &mut app.picker {
-        draw_picker(frame, frame.area(), &app.root, picker);
+        picker
+            .terminal_list
+            .select((!picker.rows.is_empty()).then_some(picker.cursor));
+        let rows: Vec<_> = picker
+            .rows
+            .iter()
+            .map(|row| {
+                let mark = if picker.checked(row) { "x" } else { " " };
+                let kind = if matches!(row, Choice::Mod { .. }) {
+                    "Mod"
+                } else {
+                    "File"
+                };
+                format!("[{mark}] {kind}  {:?}", row.label())
+            })
+            .collect();
+        frame.render_stateful_widget(
+            List::new(rows)
+                .highlight_style(Style::new().fg(Color::Black).bg(accent))
+                .block(Block::bordered().title(if picker.bundle {
+                    "New mod bundle"
+                } else {
+                    "Select mods and files"
+                })),
+            list,
+            &mut picker.terminal_list,
+        );
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{}\nEnter / Space Select    A Add to list    Esc Cancel\n{}",
+                app.root.display(),
+                picker.status
+            ))
+            .wrap(Wrap { trim: true }),
+            footer,
+        );
         return;
     }
-    let [list, footer] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(frame.area());
     frame.render_widget(
-        List::new(app.mods.iter().map(String::as_str))
-            .block(Block::bordered().title("Mods Sharing")),
+        List::new(app.rows()).block(Block::bordered().title("Upload list")),
         list,
     );
+    let keys = if confirm {
+        "Y Upload to this public folder    Any other key Cancel"
+    } else {
+        "E Select    B New bundle    G Generate JSON    U Upload & publish    Q Quit"
+    };
     frame.render_widget(
-        Paragraph::new(format!("{}\nE Browse files    Q Quit", app.status)),
+        Paragraph::new(format!("{}\n{keys}\n{}", app.drive, app.status)).wrap(Wrap { trim: true }),
         footer,
     );
 }
 
 #[cfg(feature = "tui")]
-fn draw_picker(frame: &mut Frame<'_>, area: Rect, root: &Path, picker: &mut Picker) {
-    let pane = Block::bordered().title("Mods Sharing / Browse files");
-    let [directory, files, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(3),
-    ])
-    .areas(pane.inner(area));
-    frame.render_widget(pane, area);
-    frame.render_widget(Paragraph::new(root.display().to_string()), directory);
-    let rows = picker.files.iter().map(|file| {
-        format!(
-            "[{}] {file}",
-            if picker.selected.contains(file) {
-                "x"
-            } else {
-                " "
+fn brand_lines(title: &str) -> Vec<ratatui::text::Line<'static>> {
+    startup::terminal_logo()
+        .into_iter()
+        .enumerate()
+        .map(|(index, pixels)| {
+            use ratatui::text::{Line, Span};
+            let mut spans: Vec<_> = pixels
+                .into_iter()
+                .map(|pixel| match pixel {
+                    Some((r, g, b)) => Span::styled(" ", Style::new().bg(Color::Rgb(r, g, b))),
+                    None => Span::raw(" "),
+                })
+                .collect();
+            if index == 1 {
+                spans.push(Span::raw(format!("  {title}")));
             }
-        )
-    });
-    frame.render_stateful_widget(
-        List::new(rows).highlight_style(Style::new().reversed()),
-        files,
-        &mut picker.cursor,
-    );
-    frame.render_widget(
-        Paragraph::new(format!(
-            "Space Toggle    Enter Save    Esc Cancel\n{}",
-            picker.status
-        ))
-        .wrap(Wrap { trim: true }),
-        footer,
-    );
+            Line::from(spans)
+        })
+        .collect()
 }
 
 #[cfg(feature = "gui")]
 pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let app = Sharing::open(catalog, mods_root)?;
+    let icon = egui::IconData {
+        rgba: startup::LOGO_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    };
     eframe::run_native(
-        "B-for-Brahmin Admin",
+        "B-for-Brahmin Publisher",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 520.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([760.0, 570.0])
+                .with_icon(icon),
             ..Default::default()
         },
-        Box::new(move |_| Ok(Box::new(app))),
+        Box::new(move |context| {
+            let mut visuals = egui::Visuals::dark();
+            let (r, g, b) = startup::CLASSIC_BACKGROUND;
+            visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
+            let (r, g, b) = startup::CLASSIC_ACCENT;
+            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
+            visuals.hyperlink_color = egui::Color32::from_rgb(r, g, b);
+            context.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(Desktop {
+                app,
+                confirm: false,
+                logo: context.egui_ctx.load_texture(
+                    "brahmin-logo",
+                    egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
+                    egui::TextureOptions::NEAREST,
+                ),
+            }))
+        }),
     )
     .map_err(|error| anyhow::anyhow!("opening desktop GUI: {error}"))
 }
 
 #[cfg(feature = "gui")]
-impl eframe::App for Sharing {
+struct Desktop {
+    app: Sharing,
+    confirm: bool,
+    logo: egui::TextureHandle,
+}
+
+#[cfg(feature = "gui")]
+impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        ui.heading("Mods Sharing");
-        if let Some(picker) = &mut self.picker {
-            ui.label(self.root.display().to_string());
-            if !picker.status.is_empty() {
-                ui.label(&picker.status);
+        let Self { app, confirm, logo } = self;
+        app.poll();
+        ui.horizontal(|ui| {
+            ui.image((logo.id(), egui::vec2(42.0, 42.0)));
+            ui.heading("B-for-Brahmin Publisher");
+        });
+        if let Some(picker) = &mut app.picker {
+            ui.label(app.root.display().to_string());
+            if picker.bundle {
+                ui.horizontal(|ui| {
+                    ui.label("Bundle name");
+                    ui.text_edit_singleline(&mut picker.name);
+                    ui.label("Version");
+                    ui.text_edit_singleline(&mut picker.version);
+                });
             }
             let mut save = false;
             let mut cancel = false;
+            let mut toggle = None;
+            let mut focus = picker.cursor;
             ui.horizontal(|ui| {
-                save = ui.button("Save selection").clicked();
+                if ui
+                    .add_enabled(
+                        !picker.rows.is_empty(),
+                        egui::Button::new("Select / deselect"),
+                    )
+                    .clicked()
+                {
+                    toggle = Some(picker.cursor);
+                }
+                save = ui.button("Add to upload list").clicked();
                 cancel = ui.button("Cancel").clicked();
             });
+            if !picker.status.is_empty() {
+                ui.label(&picker.status);
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for file in &picker.files {
-                    let mut checked = picker.selected.contains(file);
-                    if ui.checkbox(&mut checked, file).changed() {
-                        if checked {
-                            picker.selected.insert(file.clone());
-                        } else {
-                            picker.selected.remove(file);
+                for (index, row) in picker.rows.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut checked = picker.checked(row);
+                        if ui.checkbox(&mut checked, "").changed() {
+                            toggle = Some(index);
                         }
-                    }
+                        if ui
+                            .selectable_label(
+                                picker.cursor == index,
+                                if matches!(row, Choice::Mod { .. }) {
+                                    format!("Mod  {}", row.label())
+                                } else {
+                                    row.label().to_owned()
+                                },
+                            )
+                            .clicked()
+                        {
+                            focus = index;
+                        }
+                    });
                 }
             });
+            picker.cursor = focus;
+            if let Some(index) = toggle {
+                picker.toggle(index);
+            }
             if save {
-                self.save();
+                app.save();
             } else if cancel {
-                self.picker = None;
+                app.picker = None;
             }
             return;
         }
 
-        if ui.button("Browse files…").clicked()
-            && let Err(error) = self.open_picker()
-        {
-            self.status = format!("{error:#}");
+        if app.task.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            if ui.ctx().input(|input| input.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
-        ui.label(&self.status);
+        ui.add_enabled_ui(app.task.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Select files or mods…").clicked() {
+                    *confirm = false;
+                    app.show_picker(false);
+                }
+                if ui.button("New mod bundle…").clicked() {
+                    *confirm = false;
+                    app.show_picker(true);
+                }
+                if ui.button("Generate JSON").clicked() {
+                    app.generate();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Public Drive folder");
+                if ui.text_edit_singleline(&mut app.drive).changed() {
+                    *confirm = false;
+                }
+                if ui
+                    .add_enabled(
+                        app.rows().next().is_some(),
+                        egui::Button::new("Upload & publish"),
+                    )
+                    .clicked()
+                {
+                    *confirm = true;
+                }
+            });
+            if *confirm {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Publish this list to {}?", app.drive));
+                    if ui.button("Confirm upload").clicked() {
+                        app.upload();
+                        *confirm = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        *confirm = false;
+                    }
+                });
+            }
+        });
+        ui.label(&app.status);
         ui.separator();
+        ui.heading("Upload list");
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for entry in &self.mods {
-                ui.label(entry);
+            for row in app.rows() {
+                ui.label(row);
             }
         });
     }

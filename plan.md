@@ -11,11 +11,13 @@
 
 ## Current status
 
-The workspace is at 0.4.0. The Linux admin and downloader have a GUI, TUI,
-and CLI. The Windows downloader has a GUI and CLI. The first client
-interfaces use eframe and ratatui with the shared download engine. The
-Tauri desktop workflow, app downloads, persistent queue, and self-update
-remain Phase 3 deliverables. Windows builds are client-only. See the [README build matrix](README.md#build-with-make)
+The workspace is at 0.5.0. Linux has separate admin and downloader GUI and
+TUI executables. Windows has separate downloader GUI and TUI executables.
+They use the shared B-for-Brahmin artwork and Classic palette. The admin
+can queue imported mods, create local bundles, generate the manifest and
+publish additions. Remote replacements and removals remain pending.
+The Tauri workflow, app downloads, persistent queue, and self-update remain
+Phase 3 deliverables. See the [README build matrix](README.md#build-with-make)
 and [QA results](docs/qa.md#recorded-results).
 
 Before public uploads, verify the Viewer link's folder ID against the

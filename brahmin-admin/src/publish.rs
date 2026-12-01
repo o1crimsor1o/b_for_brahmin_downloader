@@ -5,7 +5,7 @@ use brahmin_core::{
     backend::{ConflictStrategy, ProtonBackend},
     catalog::AdminCatalog,
     integrity::HashingWriter,
-    manifest::MANIFEST_FILENAME,
+    manifest::{MANIFEST_FILENAME, Manifest, validate_destinations},
 };
 
 use crate::{drive::CliBackend, drive_path, extra, plan, snapshot::VerifiedSnapshot};
@@ -16,10 +16,31 @@ pub async fn initial(
     shared_root: &str,
     last_updated: &str,
 ) -> Result<()> {
+    run(catalog, mods_root, shared_root, last_updated, false).await
+}
+
+pub async fn selected(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
+    run(
+        catalog,
+        mods_root,
+        shared_root,
+        &crate::selection::timestamp()?,
+        true,
+    )
+    .await
+}
+
+async fn run(
+    catalog: &AdminCatalog,
+    mods_root: &Path,
+    shared_root: &str,
+    last_updated: &str,
+    append: bool,
+) -> Result<()> {
     drive_path(shared_root)?;
     let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
     let password = env::var("BRAHMIN_SHARE_PASSWORD").ok();
-    let backend = CliBackend::new(password);
+    let mut backend = CliBackend::new(password);
     let verified_root = backend
         .verify_publish_destination(shared_root, &share_url)
         .await?;
@@ -30,6 +51,7 @@ pub async fn initial(
         &verified_root,
         &share_url,
         last_updated,
+        append,
     )
     .await
 }
@@ -41,6 +63,7 @@ async fn publish(
     shared_root: &str,
     share_url: &str,
     last_updated: &str,
+    append: bool,
 ) -> Result<()> {
     ensure!(
         !last_updated.trim().is_empty(),
@@ -69,13 +92,32 @@ async fn publish(
         .chain(extras.iter().map(|file| file.remote_path.as_str()))
         .collect();
     let existing = backend.list_shared_folder(share_url).await?;
-    for entry in &existing {
-        ensure!(
-            expected.contains(entry.path.as_str()),
-            "initial publish requires a fresh share or files from an earlier attempt; found {:?}",
-            entry.path
-        );
-    }
+    let baseline = if append && existing.iter().any(|entry| entry.path == MANIFEST_FILENAME) {
+        let (previous, hash) = read_public_manifest(backend, share_url).await?;
+        let paths = existing
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .filter(|path| !expected.contains(path));
+        validate_destinations(
+            paths
+                .map(|path| ("current share", path))
+                .chain(expected.iter().map(|path| ("selected files", *path))),
+        )?;
+        Some((previous, hash))
+    } else {
+        for entry in &existing {
+            ensure!(
+                expected.contains(entry.path.as_str()),
+                "publishing without an existing manifest requires a fresh share; found {:?}",
+                entry.path
+            );
+        }
+        None
+    };
+    let merged = baseline
+        .as_ref()
+        .map(|(previous, _)| merge_additions(&manifest, previous))
+        .transpose()?;
     let existing: BTreeSet<_> = existing.iter().map(|entry| entry.path.as_str()).collect();
     for file in &files {
         if existing.contains(file.path.as_str()) {
@@ -111,6 +153,12 @@ async fn publish(
 
     upload_extras(backend, share_url, shared_root, &extras, &existing, false).await?;
 
+    if let Some((_, expected_hash)) = &baseline {
+        verify_remote(backend, share_url, MANIFEST_FILENAME, expected_hash)
+            .await
+            .context("the published manifest changed during the upload")?;
+    }
+    let manifest = merged.unwrap_or(manifest);
     let staging = tempfile::tempdir().context("creating manifest staging directory")?;
     let manifest_path = staging.path().join(MANIFEST_FILENAME);
     let output = File::create(&manifest_path)?;
@@ -121,8 +169,57 @@ async fn publish(
         .context("publishing the public manifest")?;
     let (sha256, _) = brahmin_core::integrity::hash_reader(File::open(&manifest_path)?)?;
     verify_remote(backend, share_url, MANIFEST_FILENAME, &sha256).await?;
-    println!("Published and verified {} mod bundles", manifest.mods.len());
     Ok(())
+}
+
+async fn read_public_manifest(
+    backend: &impl ProtonBackend,
+    url: &str,
+) -> Result<(Manifest, String)> {
+    let mut bytes = Vec::new();
+    let mut remaining: usize = 16 * 1024 * 1024;
+    let mut limit = |size: usize| {
+        remaining = remaining
+            .checked_sub(size)
+            .ok_or_else(|| io::Error::other("public manifest exceeds 16 MiB"))?;
+        Ok(())
+    };
+    backend
+        .download_file_stream(url, MANIFEST_FILENAME, &mut bytes, Some(&mut limit))
+        .await?;
+    let (hash, _) = brahmin_core::integrity::hash_reader(bytes.as_slice())?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).context("reading the published manifest")?;
+    manifest.validate()?;
+    plan::validate_remote_paths(&manifest)?;
+    Ok((manifest, hash))
+}
+
+fn merge_additions(selected: &Manifest, previous: &Manifest) -> Result<Manifest> {
+    let mut merged = previous.clone();
+    merged.last_updated.clone_from(&selected.last_updated);
+    for entry in &selected.mods {
+        if let Some(old) = merged.mods.iter_mut().find(|old| old.id == entry.id) {
+            for old_file in &old.files {
+                ensure!(
+                    entry.files.iter().any(|file| {
+                        file.filename == old_file.filename
+                            && file.path == old_file.path
+                            && file.size_bytes == old_file.size_bytes
+                            && file.sha256.eq_ignore_ascii_case(&old_file.sha256)
+                    }),
+                    "published mod {:?} has changed or removed files; only additions are supported here",
+                    entry.id
+                );
+            }
+            *old = entry.clone();
+        } else {
+            merged.mods.push(entry.clone());
+        }
+    }
+    merged.validate()?;
+    plan::validate_remote_paths(&merged)?;
+    Ok(merged)
 }
 
 pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
@@ -133,7 +230,7 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
         "catalog contains no selected extra files"
     );
     let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
-    let backend = CliBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let mut backend = CliBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
     let verified_root = backend
         .verify_publish_destination(shared_root, &share_url)
         .await?;
@@ -374,6 +471,7 @@ mod tests {
                 "/my-files/Test",
                 "viewer",
                 "2026-11-30T00:00:00Z",
+                false,
             )
         };
         assert!(publish_test().await.is_err());
@@ -390,6 +488,45 @@ mod tests {
         assert_eq!(remote_manifest.mods[0].files.len(), 2);
         assert!(publish_test().await.is_err());
         assert_eq!(drive.uploads.borrow().len(), 3);
+
+        let mut additions = catalog.clone();
+        let mut entry = additions
+            .mods
+            .remove("test")
+            .context("missing fixture mod")?;
+        entry.files.clear();
+        let added = "bonus.ba2";
+        std::fs::write(root.path().join(added), added)?;
+        let (sha256, size_bytes) = hash_reader(added.as_bytes())?;
+        entry.files.insert(
+            added.to_owned(),
+            CatalogFile {
+                sha256,
+                size_bytes,
+                upload: true,
+                update_policy: UpdatePolicy::Overwrite,
+            },
+        );
+        additions.mods.insert("bonus".to_owned(), entry);
+        publish(
+            &drive,
+            &additions,
+            root.path(),
+            "/my-files/Test",
+            "viewer",
+            "2026-12-01T00:00:00Z",
+            true,
+        )
+        .await?;
+        let remote_manifest: Manifest =
+            serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
+        assert!(remote_manifest.mods.iter().any(|entry| entry.id == "test"));
+        assert!(remote_manifest.mods.iter().any(|entry| entry.id == "bonus"));
+        assert_eq!(
+            &drive.uploads.borrow()[3..],
+            ["mods/bonus.ba2", MANIFEST_FILENAME]
+        );
+
         Ok(())
     }
 }

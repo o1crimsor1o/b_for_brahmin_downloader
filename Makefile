@@ -11,7 +11,7 @@ WINDOWS_CARGO ?= $(CARGO) xwin
 
 LINUX_PACKAGES = -p brahmin-admin -p brahmin-client
 
-.PHONY: all linux linux-tui linux-gui linux-admin linux-client install windows windows-client
+.PHONY: all linux linux-tui linux-gui linux-admin linux-client install windows windows-client windows-gui windows-tui
 
 all: linux windows
 
@@ -29,11 +29,21 @@ linux-admin:
 linux-client:
 	$(CARGO) build --locked --release -p brahmin-client --target-dir "$(TARGET_DIR)"
 
-install: linux-admin linux-client
+install: linux
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) -m 0755 "$(TARGET_DIR)/release/brahmin-admin" "$(TARGET_DIR)/release/brahmin-client" "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-gui"
+	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-tui"
+	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-gui"
+	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-tui"
 
 windows: windows-client
 
-windows-client:
+windows-client: windows-gui windows-tui
+
+windows-gui:
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)"
+	cp "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client-gui.exe"
+
+windows-tui:
+	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features tui --target-dir "$(TARGET_DIR)/windows-tui"
+	cp "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client-tui.exe"

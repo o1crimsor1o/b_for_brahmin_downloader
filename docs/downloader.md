@@ -9,19 +9,25 @@ the path in the desktop interface.
 
 From the repository root on Linux, run `make windows` with stable Rust,
 `cargo-xwin`, LLVM, and the `x86_64-pc-windows-msvc` Rust target installed.
-Copy `target/x86_64-pc-windows-msvc/release/brahmin-client.exe` to the Windows
-machine. On a Windows development host, build it with
-`cargo build --locked --release -p brahmin-client --no-default-features --features gui`
-using the MSVC toolchain. Open the executable to launch its GUI. Enter the
-Viewer link and mods directory, load the catalog, and choose a mod.
+The two build outputs are:
+
+- GUI at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`
+- TUI at `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe`
+
+Open the GUI executable, enter the Viewer link and mods directory, then
+load the catalog and choose a mod. The TUI reads `BRAHMIN_SHARE_URL` and
+runs from PowerShell. On a Windows development host, build the desired
+interface with `cargo build --locked --release -p brahmin-client --no-default-features
+--features gui` or use `--features tui` with the MSVC toolchain.
 
 From PowerShell in the directory containing the executable:
 
 ```powershell
 $env:BRAHMIN_SHARE_URL = Read-Host 'Proton Drive Viewer link, including the fragment'
-.\brahmin-client.exe --version
-.\brahmin-client.exe list
-.\brahmin-client.exe download mod-id --mods-dir 'C:\path\to\mods'
+.\brahmin-client-tui.exe --mods-dir 'C:\path\to\mods'
+.\brahmin-client-tui.exe --version
+.\brahmin-client-tui.exe list
+.\brahmin-client-tui.exe download mod-id --mods-dir 'C:\path\to\mods'
 ```
 
 Set `BRAHMIN_SHARE_PASSWORD` if the Viewer link has a separate password. Use the
@@ -33,12 +39,12 @@ is transfer test data and should stay out of a game installation.
 
 Run `make linux` for both Linux variants. The client is in
 `target/linux-gui/release/` or `target/linux-tui/release/`. Run
-`make install` to put the client and admin in `/usr/local/bin` with both
-interfaces. The CLI commands are available in either build.
+`make install` for separately named GUI and TUI binaries in `/usr/local/bin`.
+The CLI commands are available in either build.
 
 ```sh
-brahmin-client gui --mods-dir /path/to/mods
-brahmin-client tui --mods-dir /path/to/mods
+brahmin-client-gui --mods-dir /path/to/mods
+brahmin-client-tui --mods-dir /path/to/mods
 ```
 
 In the TUI, set `BRAHMIN_SHARE_URL` before starting, then use the arrow keys

@@ -3,6 +3,7 @@ mod drive;
 mod extra;
 mod plan;
 mod publish;
+mod selection;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod sharing;
 mod snapshot;
@@ -20,6 +21,8 @@ const HELP: &str = "Usage:
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
+  brahmin-admin generate-json <catalog.json> <mod-directory>
+  brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
   brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp>
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
@@ -30,7 +33,18 @@ The default backup directory is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 2
+        && let Some(interface) = env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("brahmin-admin-"))
+            .filter(|name| matches!(*name, "gui" | "tui"))
+    {
+        args.insert(0, interface.into());
+    }
     let Some((command, args)) = args.split_first() else {
         println!("{HELP}");
         return Ok(());
@@ -83,6 +97,26 @@ async fn main() -> Result<()> {
             .await?;
         }
         Some("import") => import(args)?,
+        Some("generate-json") => {
+            let [catalog, root] = args else {
+                bail!("{HELP}");
+            };
+            let output = selection::export_manifest(Path::new(catalog), Path::new(root))?;
+            println!("Saved {}", output.display());
+        }
+        Some("publish") => {
+            let [catalog, root, shared] = args else {
+                bail!("{HELP}");
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            publish::selected(
+                &catalog,
+                Path::new(root),
+                shared.to_str().context("shared root must be Unicode")?,
+            )
+            .await?;
+            println!("Upload verified and public JSON published.");
+        }
         Some("plan") => {
             let (catalog, root, previous) = match args {
                 [catalog, root] => (catalog, root, None),
@@ -107,6 +141,7 @@ async fn main() -> Result<()> {
                 timestamp.to_str().context("timestamp must be Unicode")?,
             )
             .await?;
+            println!("Upload verified and public JSON published.");
         }
         Some(command @ ("backup" | "restore")) => {
             let (catalog, shared, private) = match args {

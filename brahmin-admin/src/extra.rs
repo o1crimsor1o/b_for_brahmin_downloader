@@ -59,6 +59,16 @@ pub fn browse(root: &Path) -> Result<Vec<String>> {
 pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<String>) -> Result<()> {
     let _lock = store::lock_catalog(catalog_path)?;
     let mut catalog = store::load_or_create_catalog(catalog_path)?;
+    apply_selection(&mut catalog, catalog_path, root, selected)?;
+    store::save_catalog(catalog_path, &catalog)
+}
+
+pub fn apply_selection(
+    catalog: &mut AdminCatalog,
+    catalog_path: &Path,
+    root: &Path,
+    selected: &BTreeSet<String>,
+) -> Result<()> {
     validate_destinations(selected.iter().map(|name| ("extra files", name.as_str())))?;
     let previous_paths: BTreeMap<_, _> = catalog
         .extra_files
@@ -85,7 +95,7 @@ pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<Stri
     }
     validate_destinations(files.keys().map(|name| ("extra files", name.as_str())))?;
     catalog.extra_files = files;
-    store::save_catalog(catalog_path, &catalog)
+    Ok(())
 }
 
 pub fn validate_entries(catalog: &AdminCatalog) -> Result<()> {
@@ -151,7 +161,7 @@ pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> 
         .collect()
 }
 
-fn scan(root: &Path, name: &str) -> Result<(PathBuf, ExtraFile)> {
+pub fn scan(root: &Path, name: &str) -> Result<(PathBuf, ExtraFile)> {
     ensure!(is_relative_path(name), "invalid extra file path {name:?}");
     let path = root.join(name);
     let resolved = path

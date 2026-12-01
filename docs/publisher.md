@@ -2,8 +2,8 @@
 
 Run `make linux-gui` for the graphical publisher or `make linux-tui` for the
 terminal publisher. Each target also builds the matching downloader.
-`make install` installs both Linux applications with both interfaces under
-`/usr/local/bin` by default.
+`make install` installs the separate `brahmin-admin-gui` and
+`brahmin-admin-tui` binaries in `/usr/local/bin` by default.
 
 ## Proton Drive folders
 
@@ -38,47 +38,49 @@ Pass `--root /path/to/mods` if the export points to a different machine or
 mount. Applying an import requires resolving missing files, possible duplicate
 entries, and shared filename conflicts.
 
-## Select and share extra files
+## Select, generate, and publish
 
-Open the Mods Sharing screen in either interface.
-
-```sh
-cargo run --locked -p brahmin-admin -- gui admin_catalog.json /path/to/mods
-cargo run --locked -p brahmin-admin -- tui admin_catalog.json /path/to/mods
-```
-
-Click **Browse files…** in the desktop GUI or press **E** in the TUI. Select
-the config, app, or other files to share and save the selection. In the TUI,
-use the arrows to move, **Space** to toggle, and **Enter** to save.
-
-The picker shows files throughout `/path/to/mods`, including `Data/` and other
-subdirectories. Use filenames relative to the mods directory with
-`extra-set` to replace the saved selection. Calling it with no filenames
-clears the selection. Earlier selections from `Data/` keep their saved public
-paths.
+Open the branded publisher with the private catalog filename and local mods
+directory. The catalog is created when a selection or bundle is first saved.
 
 ```sh
-cargo run --locked -p brahmin-admin -- \
-  extra-set admin_catalog.json /path/to/mods Data/Configs/example.ini utility
+brahmin-admin-gui admin_catalog.json /path/to/mods
+brahmin-admin-tui admin_catalog.json /path/to/mods
 ```
 
-Create `extra/` in the public Drive folder and any selected nested folders
-below it. For example, `Data/Configs/example.ini` goes to
-`extra/Data/Configs/example.ini`. Run `plan` to review the paths. With the
-authenticated CLI and the Viewer link for the same folder configured through
-`BRAHMIN_SHARE_URL`, run:
+1. Use **Select files or mods…** (**E** in the TUI) to check imported mods or
+   select standalone files from the mods directory and its subdirectories.
+   The GUI has checkboxes and a **Select / deselect** button. In the TUI,
+   use the arrow keys and **Enter**, **Space**, or **S**. Choose **Add to upload
+   list** (**A**) to save and return to the main screen.
+2. Use **New mod bundle…** (**B**) to combine local files into one downloadable
+   mod. The GUI accepts a name and version. The TUI uses the first selected
+   filename and version `1.0.0`. New INI and JSON files use
+   `install_if_missing` so the downloader preserves edited configs.
+3. Use **Generate JSON** (**G**) to write `fallout76_mods_versions.json`
+   alongside the private catalog. It contains the selected mod bundles.
+   Standalone files in the upload list are shared directly under `extra/`.
+4. Authenticate the Proton Drive CLI and set `BRAHMIN_SHARE_URL` to the
+   Viewer link for the destination. Set `BRAHMIN_DRIVE_ROOT` to choose a
+   different authenticated root from `/my-files/Fallout76_Public`. The GUI
+   also accepts the Drive path on its main screen. Review the selection offline through **Generate JSON** or the `plan` command.
+5. Choose **Upload & publish** and confirm (**U**, then **Y** in the TUI).
+   The publisher creates missing destination subfolders, verifies the public
+   files, and publishes the JSON manifest last.
+
+The upload command can add bundles to a previously published manifest.
+Previously published entries are preserved. Clearing a selection affects
+the local list and generated JSON. Existing remote removals and replacements
+still require a separate sync workflow.
 
 ```sh
-cargo run --locked -p brahmin-admin -- publish-extra admin_catalog.json \
-  /path/to/mods /my-files/Fallout76_Public
+brahmin-admin-tui generate-json admin_catalog.json /path/to/mods
+brahmin-admin-tui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public
 ```
 
-The command uploads selected extras and verifies the public copies by SHA-256.
-Initial publishing also includes the selected extras before the manifest.
-The downloader catalog continues to list its regular mod and app entries.
-Extra files are available directly through the Viewer share. Clearing a
-selection stops future uploads of that file. Use Proton Drive to remove an
-extra file that was already published.
+For automation, `extra-set` replaces the standalone selection with paths
+relative to the mods directory. `publish-extra` publishes that selection
+without writing a mod manifest.
 
 ## Preview public changes
 
@@ -118,10 +120,9 @@ before the manifest is published, retry with the same catalog. Matching files
 from the earlier attempt are reused. A share that already contains a manifest
 or unrelated files is rejected.
 
-Existing-share updates are pending. With fixed public paths, replacing or
-moving a blob can invalidate the current manifest before a new manifest is
-available. The initial command avoids that update window by limiting itself to
-shares without a published manifest. Use the separate backup command to store
+The general `publish` command supports additions to an existing share. With
+fixed public paths, replacing or moving a referenced blob can invalidate
+the current manifest, so destructive updates remain pending. Use the separate backup command to store
 the private catalog.
 
 ## Back up and restore the private catalog
@@ -146,5 +147,5 @@ cargo run --locked -p brahmin-admin -- restore restored_admin_catalog.json \
 ```
 
 The publisher currently supports import preview, catalog writes, sync planning,
-initial publishing, and private backup and restore. Existing-share updates
-are pending.
+initial and additive publishing, and private backup and restore. Remote
+removals and replacements remain pending.

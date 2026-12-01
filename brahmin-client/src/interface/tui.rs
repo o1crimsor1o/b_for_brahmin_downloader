@@ -1,10 +1,12 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
+use brahmin_core::startup;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
-    style::Style,
+    style::{Color, Style},
+    text::{Line, Span},
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
@@ -24,8 +26,34 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             browser.poll();
             list.select(browser.selected_mod().map(|_| browser.selected));
             terminal.draw(|frame| {
-                let [files, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(5)])
-                    .areas(frame.area());
+                let [banner, files, status] = Layout::vertical([
+                    Constraint::Length(3),
+                    Constraint::Min(0),
+                    Constraint::Length(5),
+                ])
+                .areas(frame.area());
+                let (r, g, b) = startup::CLASSIC_ACCENT;
+                let accent = Color::Rgb(r, g, b);
+                let logo = startup::terminal_logo()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, pixels)| {
+                        let mut spans: Vec<_> = pixels
+                            .into_iter()
+                            .map(|pixel| match pixel {
+                                Some((r, g, b)) => {
+                                    Span::styled(" ", Style::new().bg(Color::Rgb(r, g, b)))
+                                }
+                                None => Span::raw(" "),
+                            })
+                            .collect();
+                        if index == 1 {
+                            spans.push(Span::raw("  B-for-Brahmin • Downloader"));
+                        }
+                        Line::from(spans)
+                    })
+                    .collect::<Vec<_>>();
+                frame.render_widget(Paragraph::new(logo).style(Style::new().fg(accent)), banner);
                 let items = browser
                     .catalog
                     .iter()
@@ -33,7 +61,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
                 frame.render_stateful_widget(
                     List::new(items)
-                        .highlight_style(Style::new().reversed())
+                        .highlight_style(Style::new().fg(Color::Black).bg(accent))
                         .block(Block::bordered().title("Mod catalog")),
                     files,
                     &mut list,

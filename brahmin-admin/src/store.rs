@@ -71,6 +71,10 @@ fn write_catalog(path: &Path, catalog: &AdminCatalog, replace: bool) -> Result<(
         catalog.schema_version == 1,
         "unsupported catalog schema version"
     );
+    write_json(path, catalog, replace)
+}
+
+pub fn write_json(path: &Path, data: &impl serde::Serialize, replace: bool) -> Result<()> {
     let directory = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -78,7 +82,7 @@ fn write_catalog(path: &Path, catalog: &AdminCatalog, replace: bool) -> Result<(
     let mut temporary = NamedTempFile::new_in(directory).context("creating temporary catalog")?;
     {
         let mut writer = BufWriter::new(temporary.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, catalog)?;
+        serde_json::to_writer_pretty(&mut writer, data)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
     }

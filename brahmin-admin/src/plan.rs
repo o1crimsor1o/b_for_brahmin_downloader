@@ -183,7 +183,7 @@ pub fn prepare(
     Ok((candidate, previous_files))
 }
 
-fn validate_remote_paths(manifest: &Manifest) -> Result<()> {
+pub fn validate_remote_paths(manifest: &Manifest) -> Result<()> {
     let mods = manifest.mods.iter().flat_map(|entry| {
         entry
             .files

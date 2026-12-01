@@ -1,4 +1,4 @@
-use std::{io::Write, path::Path, process::Stdio};
+use std::{collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::backend::{
@@ -52,12 +52,16 @@ fn pinned_path(path: &str, uid: &str) -> Result<String> {
 
 pub struct CliBackend {
     public: PublicLinkBackend,
+    publication: Option<String>,
+    publish_directories: Mutex<BTreeMap<String, String>>,
 }
 
 impl CliBackend {
     pub fn new(password: Option<String>) -> Self {
         Self {
             public: PublicLinkBackend::new(password),
+            publication: None,
+            publish_directories: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -66,7 +70,11 @@ impl CliBackend {
         Ok(())
     }
 
-    pub async fn verify_publish_destination(&self, path: &str, share_url: &str) -> Result<String> {
+    pub async fn verify_publish_destination(
+        &mut self,
+        path: &str,
+        share_url: &str,
+    ) -> Result<String> {
         let node = Self::node_info(path).await?;
         ensure!(
             node.kind == "folder" && node.is_shared_by_url == Some(true),
@@ -77,7 +85,81 @@ impl CliBackend {
             node.uid == public_id,
             "the authenticated folder and Viewer link point to different folders"
         );
-        pinned_path(path, &node.uid)
+        let verified = pinned_path(path, &node.uid)?;
+        self.publication = Some(verified.clone());
+        self.publish_directories
+            .get_mut()
+            .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+            .clear();
+        Ok(verified)
+    }
+
+    async fn destination_for_upload(&self, path: &str) -> Result<String> {
+        let Some(root) = &self.publication else {
+            return Ok(path.to_owned());
+        };
+        if path == root {
+            return Ok(path.to_owned());
+        }
+        let relative = path
+            .strip_prefix(root)
+            .and_then(|suffix| suffix.strip_prefix('/'))
+            .context("upload destination is outside the verified share")?;
+        ensure!(
+            brahmin_core::manifest::is_relative_path(relative),
+            "invalid upload destination"
+        );
+        let mut named = root.clone();
+        let mut pinned = root.clone();
+        for component in relative.split('/') {
+            named.push('/');
+            named.push_str(component);
+            let cached = self
+                .publish_directories
+                .lock()
+                .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+                .get(&named)
+                .cloned();
+            if let Some(cached) = cached {
+                pinned = cached;
+                continue;
+            }
+            let children: Vec<DriveNode> =
+                serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
+                    .context("reading public Drive folder entries")?;
+            let mut matching = children.iter().filter(|child| {
+                child.name.ok
+                    && child
+                        .name
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(component))
+            });
+            let created;
+            let child = if let Some(child) = matching.next() {
+                ensure!(
+                    matching.next().is_none() && child.name.value.as_deref() == Some(component),
+                    "ambiguous public folder {component:?}"
+                );
+                child
+            } else {
+                Self::filesystem("create-folder", &[pinned.as_ref(), component.as_ref()])
+                    .await
+                    .with_context(|| format!("creating public folder {component:?}"))?;
+                created = Self::node_info(&format!("{pinned}/{component}")).await?;
+                &created
+            };
+            ensure!(
+                child.kind == "folder",
+                "public path component {component:?} is not a folder"
+            );
+            pinned = pinned_path(&format!("{pinned}/{component}"), &child.uid)?;
+            self.publish_directories
+                .lock()
+                .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+                .insert(named.clone(), pinned.clone());
+        }
+        Ok(pinned)
     }
 
     pub async fn verify_private_backup_directory(path: &str, filename: &str) -> Result<String> {
@@ -180,6 +262,7 @@ impl ProtonBackend for CliBackend {
         let ConflictStrategy::Replace = conflict_strategy;
         let local_path = std::path::absolute(local_path).context("resolving upload source")?;
         ensure!(local_path.is_file(), "upload source must be a regular file");
+        let remote_path = self.destination_for_upload(remote_path).await?;
         Self::filesystem(
             "upload",
             &[

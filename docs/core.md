@@ -75,3 +75,7 @@ initialization. Register a `startup-complete` event listener before calling
 supports reduced motion and lets users continue once startup is ready.
 Mount a fresh element for each cold launch. Tray restore should reuse the
 existing main screen.
+
+The B-for-Brahmin logo comes from the original project's bundled terminal
+artwork. The Rust startup module exposes the original RGBA image and
+Classic palette for the Linux and Windows GUI and TUI variants.

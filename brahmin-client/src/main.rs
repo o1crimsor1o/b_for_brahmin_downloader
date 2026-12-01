@@ -2,7 +2,10 @@ mod download;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod interface;
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use brahmin_core::{backend::PublicLinkBackend, detection::detect_mod_directory};
@@ -20,7 +23,18 @@ Without --mods-dir, the client uses the existing B-for-Brahmin library.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
+        && let Some(interface) = env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("brahmin-client-"))
+            .filter(|name| matches!(*name, "gui" | "tui"))
+    {
+        args.insert(0, interface.into());
+    }
     #[cfg(all(windows, feature = "gui"))]
     if args.is_empty() {
         return interface::gui(detect_mod_directory()?);

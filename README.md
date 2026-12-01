@@ -1,15 +1,15 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.4.0**.
+Current workspace version **0.5.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
 a shared Rust library for manifest validation, streaming checksums, catalog
 import previews, downloader state, directory detection, and startup assets.
 The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
-catalog import, extra-file selection and sharing, initial publishing, and private
-backup and restore. The Linux downloader has a CLI, TUI, and GUI. The Windows
-downloader has a GUI and CLI. Both download verified mod bundles from the public
+catalog import, an upload list for mods and standalone files, public JSON
+generation, publishing, and private backup and restore. Both platforms offer
+separate GUI and TUI downloader builds with CLI commands. Both download verified mod bundles from the public
 catalog.
 
 ## Build with Make
@@ -21,9 +21,11 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 | `make linux` | Both Linux variants of the admin and client | The Linux output directories below |
 | `make linux-tui` | Admin and client with terminal UI and CLI | `target/linux-tui/release/` |
 | `make linux-gui` | Admin and client with desktop GUI and CLI | `target/linux-gui/release/` |
-| `make windows` | Windows client with GUI and CLI | `target/x86_64-pc-windows-msvc/release/brahmin-client.exe` |
+| `make windows` | Separate Windows GUI and TUI clients | The Windows output directories below |
+| `make windows-gui` | Windows graphical downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
+| `make windows-tui` | Windows terminal downloader | `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe` |
 | `make all` | Both Linux variants and the Windows client | The platform output directories above |
-| `make install` | Build and install the Linux admin and client with both interfaces | `/usr/local/bin/brahmin-admin`, `/usr/local/bin/brahmin-client` |
+| `make install` | Install all four Linux variants | `/usr/local/bin/` |
 
 The Windows target uses `cargo xwin` from Linux and defaults to
 `x86_64-pc-windows-msvc`. On a Windows host with the MSVC toolchain, use
@@ -33,8 +35,8 @@ artifact directory.
 
 ## Install on Linux
 
-`make install` installs both binaries to `/usr/local/bin` by default. Use the
-`tui` or `gui` subcommand to pick an interface. Override `PREFIX` for a
+`make install` installs `brahmin-admin-gui`, `brahmin-admin-tui`,
+`brahmin-client-gui`, and `brahmin-client-tui` to `/usr/local/bin` by default. Override `PREFIX` for a
 user-local install, or use `DESTDIR` to stage a package.
 
 ```sh
@@ -71,5 +73,5 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 
 Use the `development` branch and commit each completed milestone there. Bump
 the shared workspace version for each milestone or patch. Run
-`brahmin-client --version`, `brahmin-admin --version`, or `proton-spike --version`
+`brahmin-client-gui --version`, `brahmin-admin-tui --version`, or `proton-spike --version`
 to check a built binary.

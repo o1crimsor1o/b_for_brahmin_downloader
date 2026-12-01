@@ -1,30 +1,54 @@
 use std::{env, path::PathBuf, time::Duration};
 
 use anyhow::Result;
+use brahmin_core::startup;
 use eframe::egui;
 
 use super::{Browser, Connection};
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
-    let application = Application {
-        browser: Browser::new(),
-        link: env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
-        password: env::var("BRAHMIN_SHARE_PASSWORD").unwrap_or_default(),
-        root: root.unwrap_or_default().to_string_lossy().into_owned(),
+    let icon = egui::IconData {
+        rgba: startup::LOGO_RGBA.to_vec(),
+        width: 64,
+        height: 64,
     };
     eframe::run_native(
         "B-for-Brahmin Downloader",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([780.0, 560.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([780.0, 560.0])
+                .with_icon(icon),
             ..Default::default()
         },
-        Box::new(move |_| Ok(Box::new(application))),
+        Box::new(move |context| {
+            let mut visuals = egui::Visuals::dark();
+            let (r, g, b) = startup::CLASSIC_BACKGROUND;
+            visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
+            let (r, g, b) = startup::CLASSIC_ACCENT;
+            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
+            visuals.hyperlink_color = egui::Color32::from_rgb(r, g, b);
+            context.egui_ctx.set_visuals(visuals);
+            let logo = context.egui_ctx.load_texture(
+                "brahmin-logo",
+                egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
+                egui::TextureOptions::NEAREST,
+            );
+            let application = Application {
+                browser: Browser::new(),
+                logo,
+                link: env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
+                password: env::var("BRAHMIN_SHARE_PASSWORD").unwrap_or_default(),
+                root: root.unwrap_or_default().to_string_lossy().into_owned(),
+            };
+            Ok(Box::new(application))
+        }),
     )
     .map_err(|error| anyhow::anyhow!("opening the downloader window: {error}"))
 }
 
 struct Application {
     browser: Browser,
+    logo: egui::TextureHandle,
     link: String,
     password: String,
     root: String,
@@ -41,7 +65,10 @@ impl eframe::App for Application {
             }
         }
 
-        ui.heading("Mod catalog");
+        ui.horizontal(|ui| {
+            ui.image((self.logo.id(), egui::vec2(42.0, 42.0)));
+            ui.heading("B-for-Brahmin Downloader");
+        });
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
             egui::Grid::new("connection").show(ui, |ui| {
                 ui.label("Proton Drive Viewer link");

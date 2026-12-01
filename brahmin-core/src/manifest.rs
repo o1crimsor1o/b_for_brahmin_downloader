@@ -7,7 +7,7 @@ use crate::integrity::is_sha256;
 
 pub const MANIFEST_FILENAME: &str = "fallout76_mods_versions.json";
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Manifest {
     pub schema_version: u32,
     pub last_updated: String,
@@ -16,13 +16,13 @@ pub struct Manifest {
     pub mods: Vec<Mod>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Preset {
     pub id: String,
     pub label: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -31,7 +31,7 @@ pub struct App {
     pub files: Vec<AppFile>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Mod {
     pub id: String,
     pub name: String,
@@ -45,21 +45,21 @@ pub struct Mod {
     pub files: Vec<ManifestFile>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AppFile {
     pub platform: Platform,
     #[serde(flatten)]
     pub file: ManifestFile,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Linux,
     Windows,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ManifestFile {
     pub filename: String,
     pub path: String,
