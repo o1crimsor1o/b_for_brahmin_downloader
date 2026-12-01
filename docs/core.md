@@ -91,3 +91,9 @@ current status and catalog details. The shared About view supplies build
 identity, resident memory from Linux or Windows, and project credits.
 Terminal rendering removes control characters from external values before
 display.
+
+`share_settings::ShareAccess` validates full Viewer links and redacts the
+configured link, token, fragment, and separate password from diagnostics.
+The shared native Settings form masks credentials and applies changes in
+memory. The Error log retains the latest 30 operation failures with UTC
+times and error chains for the current session.

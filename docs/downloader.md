@@ -14,9 +14,8 @@ The two build outputs are:
 - GUI at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`
 - TUI at `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe`
 
-Open the GUI executable, enter the Viewer link and mods directory, then
-load the catalog and choose a mod. The TUI reads `BRAHMIN_SHARE_URL` and
-runs from PowerShell. On a Windows development host, build the desired
+Open either executable and use [Settings](#settings-and-error-log) to
+enter the Viewer link and mods directory. On a Windows development host, build the desired
 interface with `cargo build --locked --release -p brahmin-client --no-default-features
 --features gui` or use `--features tui` with the MSVC toolchain.
 
@@ -47,8 +46,24 @@ brahmin-client-gui
 brahmin-client-tui
 ```
 
-In the TUI, set `BRAHMIN_SHARE_URL` before starting, then use the arrow keys
-to choose a mod and press Enter to download.
+In the TUI, use the arrow keys to choose a mod and press **Enter** to
+download. Press **R** to load or reload the catalog.
+
+## Settings and Error log
+
+Open **Settings** in the GUI or press **S** in the TUI. Paste the full
+folder Viewer link supplied by the publisher, including the part after
+`#`. Fill in **Share password** only if the publisher supplied a separate
+password. Choose an existing **Mods directory**, or leave it blank to browse
+the catalog. Applying the settings loads the catalog. In the TUI, use **Tab**
+or the arrow keys to change fields, **Ctrl+U** to clear a field, **Enter** to
+apply, or **Esc** to cancel.
+
+Settings apply for the current session. To prefill them at startup, use
+`BRAHMIN_SHARE_URL`, `BRAHMIN_SHARE_PASSWORD` and `--mods-dir` as needed.
+Open **Error log** in the GUI or press **L** in the TUI for the last 30
+errors and their causes. The log is held in memory, with the configured
+Viewer link, token, fragment, and separate password redacted.
 
 ## Status and About
 

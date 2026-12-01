@@ -146,3 +146,15 @@ still require the same `pgp` 0.21 and `chrono` 0.4 series.
   [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
 - `chrono` 0.4.45 is flagged as unmaintained.
   [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
+
+## 0.7.0 settings and error reporting
+
+All 16 workspace tests passed, along with formatting and Clippy. All four
+Linux variants were staged and both Windows client variants cross-compiled.
+In both Linux TUIs, starting a load or upload without a link opened Settings
+and explained how to obtain the complete Viewer link. With a disposable
+catalog and a simulated Proton Drive CLI error, the publisher accepted a
+pasted link and password, reached upload confirmation, and recorded the
+failure with the link credentials redacted. The test used dummy data and
+made no live upload. The publisher TUI also saved a bundle with a custom
+name and version. Linux GUI and native Windows interaction remain to verify.

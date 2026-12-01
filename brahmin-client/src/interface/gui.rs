@@ -1,13 +1,13 @@
-use std::{env, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 use brahmin_core::{
-    presentation::{self, Herd},
+    presentation::{self, Herd, Screen},
     startup,
 };
 use eframe::egui;
 
-use super::{Browser, Connection};
+use super::Browser;
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
     let icon = egui::IconData {
@@ -37,13 +37,10 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 egui::TextureOptions::NEAREST,
             );
             let application = Application {
-                browser: Browser::new(),
+                browser: Browser::new(root),
                 logo,
-                about: false,
+                screen: Screen::Main,
                 herd: Herd::new(),
-                link: env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
-                password: env::var("BRAHMIN_SHARE_PASSWORD").unwrap_or_default(),
-                root: root.unwrap_or_default().to_string_lossy().into_owned(),
             };
             Ok(Box::new(application))
         }),
@@ -54,11 +51,8 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
 struct Application {
     browser: Browser,
     logo: egui::TextureHandle,
-    about: bool,
+    screen: Screen,
     herd: Herd,
-    link: String,
-    password: String,
-    root: String,
 }
 
 impl eframe::App for Application {
@@ -82,70 +76,44 @@ impl eframe::App for Application {
         ui.horizontal(|ui| {
             ui.image((self.logo.id(), egui::vec2(42.0, 42.0)));
             ui.heading("B-for-Brahmin Downloader");
-            if ui
-                .button(if self.about { "Catalog" } else { "About" })
-                .clicked()
-            {
-                self.about = !self.about;
-            }
         });
-        if self.about {
-            presentation::gui_about(
-                ui,
-                &self
-                    .browser
-                    .about_details(std::path::Path::new(self.root.trim())),
-            );
-            return;
+        presentation::gui_navigation(
+            ui,
+            &mut self.screen,
+            "Catalog",
+            !self.browser.busy(),
+            || self.browser.settings(),
+        );
+        match &mut self.screen {
+            Screen::Settings(form) => {
+                if form.gui(ui) && self.browser.apply_settings(form) {
+                    self.screen = Screen::Main;
+                }
+                return;
+            }
+            Screen::Errors => {
+                self.browser.errors.gui(ui);
+                return;
+            }
+            Screen::About => {
+                presentation::gui_about(ui, &self.browser.about_details());
+                return;
+            }
+            Screen::Main => {}
         }
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
-            egui::Grid::new("connection").show(ui, |ui| {
-                ui.label("Proton Drive Viewer link");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.link)
-                        .password(true)
-                        .desired_width(420.0),
-                );
-                ui.end_row();
-                ui.label("Share password (optional)");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.password)
-                        .password(true)
-                        .desired_width(420.0),
-                );
-                ui.end_row();
-                ui.label("Mods directory");
-                ui.add(egui::TextEdit::singleline(&mut self.root).desired_width(420.0));
-                ui.end_row();
-            });
-            let catalog_matches_input =
-                self.browser.connection.as_ref().is_some_and(|connection| {
-                    connection.link == self.link.trim()
-                        && connection.password.as_deref().unwrap_or_default() == self.password
-                });
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.link.trim().is_empty(),
-                        egui::Button::new("Load catalog"),
-                    )
-                    .clicked()
-                {
-                    self.browser.load(Connection {
-                        link: self.link.trim().to_owned(),
-                        password: (!self.password.is_empty()).then(|| self.password.clone()),
-                    });
+                if ui.button("Load catalog").clicked() && !self.browser.load() {
+                    self.screen = self.browser.settings();
                 }
                 if ui
                     .add_enabled(
-                        catalog_matches_input
-                            && self.browser.selected_mod().is_some()
-                            && !self.root.trim().is_empty(),
+                        self.browser.selected_mod().is_some(),
                         egui::Button::new("Download selected mod"),
                     )
                     .clicked()
                 {
-                    self.browser.install(PathBuf::from(self.root.trim()));
+                    self.browser.install(&mut self.screen);
                 }
             });
         });

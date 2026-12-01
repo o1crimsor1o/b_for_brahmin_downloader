@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, env, fs::File, io, path::Path};
+use std::{collections::BTreeSet, fs::File, io, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
@@ -6,6 +6,7 @@ use brahmin_core::{
     catalog::AdminCatalog,
     integrity::HashingWriter,
     manifest::{MANIFEST_FILENAME, Manifest, validate_destinations},
+    share_settings::ShareAccess,
 };
 
 use crate::{drive::CliBackend, drive_path, extra, plan, snapshot::VerifiedSnapshot};
@@ -16,16 +17,31 @@ pub async fn initial(
     shared_root: &str,
     last_updated: &str,
 ) -> Result<()> {
-    run(catalog, mods_root, shared_root, last_updated, false).await
+    let access = cli_share_access()?;
+    run(
+        catalog,
+        mods_root,
+        shared_root,
+        last_updated,
+        false,
+        &access,
+    )
+    .await
 }
 
-pub async fn selected(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
+pub async fn selected(
+    catalog: &AdminCatalog,
+    mods_root: &Path,
+    shared_root: &str,
+    access: &ShareAccess,
+) -> Result<()> {
     run(
         catalog,
         mods_root,
         shared_root,
         &crate::selection::timestamp()?,
         true,
+        access,
     )
     .await
 }
@@ -36,20 +52,20 @@ async fn run(
     shared_root: &str,
     last_updated: &str,
     append: bool,
+    access: &ShareAccess,
 ) -> Result<()> {
     drive_path(shared_root)?;
-    let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
-    let password = env::var("BRAHMIN_SHARE_PASSWORD").ok();
-    let mut backend = CliBackend::new(password);
+    let mut backend = CliBackend::new(access.password());
     let verified_root = backend
-        .verify_publish_destination(shared_root, &share_url)
-        .await?;
+        .verify_publish_destination(shared_root, &access.link)
+        .await
+        .context("Checking the publish destination. Sign in with proton-drive auth login and confirm the folder and Viewer link refer to the same Proton Drive folder")?;
     publish(
         &backend,
         catalog,
         mods_root,
         &verified_root,
-        &share_url,
+        &access.link,
         last_updated,
         append,
     )
@@ -229,12 +245,14 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
         !files.is_empty(),
         "catalog contains no selected extra files"
     );
-    let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
-    let mut backend = CliBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let access = cli_share_access()?;
+    let share_url = &access.link;
+    let mut backend = CliBackend::new(access.password());
     let verified_root = backend
-        .verify_publish_destination(shared_root, &share_url)
-        .await?;
-    let listing = backend.list_shared_folder(&share_url).await?;
+        .verify_publish_destination(shared_root, share_url)
+        .await
+        .context("Checking the authenticated publish destination")?;
+    let listing = backend.list_shared_folder(share_url).await?;
     let existing: BTreeSet<_> = listing.iter().map(|entry| entry.path.as_str()).collect();
     let candidate_paths: BTreeSet<_> = files.iter().map(|file| file.remote_path.as_str()).collect();
     brahmin_core::manifest::validate_destinations(
@@ -249,15 +267,7 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
             .map(|path| ("current share", path))
             .chain(candidate_paths.iter().map(|path| ("extra files", *path))),
     )?;
-    upload_extras(
-        &backend,
-        &share_url,
-        &verified_root,
-        &files,
-        &existing,
-        true,
-    )
-    .await?;
+    upload_extras(&backend, share_url, &verified_root, &files, &existing, true).await?;
     println!("Verified {} extra files", files.len());
     Ok(())
 }
@@ -322,6 +332,12 @@ async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) 
         .await
         .with_context(|| format!("verifying {path:?} through the Viewer link"))?;
     Ok(writer.finish())
+}
+
+pub fn cli_share_access() -> Result<ShareAccess> {
+    let access = ShareAccess::from_env();
+    access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI or TUI.")?;
+    Ok(access)
 }
 
 #[cfg(test)]

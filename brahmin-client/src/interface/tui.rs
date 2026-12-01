@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 use brahmin_core::{
-    presentation::{self, Herd},
+    presentation::{self, Herd, Screen},
     startup,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -13,23 +13,15 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use super::{Browser, Connection};
+use super::Browser;
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
-    let mut browser = Browser::new();
-    let connection = Connection {
-        link: std::env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
-        password: std::env::var("BRAHMIN_SHARE_PASSWORD").ok(),
-    };
-    if connection.link.is_empty() {
-        browser.status = "Set BRAHMIN_SHARE_URL and relaunch to load the catalog.".into();
-    } else {
-        browser.load(connection.clone());
-    }
+    let mut browser = Browser::new(root);
     let mut list = ListState::default();
-    let mut about = false;
+    let mut screen = Screen::Main;
     let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
+        let _paste = presentation::BracketedPaste::enable()?;
         loop {
             browser.poll();
             list.select(browser.selected_mod().map(|_| browser.selected));
@@ -72,15 +64,28 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     presentation::tui_status(&herd, activity, status.width),
                     status,
                 );
-                if about {
-                    let root = root.as_deref().unwrap_or_else(|| std::path::Path::new(""));
-                    frame.render_widget(
-                        Paragraph::new(presentation::tui_about(&browser.about_details(root)))
-                            .block(Block::bordered().title("About"))
-                            .wrap(Wrap { trim: true }),
-                        files,
-                    );
-                    frame.render_widget(Paragraph::new("V / Esc Back"), controls);
+                let back = match &mut screen {
+                    Screen::Settings(form) => {
+                        frame.render_widget(form.tui(), files);
+                        presentation::SETTINGS_KEYS
+                    }
+                    Screen::Errors => {
+                        frame.render_widget(browser.errors.tui(files), files);
+                        "↑↓ Scroll    L / Esc Back"
+                    }
+                    Screen::About => {
+                        frame.render_widget(
+                            Paragraph::new(presentation::tui_about(&browser.about_details()))
+                                .block(Block::bordered().title("About"))
+                                .wrap(Wrap { trim: true }),
+                            files,
+                        );
+                        "V / Esc Back"
+                    }
+                    Screen::Main => "",
+                };
+                if !back.is_empty() {
+                    frame.render_widget(Paragraph::new(back).wrap(Wrap { trim: true }), controls);
                     return;
                 }
                 let items = browser
@@ -101,9 +106,9 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
                     .unwrap_or_default();
                 let status_text = format!(
-                    "{}\n{}Enter Download    R Reload    V About    Q Quit",
-                    root.as_deref().map_or_else(
-                        || "B-for-Brahmin library was not detected. Relaunch with --mods-dir."
+                    "{}\n{}Enter Download    R Load catalog\nS Settings    L Error log    V About    Q Quit",
+                    browser.root.as_deref().map_or_else(
+                        || "Mods directory is unset. Open Settings to choose a folder."
                             .into(),
                         |path| presentation::terminal_text(&path.display().to_string()),
                     ),
@@ -117,29 +122,47 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             if !event::poll(Duration::from_millis(100))? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else {
+            let event = event::read()?;
+            if let Screen::Settings(form) = &mut screen {
+                if matches!(&event, Event::Key(key) if key.code == KeyCode::Esc)
+                    || (form.input(event) && browser.apply_settings(form))
+                {
+                    screen = Screen::Main;
+                }
+                continue;
+            }
+            let Event::Key(key) = event else {
                 continue;
             };
             if key.kind != KeyEventKind::Press || browser.busy() {
                 continue;
             }
-            if about {
+            if matches!(screen, Screen::Errors) {
+                match key.code {
+                    KeyCode::Up => browser.errors.scroll(false),
+                    KeyCode::Down => browser.errors.scroll(true),
+                    KeyCode::Esc | KeyCode::Char('l' | 'L') => screen = Screen::Main,
+                    _ => {}
+                }
+                continue;
+            }
+            if matches!(screen, Screen::About) {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
-                    about = false;
+                    screen = Screen::Main;
                 }
                 continue;
             }
             match key.code {
-                KeyCode::Char('v' | 'V') => about = true,
+                KeyCode::Char('v' | 'V') => screen = Screen::About,
+                KeyCode::Char('s' | 'S') => screen = browser.settings(),
+                KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('r') if !connection.link.is_empty() => {
-                    browser.load(connection.clone())
-                }
-                KeyCode::Enter => {
-                    if let Some(root) = &root {
-                        browser.install(root.clone());
+                KeyCode::Char('r' | 'R') => {
+                    if !browser.load() {
+                        screen = browser.settings();
                     }
                 }
+                KeyCode::Enter => browser.install(&mut screen),
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
                     if let Some(catalog) = &browser.catalog {

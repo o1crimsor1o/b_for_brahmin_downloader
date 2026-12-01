@@ -1,0 +1,309 @@
+use std::{collections::VecDeque, time::SystemTime};
+
+use crate::share_settings::{ShareAccess, VIEWER_LINK_HELP};
+
+pub const SETTINGS_LOCATION: &str = "Open Settings → Proton Drive Viewer link.";
+pub const SESSION_HELP: &str = "Changes apply until you close the app.";
+
+#[derive(Default)]
+pub enum Screen {
+    #[default]
+    Main,
+    Settings(SettingsForm),
+    Errors,
+    About,
+}
+
+pub struct SettingsForm {
+    pub access: ShareAccess,
+    pub directory: String,
+    label: &'static str,
+    help: &'static str,
+    #[cfg(feature = "tui")]
+    field: usize,
+}
+
+impl SettingsForm {
+    pub fn new(
+        access: ShareAccess,
+        directory: String,
+        label: &'static str,
+        help: &'static str,
+    ) -> Self {
+        Self {
+            access,
+            directory,
+            label,
+            help,
+            #[cfg(feature = "tui")]
+            field: 0,
+        }
+    }
+
+    pub fn validate(&mut self) -> anyhow::Result<()> {
+        self.access.link = self.access.link.trim().to_owned();
+        self.access.validate(SETTINGS_LOCATION)
+    }
+}
+
+#[derive(Default)]
+pub struct ErrorLog {
+    entries: VecDeque<String>,
+    #[cfg(feature = "tui")]
+    scroll: u16,
+}
+
+impl ErrorLog {
+    pub fn record(
+        &mut self,
+        operation: &str,
+        error: &anyhow::Error,
+        access: &ShareAccess,
+    ) -> String {
+        let detail = access.redact(&format!("{error:#}"));
+        let detail: String = detail.chars().take(8192).collect();
+        let seconds = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs();
+        if self.entries.len() == 30 {
+            self.entries.pop_back();
+        }
+        self.entries.push_front(format!(
+            "{:02}:{:02}:{:02} UTC · {operation}\n{detail}",
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        ));
+        format!("{operation}: {}", access.redact(&error.to_string()))
+    }
+
+    fn text(&self) -> String {
+        if self.entries.is_empty() {
+            return "No errors this session.".to_owned();
+        }
+        self.entries
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn gui(&self, ui: &mut egui::Ui) {
+        ui.heading("Error log");
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add(egui::Label::new(self.text()).selectable(true));
+        });
+    }
+
+    #[cfg(feature = "tui")]
+    pub fn scroll(&mut self, down: bool) {
+        self.scroll = if down {
+            self.scroll.saturating_add(1)
+        } else {
+            self.scroll.saturating_sub(1)
+        };
+    }
+
+    #[cfg(feature = "tui")]
+    pub fn tui(&mut self, area: ratatui::layout::Rect) -> ratatui::widgets::Paragraph<'static> {
+        use ratatui::widgets::{Block, Paragraph, Wrap};
+
+        let block = Block::bordered().title("Error log");
+        let inner = block.inner(area);
+        let text = self
+            .text()
+            .lines()
+            .map(super::terminal_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let width = usize::from(inner.width).max(1);
+        let lines: usize = text
+            .lines()
+            .map(|line| line.chars().count().div_ceil((width / 2).max(1)).max(1))
+            .sum();
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });
+        let max_scroll = lines.saturating_sub(usize::from(inner.height));
+        self.scroll = self
+            .scroll
+            .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+        paragraph.block(block).scroll((self.scroll, 0))
+    }
+}
+
+#[cfg(feature = "gui")]
+impl SettingsForm {
+    /// Returns true when the user requests to apply this draft.
+    pub fn gui(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.heading("Settings");
+        ui.label(VIEWER_LINK_HELP);
+        ui.label(SESSION_HELP);
+        ui.label("Proton Drive Viewer link");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.access.link)
+                .password(true)
+                .desired_width(520.0),
+        );
+        ui.label("Share password (only if set separately in Proton Drive)");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.access.password)
+                .password(true)
+                .desired_width(520.0),
+        );
+        ui.label(self.label);
+        ui.add(egui::TextEdit::singleline(&mut self.directory).desired_width(520.0));
+        ui.label(self.help);
+        ui.button("Apply").clicked()
+    }
+}
+
+#[cfg(feature = "tui")]
+impl SettingsForm {
+    pub fn tui(&self) -> ratatui::widgets::Paragraph<'static> {
+        use ratatui::widgets::{Block, Paragraph, Wrap};
+        let masked = |secret: &str| {
+            if secret.is_empty() {
+                "Not set"
+            } else {
+                "••••••••"
+            }
+        };
+        let mut lines = vec![
+            VIEWER_LINK_HELP.to_owned(),
+            SESSION_HELP.into(),
+            String::new(),
+        ];
+        for (index, (label, value)) in [
+            ("Proton Drive Viewer link", masked(&self.access.link).into()),
+            (
+                "Share password (optional)",
+                masked(&self.access.password).into(),
+            ),
+            (self.label, super::terminal_text(&self.directory)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let marker = if index == self.field { ">" } else { " " };
+            lines.push(format!("{marker} {label}: {value}"));
+        }
+        lines.extend([String::new(), self.help.into()]);
+        Paragraph::new(lines.join("\n"))
+            .block(Block::bordered().title("Settings"))
+            .wrap(Wrap { trim: true })
+    }
+
+    /// Tab selects a field. Editing appends text, and Ctrl+U clears the current value.
+    pub fn input(&mut self, event: crossterm::event::Event) -> bool {
+        use crossterm::event::{Event, KeyCode, KeyEventKind};
+        let field = match self.field {
+            0 => &mut self.access.link,
+            1 => &mut self.access.password,
+            _ => &mut self.directory,
+        };
+        let Event::Key(key) = &event else {
+            edit_text(field, event);
+            return false;
+        };
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return false;
+        }
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % 3,
+            KeyCode::BackTab | KeyCode::Up => self.field = (self.field + 2) % 3,
+            KeyCode::Enter => return true,
+            _ => edit_text(field, event),
+        }
+        false
+    }
+}
+
+#[cfg(feature = "tui")]
+pub fn edit_text(field: &mut String, event: crossterm::event::Event) {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    match event {
+        Event::Paste(text) => field.extend(text.chars().filter(|ch| !ch.is_control())),
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            match key.code {
+                KeyCode::Backspace => {
+                    field.pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    field.clear()
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && !ch.is_control() =>
+                {
+                    field.push(ch)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(feature = "tui")]
+pub struct BracketedPaste;
+
+#[cfg(feature = "tui")]
+impl BracketedPaste {
+    pub fn enable() -> std::io::Result<Self> {
+        crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
+        Ok(Self)
+    }
+}
+
+#[cfg(feature = "tui")]
+impl Drop for BracketedPaste {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
+    }
+}
+
+#[cfg(feature = "tui")]
+pub const SETTINGS_KEYS: &str = "Tab / ↑↓ Field    Ctrl+U Clear field    Enter Apply    Esc Cancel";
+
+#[cfg(feature = "gui")]
+pub fn gui_navigation(
+    ui: &mut egui::Ui,
+    screen: &mut Screen,
+    main: &str,
+    settings_enabled: bool,
+    open_settings: impl FnOnce() -> Screen,
+) {
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(matches!(screen, Screen::Main), main)
+            .clicked()
+        {
+            *screen = Screen::Main;
+        }
+        if ui
+            .add_enabled(
+                settings_enabled,
+                egui::Button::new("Settings").selected(matches!(screen, Screen::Settings(_))),
+            )
+            .clicked()
+            && !matches!(screen, Screen::Settings(_))
+        {
+            *screen = open_settings();
+        }
+        if ui
+            .selectable_label(matches!(screen, Screen::Errors), "Error log")
+            .clicked()
+        {
+            *screen = Screen::Errors;
+        }
+        if ui
+            .selectable_label(matches!(screen, Screen::About), "About")
+            .clicked()
+        {
+            *screen = Screen::About;
+        }
+    });
+}

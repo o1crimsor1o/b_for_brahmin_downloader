@@ -8,7 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use brahmin_core::{backend::PublicLinkBackend, detection::detect_mod_directory};
+use brahmin_core::{
+    backend::PublicLinkBackend, detection::detect_mod_directory, share_settings::ShareAccess,
+};
 
 const HELP: &str = "Usage:
   brahmin-client-gui [--mods-dir <directory>]
@@ -66,9 +68,11 @@ async fn main() -> Result<()> {
         }
         _ => bail!("{HELP}"),
     };
-    let link = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
-    let backend = PublicLinkBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
-    let manifest = download::load_manifest(&backend, &link).await?;
+    let access = ShareAccess::from_env();
+    access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI or TUI.")?;
+    let link = access.link.as_str();
+    let backend = PublicLinkBackend::new(access.password());
+    let manifest = download::load_manifest(&backend, link).await?;
     if let Some((id, root)) = download {
         let id = id.to_str().context("mod ID must be Unicode")?;
         let entry = manifest
@@ -87,7 +91,7 @@ async fn main() -> Result<()> {
                 entry.requires
             );
         }
-        let result = download::install(&backend, &link, entry, &root).await?;
+        let result = download::install(&backend, link, entry, &root).await?;
         println!(
             "Installed {} files, preserved {} existing files",
             result.installed, result.preserved

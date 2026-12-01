@@ -9,7 +9,8 @@ use std::{
 use anyhow::{Context, Result};
 use brahmin_core::{
     catalog::AdminCatalog,
-    presentation::{self, Herd},
+    presentation::{self, ErrorLog, Herd, Screen, SettingsForm},
+    share_settings::ShareAccess,
     startup,
 };
 #[cfg(feature = "tui")]
@@ -32,8 +33,10 @@ struct Sharing {
     state: AdminCatalog,
     picker: Option<Picker>,
     drive: String,
+    access: ShareAccess,
+    errors: ErrorLog,
     status: String,
-    task: Option<mpsc::Receiver<Result<String>>>,
+    task: Option<(&'static str, mpsc::Receiver<Result<String>>)>,
 }
 
 enum Choice {
@@ -49,9 +52,18 @@ struct Picker {
     bundle: bool,
     name: String,
     version: String,
+    #[cfg(feature = "tui")]
+    bundle_field: Option<BundleField>,
     status: String,
     #[cfg(feature = "tui")]
     terminal_list: ListState,
+}
+
+#[cfg(feature = "tui")]
+#[derive(Clone, Copy)]
+enum BundleField {
+    Name,
+    Version,
 }
 
 impl Choice {
@@ -97,8 +109,12 @@ impl Sharing {
             root: mods_root.to_owned(),
             state: store::load_or_create_catalog(catalog)?,
             picker: None,
+            access: ShareAccess::from_env(),
+            errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
-                .unwrap_or_else(|_| "/my-files/Fallout76_Public".into()),
+                .unwrap_or_else(|_| "/my-files/Fallout76_Public".into())
+                .trim()
+                .to_owned(),
             status: String::new(),
             task: None,
         })
@@ -124,7 +140,11 @@ impl Sharing {
         }
         let (mut local, status) = match extra::browse(&self.root) {
             Ok(paths) => (paths, String::new()),
-            Err(error) => (Vec::new(), format!("{error:#}")),
+            Err(error) => (
+                Vec::new(),
+                self.errors
+                    .record("Browse mods directory", &error, &self.access),
+            ),
         };
         local.extend(files.iter().cloned());
         local.sort();
@@ -138,6 +158,8 @@ impl Sharing {
             bundle,
             name: String::new(),
             version: "1.0.0".into(),
+            #[cfg(feature = "tui")]
+            bundle_field: None,
             status,
             #[cfg(feature = "tui")]
             terminal_list: ListState::default(),
@@ -147,7 +169,9 @@ impl Sharing {
 
     fn show_picker(&mut self, bundle: bool) {
         if let Err(error) = self.open_picker(bundle) {
-            self.status = format!("{error:#}");
+            self.status = self
+                .errors
+                .record("Open file selection", &error, &self.access);
         }
     }
 
@@ -182,8 +206,51 @@ impl Sharing {
                 self.status = "Saved upload selection".into();
                 self.picker = None;
             }
-            Err(error) => picker.status = format!("{error:#}"),
+            Err(error) => {
+                picker.status = self
+                    .errors
+                    .record("Save upload selection", &error, &self.access)
+            }
         }
+    }
+
+    fn settings(&self) -> Screen {
+        Screen::Settings(SettingsForm::new(
+            self.access.clone(),
+            self.drive.clone(),
+            "Public Drive folder",
+            "Use the authenticated Proton Drive path to the same folder, for example /my-files/Fallout76_Public. Sign in with proton-drive auth login before uploading.",
+        ))
+    }
+
+    fn apply_settings(&mut self, form: &mut SettingsForm) -> bool {
+        let result = form.validate().and_then(|()| {
+            crate::drive_path(form.directory.trim())
+                .context("Enter the authenticated folder path in Public Drive folder, such as /my-files/Fallout76_Public")?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.status = self.errors.record("Apply settings", &error, &form.access);
+            return false;
+        }
+        self.drive = form.directory.trim().to_owned();
+        self.access = form.access.clone();
+        self.status = "Settings applied. The publisher is ready to check your destination.".into();
+        true
+    }
+
+    fn prepare_upload(&mut self, screen: &mut Screen) -> bool {
+        let result = self.access.validate(presentation::SETTINGS_LOCATION).and_then(|()| {
+            crate::drive_path(&self.drive)
+                .context("Open Settings → Public Drive folder and enter the authenticated path, such as /my-files/Fallout76_Public")?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.status = self.errors.record("Upload", &error, &self.access);
+            *screen = self.settings();
+            return false;
+        }
+        true
     }
 
     fn about_details(&self) -> [(&str, String); 4] {
@@ -218,19 +285,21 @@ impl Sharing {
 
     fn generate(&mut self) {
         let (catalog, root) = (self.catalog.clone(), self.root.clone());
-        self.start("Generating public JSON…", move || {
+        self.start("Generate JSON", "Generating public JSON…", move || {
             let output = selection::export_manifest(&catalog, &root)?;
             Ok(format!("Saved {}", output.display()))
         });
     }
 
     fn upload(&mut self) {
-        let (catalog, root, drive) = (
+        let (catalog, root, drive, access) = (
             self.catalog.clone(),
             self.root.clone(),
             self.drive.trim().to_owned(),
+            self.access.clone(),
         );
         self.start(
+            "Upload & publish",
             "Uploading selected files and verifying public copies…",
             move || {
                 let catalog = store::load_or_create_catalog(&catalog)?;
@@ -238,13 +307,18 @@ impl Sharing {
                     .enable_all()
                     .build()
                     .context("starting publisher runtime")?;
-                runtime.block_on(publish::selected(&catalog, &root, &drive))?;
+                runtime.block_on(publish::selected(&catalog, &root, &drive, &access))?;
                 Ok("Upload verified and public JSON published".into())
             },
         );
     }
 
-    fn start(&mut self, status: &str, work: impl FnOnce() -> Result<String> + Send + 'static) {
+    fn start(
+        &mut self,
+        operation: &'static str,
+        status: &str,
+        work: impl FnOnce() -> Result<String> + Send + 'static,
+    ) {
         if self.task.is_some() {
             return;
         }
@@ -256,18 +330,25 @@ impl Sharing {
             }) {
             Ok(_) => {
                 self.status = status.into();
-                self.task = Some(receiver);
+                self.task = Some((operation, receiver));
             }
-            Err(error) => self.status = format!("Could not start publisher task: {error}"),
+            Err(error) => self.status = self.errors.record(operation, &error.into(), &self.access),
         }
     }
 
     fn poll(&mut self) {
-        let Some(task) = &self.task else { return };
+        let Some((operation, task)) = &self.task else {
+            return;
+        };
+        let operation = *operation;
         let status = match task.try_recv() {
             Ok(Ok(status)) => status,
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(mpsc::TryRecvError::Disconnected) => "Publisher task stopped unexpectedly".into(),
+            Ok(Err(error)) => self.errors.record(operation, &error, &self.access),
+            Err(mpsc::TryRecvError::Disconnected) => self.errors.record(
+                operation,
+                &anyhow::anyhow!("The worker stopped unexpectedly"),
+                &self.access,
+            ),
             Err(mpsc::TryRecvError::Empty) => return,
         };
         self.status = status;
@@ -279,29 +360,67 @@ impl Sharing {
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
     let mut upload_confirmed = false;
-    let mut about = false;
+    let mut screen = Screen::Main;
     let herd = Herd::new();
     ratatui::run(|terminal| -> Result<()> {
+        let _paste = presentation::BracketedPaste::enable()?;
         loop {
             app.poll();
-            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed, about, &herd))?;
+            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed, &mut screen, &herd))?;
             if !event::poll(Duration::from_millis(100))? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else {
+            let event = event::read()?;
+            if let Screen::Settings(form) = &mut screen {
+                if matches!(&event, Event::Key(key) if key.code == KeyCode::Esc)
+                    || (form.input(event) && app.apply_settings(form))
+                {
+                    screen = Screen::Main;
+                }
+                continue;
+            }
+            if let Some(picker) = &mut app.picker
+                && let Some(field) = picker.bundle_field
+            {
+                if matches!(&event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Enter))
+                {
+                    picker.bundle_field = None;
+                } else {
+                    let target = match field {
+                        BundleField::Name => &mut picker.name,
+                        BundleField::Version => &mut picker.version,
+                    };
+                    presentation::edit_text(target, event);
+                }
+                continue;
+            }
+            let Event::Key(key) = event else {
                 continue;
             };
             if key.kind != KeyEventKind::Press || app.task.is_some() {
                 continue;
             }
-            if about {
+            if matches!(screen, Screen::Errors) {
+                match key.code {
+                    KeyCode::Up => app.errors.scroll(false),
+                    KeyCode::Down => app.errors.scroll(true),
+                    KeyCode::Esc | KeyCode::Char('l' | 'L') => screen = Screen::Main,
+                    _ => {}
+                }
+            } else if matches!(screen, Screen::About) {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
-                    about = false;
+                    screen = Screen::Main;
                 }
             } else if let Some(picker) = &mut app.picker {
                 match key.code {
                     KeyCode::Esc => app.picker = None,
                     KeyCode::Char('a' | 'A') => app.save(),
+                    KeyCode::Char('n' | 'N') if picker.bundle => {
+                        picker.bundle_field = Some(BundleField::Name)
+                    }
+                    KeyCode::Char('m' | 'M') if picker.bundle => {
+                        picker.bundle_field = Some(BundleField::Version)
+                    }
                     KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
                     KeyCode::Down => {
                         picker.cursor = (picker.cursor + 1).min(picker.rows.len().saturating_sub(1))
@@ -317,11 +436,15 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             } else {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('v' | 'V') => about = true,
+                    KeyCode::Char('v' | 'V') => screen = Screen::About,
+                    KeyCode::Char('s' | 'S') => screen = app.settings(),
+                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     KeyCode::Char('e') => app.show_picker(false),
                     KeyCode::Char('b') => app.show_picker(true),
                     KeyCode::Char('g') => app.generate(),
-                    KeyCode::Char('u') if app.rows().next().is_some() => upload_confirmed = true,
+                    KeyCode::Char('u') if app.rows().next().is_some() => {
+                        upload_confirmed = app.prepare_upload(&mut screen);
+                    }
                     _ => {}
                 }
             }
@@ -330,7 +453,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "tui")]
-fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, about: bool, herd: &Herd) {
+fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Screen, herd: &Herd) {
     let (r, g, b) = startup::CLASSIC_ACCENT;
     let accent = Color::Rgb(r, g, b);
     let [banner, list, footer, status_bar] = Layout::vertical([
@@ -353,14 +476,28 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, about: bool, he
         presentation::tui_status(herd, status, status_bar.width),
         status_bar,
     );
-    if about {
-        frame.render_widget(
-            Paragraph::new(presentation::tui_about(&app.about_details()))
-                .block(Block::bordered().title("About"))
-                .wrap(Wrap { trim: true }),
-            list,
-        );
-        frame.render_widget(Paragraph::new("V / Esc Back"), footer);
+    let back = match screen {
+        Screen::Settings(form) => {
+            frame.render_widget(form.tui(), list);
+            presentation::SETTINGS_KEYS
+        }
+        Screen::Errors => {
+            frame.render_widget(app.errors.tui(list), list);
+            "↑↓ Scroll    L / Esc Back"
+        }
+        Screen::About => {
+            frame.render_widget(
+                Paragraph::new(presentation::tui_about(&app.about_details()))
+                    .block(Block::bordered().title("About"))
+                    .wrap(Wrap { trim: true }),
+                list,
+            );
+            "V / Esc Back"
+        }
+        Screen::Main => "",
+    };
+    if !back.is_empty() {
+        frame.render_widget(Paragraph::new(back).wrap(Wrap { trim: true }), footer);
         return;
     }
     if let Some(picker) = &mut app.picker {
@@ -391,10 +528,31 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, about: bool, he
             list,
             &mut picker.terminal_list,
         );
+        let details = if picker.bundle {
+            let name = if picker.name.is_empty() {
+                "(first selected filename)"
+            } else {
+                &picker.name
+            };
+            let editing = match picker.bundle_field {
+                Some(BundleField::Name) => "Editing name · Ctrl+U Clear    Enter / Esc Done",
+                Some(BundleField::Version) => "Editing version · Ctrl+U Clear    Enter / Esc Done",
+                None => "N Edit name    M Edit version",
+            };
+            format!(
+                "Name: {}    Version: {}\n{editing}\n",
+                presentation::terminal_text(name),
+                presentation::terminal_text(&picker.version)
+            )
+        } else {
+            format!(
+                "{}\n",
+                presentation::terminal_text(&app.root.display().to_string())
+            )
+        };
         frame.render_widget(
             Paragraph::new(format!(
-                "{}\nEnter / Space Select    A Add to list    Esc Cancel",
-                presentation::terminal_text(&app.root.display().to_string())
+                "{details}Enter / Space Select    A Add to list    Esc Cancel"
             ))
             .wrap(Wrap { trim: true }),
             footer,
@@ -408,7 +566,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, about: bool, he
     let keys = if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "E Select    B New bundle    G Generate JSON    U Upload & publish    V About    Q Quit"
+        "E Select    B New bundle    G Generate JSON    U Upload & publish\nS Settings    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -469,7 +627,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             Ok(Box::new(Desktop {
                 app,
                 confirm: false,
-                about: false,
+                screen: Screen::Main,
                 herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
                     "brahmin-logo",
@@ -486,7 +644,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
 struct Desktop {
     app: Sharing,
     confirm: bool,
-    about: bool,
+    screen: Screen,
     herd: Herd,
     logo: egui::TextureHandle,
 }
@@ -497,7 +655,7 @@ impl eframe::App for Desktop {
         let Self {
             app,
             confirm,
-            about,
+            screen,
             herd,
             logo,
         } = self;
@@ -514,16 +672,29 @@ impl eframe::App for Desktop {
         ui.horizontal(|ui| {
             ui.image((logo.id(), egui::vec2(42.0, 42.0)));
             ui.heading("B-for-Brahmin Publisher");
-            if ui
-                .button(if *about { "Upload list" } else { "About" })
-                .clicked()
-            {
-                *about = !*about;
-            }
         });
-        if *about {
-            presentation::gui_about(ui, &app.about_details());
-            return;
+        presentation::gui_navigation(ui, screen, "Upload list", app.task.is_none(), || {
+            app.settings()
+        });
+        if !matches!(screen, Screen::Main) {
+            *confirm = false;
+        }
+        match screen {
+            Screen::Settings(form) => {
+                if form.gui(ui) && app.apply_settings(form) {
+                    *screen = Screen::Main;
+                }
+                return;
+            }
+            Screen::Errors => {
+                app.errors.gui(ui);
+                return;
+            }
+            Screen::About => {
+                presentation::gui_about(ui, &app.about_details());
+                return;
+            }
+            Screen::Main => {}
         }
         if let Some(picker) = &mut app.picker {
             ui.label(app.root.display().to_string());
@@ -603,9 +774,7 @@ impl eframe::App for Desktop {
             });
             ui.horizontal(|ui| {
                 ui.label("Public Drive folder");
-                if ui.text_edit_singleline(&mut app.drive).changed() {
-                    *confirm = false;
-                }
+                ui.label(&app.drive);
                 if ui
                     .add_enabled(
                         app.rows().next().is_some(),
@@ -613,7 +782,7 @@ impl eframe::App for Desktop {
                     )
                     .clicked()
                 {
-                    *confirm = true;
+                    *confirm = app.prepare_upload(screen);
                 }
             });
             if *confirm {

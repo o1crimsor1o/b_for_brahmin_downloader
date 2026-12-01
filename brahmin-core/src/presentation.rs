@@ -207,3 +207,6 @@ pub fn tui_status(herd: &Herd, status: &str, width: u16) -> ratatui::widgets::Pa
         .bg(Color::Rgb(r, g, b))
         .wrap(Wrap { trim: false })
 }
+
+mod settings;
+pub use settings::*;

@@ -32,6 +32,10 @@ const HELP: &str = "Usage:
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
   brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
 
+GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
+to the full Proton Drive folder Viewer link, including the # fragment.
+Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
+
 Import previews changes by default. Backup and restore use the authenticated Proton Drive CLI.
 The default backup directory is /my-files/Fallout76_Private_Archive.";
 
@@ -111,6 +115,7 @@ async fn main() -> Result<()> {
                 &catalog,
                 Path::new(root),
                 shared.to_str().context("shared root must be Unicode")?,
+                &publish::cli_share_access()?,
             )
             .await?;
             println!("Upload verified and public JSON published.");

@@ -7,11 +7,12 @@ publish = false
 
 [features]
 gui = ["dep:egui", "dep:windows-sys"]
-tui = ["dep:ratatui", "dep:windows-sys"]
+tui = ["dep:crossterm", "dep:ratatui", "dep:windows-sys"]
 
 [dependencies]
 anyhow = "1"
 directories = "5.0.1"
+crossterm = { version = "0.29", optional = true }
 egui = { version = "0.37", optional = true, default-features = false }
 hex = "0.4"
 ratatui = { version = "0.30.2", optional = true }

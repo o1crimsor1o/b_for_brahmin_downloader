@@ -5,7 +5,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use brahmin_core::{backend::PublicLinkBackend, manifest::Manifest};
+use brahmin_core::{
+    backend::PublicLinkBackend,
+    manifest::Manifest,
+    presentation::{self, ErrorLog, Screen, SettingsForm},
+    share_settings::ShareAccess,
+};
 
 use crate::download::{self, InstallResult};
 
@@ -18,79 +23,144 @@ mod tui;
 #[cfg(feature = "tui")]
 pub use tui::run as tui;
 
-#[derive(Clone)]
-pub struct Connection {
-    pub link: String,
-    pub password: Option<String>,
-}
-
 pub struct Browser {
-    connection: Option<Connection>,
+    access: ShareAccess,
+    root: Option<PathBuf>,
+    errors: ErrorLog,
     catalog: Option<Arc<Manifest>>,
     selected: usize,
     status: String,
-    pending: Option<mpsc::Receiver<Result<Outcome>>>,
+    pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
 }
 
 enum Outcome {
-    Catalog(Connection, Arc<Manifest>),
+    Catalog(Arc<Manifest>),
     Installed(InstallResult),
 }
 
 impl Browser {
-    fn new() -> Self {
-        Self {
-            connection: None,
+    fn new(root: Option<PathBuf>) -> Self {
+        let mut browser = Self {
+            access: ShareAccess::from_env(),
+            root,
+            errors: ErrorLog::default(),
             catalog: None,
             selected: 0,
-            status: String::new(),
+            status: "Open Settings to add a Proton Drive Viewer link.".into(),
             pending: None,
+        };
+        if !browser.access.link.is_empty() {
+            browser.load();
         }
+        browser
+    }
+
+    fn settings(&self) -> Screen {
+        Screen::Settings(SettingsForm::new(
+            self.access.clone(),
+            self.root
+                .as_deref()
+                .map_or_else(String::new, |path| path.display().to_string()),
+            "Mods directory",
+            "Choose an existing B-for-Brahmin mod library or another download directory. You can leave it blank to browse the catalog.",
+        ))
+    }
+
+    fn apply_settings(&mut self, form: &mut SettingsForm) -> bool {
+        let result = form.validate().and_then(|()| {
+            let directory = form.directory.trim();
+            if self
+                .root
+                .as_deref()
+                .is_some_and(|path| path.to_string_lossy() == directory)
+            {
+                return Ok(self.root.clone());
+            }
+            let root = (!directory.is_empty()).then(|| PathBuf::from(directory));
+            anyhow::ensure!(
+                root.as_deref().is_none_or(std::path::Path::is_dir),
+                "Choose an existing folder in Mods directory."
+            );
+            Ok(root)
+        });
+        let root = match result {
+            Ok(root) => root,
+            Err(error) => {
+                self.status = self.errors.record("Apply settings", &error, &form.access);
+                return false;
+            }
+        };
+        self.root = root;
+        self.access = form.access.clone();
+        self.load();
+        true
     }
 
     fn busy(&self) -> bool {
         self.pending.is_some()
     }
 
-    fn load(&mut self, connection: Connection) {
+    fn load(&mut self) -> bool {
         if self.busy() {
-            return;
+            return true;
         }
-        self.connection = None;
+        if let Err(error) = self.access.validate(presentation::SETTINGS_LOCATION) {
+            self.status = self.errors.record("Load catalog", &error, &self.access);
+            return false;
+        }
         self.catalog = None;
         self.selected = 0;
-        self.start("Loading catalog…", move || {
-            let backend = PublicLinkBackend::new(connection.password.clone());
-            let catalog =
-                runtime()?.block_on(download::load_manifest(&backend, &connection.link))?;
-            Ok(Outcome::Catalog(connection, Arc::new(catalog)))
+        let access = self.access.clone();
+        self.start("Load catalog", "Loading catalog…", move || {
+            let backend = PublicLinkBackend::new(access.password());
+            let catalog = runtime()?.block_on(download::load_manifest(&backend, &access.link))
+                .context("Check the Viewer link and optional password in Settings, then retry. See Error log for details")?;
+            Ok(Outcome::Catalog(Arc::new(catalog)))
         });
+        true
     }
 
-    fn install(&mut self, root: PathBuf) {
+    fn install(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
         }
-        let Some((connection, catalog)) = self.connection.clone().zip(self.catalog.clone()) else {
+        let Some(catalog) = self.catalog.clone() else {
             return;
         };
         if self.selected >= catalog.mods.len() {
             return;
         }
+        let Some(root) = self.root.clone().filter(|path| path.is_dir()) else {
+            let error =
+                anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
+            self.status = self.errors.record("Download", &error, &self.access);
+            *screen = self.settings();
+            return;
+        };
+        let access = self.access.clone();
         let selected = self.selected;
-        self.start("Downloading and verifying bundle…", move || {
-            let backend = PublicLinkBackend::new(connection.password);
-            let result = runtime()?.block_on(download::install(
-                &backend,
-                &connection.link,
-                &catalog.mods[selected],
-                &root,
-            ))?;
-            Ok(Outcome::Installed(result))
-        });
+        self.start(
+            "Download",
+            "Downloading and verifying bundle…",
+            move || {
+                let backend = PublicLinkBackend::new(access.password());
+                let result = runtime()?.block_on(download::install(
+                    &backend,
+                    &access.link,
+                    &catalog.mods[selected],
+                    &root,
+                ))?;
+                Ok(Outcome::Installed(result))
+            },
+        );
     }
 
-    fn start(&mut self, status: &str, work: impl FnOnce() -> Result<Outcome> + Send + 'static) {
+    fn start(
+        &mut self,
+        operation: &'static str,
+        status: &str,
+        work: impl FnOnce() -> Result<Outcome> + Send + 'static,
+    ) {
         let (sender, receiver) = mpsc::channel();
         match thread::Builder::new()
             .name("brahmin-download".into())
@@ -99,14 +169,17 @@ impl Browser {
             }) {
             Ok(_) => {
                 self.status = status.to_owned();
-                self.pending = Some(receiver);
+                self.pending = Some((operation, receiver));
             }
-            Err(error) => self.status = format!("Could not start a downloader worker: {error}"),
+            Err(error) => self.status = self.errors.record(operation, &error.into(), &self.access),
         }
     }
 
     fn poll(&mut self) {
-        let Some(pending) = &self.pending else { return };
+        let Some((operation, pending)) = &self.pending else {
+            return;
+        };
+        let operation = *operation;
         let outcome = match pending.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -116,9 +189,8 @@ impl Browser {
         };
         self.pending = None;
         self.status = match outcome {
-            Ok(Outcome::Catalog(connection, catalog)) => {
+            Ok(Outcome::Catalog(catalog)) => {
                 let count = catalog.mods.len();
-                self.connection = Some(connection);
                 self.catalog = Some(catalog);
                 format!("{count} mods available")
             }
@@ -128,20 +200,18 @@ impl Browser {
                     result.installed, result.preserved
                 )
             }
-            Err(error) => format!("{error:#}"),
+            Err(error) => self.errors.record(operation, &error, &self.access),
         };
     }
 
-    fn about_details(&self, root: &std::path::Path) -> [(&str, String); 3] {
+    fn about_details(&self) -> [(&str, String); 3] {
         let catalog = self.catalog.as_deref();
         [
             (
                 "Mods directory",
-                if root.as_os_str().is_empty() {
-                    "Not set".into()
-                } else {
-                    root.display().to_string()
-                },
+                self.root
+                    .as_deref()
+                    .map_or_else(|| "Not set".into(), |root| root.display().to_string()),
             ),
             (
                 "Catalog timestamp",

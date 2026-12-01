@@ -34,6 +34,31 @@ shown here is the default for the backup command.
 Keep the full Viewer link for the downloader. Use a separate disposable public
 and private folder pair for [live QA](qa.md).
 
+## Configure publishing
+
+1. In Proton Drive, share the destination folder as **Viewer** and copy the
+   complete link, including the part after `#`.
+   [Proton Drive sharing guide](https://proton.me/support/drive-shareable-link)
+2. Open **Settings** in the GUI or press **S** in the TUI. Paste the link into
+   **Proton Drive Viewer link**. Enter **Share password** only if you set a
+   separate password when creating the link.
+3. Set **Public Drive folder** to the authenticated path to the same folder,
+   such as `/my-files/Fallout76_Public`. Run `proton-drive auth login` in a
+   terminal before publishing.
+4. Choose **Apply**. In the TUI, use **Tab** or the arrow keys to select a
+   field, **Ctrl+U** to clear it, **Enter** to apply, or **Esc** to cancel.
+
+Settings changes are held in memory for the current session. To prefill
+settings at startup, set `BRAHMIN_SHARE_URL`, optionally
+`BRAHMIN_SHARE_PASSWORD`, and `BRAHMIN_DRIVE_ROOT` in the launch environment.
+CLI publishing reads the two share environment variables and takes the
+authenticated folder path as a command argument.
+
+On failure, the status bar identifies the operation and provides immediate
+guidance. Open **Error log** or press **L** for up to 30 recent errors and
+their causes. The log is kept in memory, with the configured Viewer link,
+token, fragment, and separate password redacted.
+
 ## Import a catalog
 
 Run the import once to review the changes, then add `--apply` to save them.
@@ -66,16 +91,16 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    use the arrow keys and **Enter**, **Space**, or **S**. Choose **Add to upload
    list** (**A**) to save and return to the main screen.
 2. Use **New mod bundle…** (**B**) to combine local files into one downloadable
-   mod. The GUI accepts a name and version. The TUI uses the first selected
-   filename and version `1.0.0`. New INI and JSON files use
+   mod. Set the name and version in the GUI or use **N** and **M** in the TUI.
+   A blank name uses the first selected filename, and the version starts at
+   `1.0.0`. New INI and JSON files use
    `install_if_missing` so the downloader preserves edited configs.
 3. Use **Generate JSON** (**G**) to write `fallout76_mods_versions.json`
    alongside the private catalog. It contains the selected mod bundles.
    Standalone files in the upload list are shared directly under `extra/`.
-4. Authenticate the Proton Drive CLI and set `BRAHMIN_SHARE_URL` to the
-   Viewer link for the destination. Set `BRAHMIN_DRIVE_ROOT` to choose a
-   different authenticated root from `/my-files/Fallout76_Public`. The GUI
-   also accepts the Drive path on its main screen. Review the selection offline through **Generate JSON** or the `plan` command.
+4. Review the selection offline through **Generate JSON** or the `plan`
+   command. Complete [publishing settings](#configure-publishing) before
+   uploading.
 5. Choose **Upload & publish** and confirm (**U**, then **Y** in the TUI).
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
