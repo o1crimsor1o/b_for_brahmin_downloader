@@ -2,7 +2,11 @@ mod backup;
 mod drive;
 mod extra;
 mod plan;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod presets;
 mod publish;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod remote;
 mod selection;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod setup;

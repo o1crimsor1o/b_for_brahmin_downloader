@@ -135,7 +135,15 @@ pub fn timestamp() -> Result<String> {
 
 pub fn export_manifest(catalog_path: &Path, root: &Path) -> Result<PathBuf> {
     let catalog = store::load_or_create_catalog(catalog_path)?;
-    let (mut manifest, _) = plan::prepare(&catalog, None)?;
+    export_catalog_manifest(&catalog, catalog_path, root)
+}
+
+pub fn export_catalog_manifest(
+    catalog: &brahmin_core::catalog::AdminCatalog,
+    catalog_path: &Path,
+    root: &Path,
+) -> Result<PathBuf> {
+    let (mut manifest, _) = plan::prepare(catalog, None)?;
     let root = root.canonicalize().context("opening the mods directory")?;
     plan::validate_sources(&manifest, &root)?;
     manifest.last_updated = timestamp()?;

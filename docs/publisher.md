@@ -68,6 +68,12 @@ settings at startup, set `BRAHMIN_SHARE_URL`, optionally
 CLI publishing reads the two share environment variables and takes the
 authenticated folder path as a command argument.
 
+To reuse your Viewer link across launches, set `BRAHMIN_SHARE_URL` in a
+local launch script or environment file outside the repository. Quote the
+complete link, including the `#` fragment. Keep the file readable only by
+your account and set `BRAHMIN_SHARE_PASSWORD` there only if the link uses a
+separate password. Start the publisher from that environment.
+
 The error log stays above the status bar. Scroll it with **PgUp** and **PgDn**
 in the TUI. To expand the log, choose **Error log** in the GUI or press **L**
 from the TUI upload list or bundle builder. The log keeps up to 30 recent
@@ -94,6 +100,28 @@ its stable ID. Keep its name, version, Nexus Mods URL (`nexus_url`), and
 optional `author` and `notes` on that record. Existing fields cover tags,
 dependencies, load order, and sharing. Each file in the mod has a
 `size_bytes` and `sha256`. The mod's total size is the sum of its file sizes.
+
+### Edit presets in the publisher
+
+Open **Presets…** or press **P** from the TUI upload list. Add a named preset
+or select one to rename, delete, or change its mods. A mod can belong to
+several presets. Mods appear in the order selected. In the TUI, use
+**A** to add, **N** to rename, **D** to delete, **Tab** to switch panes,
+and **Space** to toggle a mod. Use **Q** to review the queue and **U** to
+undo the selected preset's changes. The GUI offers **Review pending changes**
+and **Undo**. The draft stays in the running publisher until uploaded or
+discarded.
+
+Back on the upload list, **Generate JSON** previews the draft against the
+local selection. Choose **Upload & publish**, then **Publish presets only**
+(**U**, then **Y** in the TUI) to update only the JSON on an existing share.
+To include selected files in the same operation, including the first
+publication, choose **Publish presets and selected files** (**U**, then **A**).
+The publisher saves the private preset lists after a successful upload and
+keeps the pending draft on failure. Deleting a preset leaves the master mod
+records and their files on disk and on Drive.
+
+### Edit preset JSON directly
 
 Add a top-level `mod_lists` field to an existing catalog. Each list has an ID,
 a display name, an optional description, and an ordered array of mod IDs.
@@ -130,6 +158,17 @@ a preset, edit or delete the list and publish again. The publisher stamps
 `last_updated` on the manifest so clients can detect the new publication.
 Downloaders can then choose **Refresh catalog** (**R** in the TUI) to fetch
 the new names, membership, and ordering.
+
+## Show remote
+
+From the upload list choose **Show remote** or press **R** in the TUI. The
+read-only view combines the actual public file paths with the published
+catalog. It shows mod or app name and version, Nexus Mods link or app URL,
+preset names, and the expected size, SHA-256, and update policy from the JSON.
+It flags files on Drive without a catalog entry and catalog files missing
+from Drive. Standalone files under `extra/` may legitimately have no catalog
+entry. The view reads metadata and does not download the files to verify their
+contents. Choose **Refresh remote** or press **R** to recheck.
 
 ## Select, generate, and publish
 

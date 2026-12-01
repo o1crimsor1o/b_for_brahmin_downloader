@@ -64,7 +64,7 @@ pub struct AdminCatalog {
     pub extra_files: BTreeMap<String, ExtraFile>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModList {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -54,12 +54,7 @@ async fn run(
     append: bool,
     access: &ShareAccess,
 ) -> Result<()> {
-    drive_path(shared_root)?;
-    let mut backend = CliBackend::new(access.password());
-    let verified_root = backend
-        .verify_publish_destination(shared_root, &access.link)
-        .await
-        .context("Checking the publish destination. Sign in with proton-drive auth login and confirm the folder and Viewer link refer to the same Proton Drive folder")?;
+    let (backend, verified_root) = verified_destination(shared_root, access).await?;
     publish(
         &backend,
         catalog,
@@ -70,6 +65,54 @@ async fn run(
         append,
     )
     .await
+}
+
+async fn verified_destination(
+    shared_root: &str,
+    access: &ShareAccess,
+) -> Result<(CliBackend, String)> {
+    drive_path(shared_root)?;
+    let mut backend = CliBackend::new(access.password());
+    let verified_root = backend
+        .verify_publish_destination(shared_root, &access.link)
+        .await
+        .context("Checking the publish destination. Sign in with proton-drive auth login and confirm the folder and Viewer link refer to the same Proton Drive folder")?;
+    Ok((backend, verified_root))
+}
+
+#[cfg(any(feature = "gui", feature = "tui"))]
+pub async fn presets_only(catalog: &AdminCatalog, root: &str, access: &ShareAccess) -> Result<()> {
+    let (backend, verified_root) = verified_destination(root, access).await?;
+    publish_presets(&backend, catalog, &verified_root, &access.link).await
+}
+
+#[cfg(any(feature = "gui", feature = "tui", test))]
+async fn publish_presets(
+    backend: &impl ProtonBackend,
+    catalog: &AdminCatalog,
+    root: &str,
+    link: &str,
+) -> Result<()> {
+    catalog.validate_mod_lists()?;
+    let (mut manifest, hash) = read_public_manifest(backend, link)
+        .await
+        .context("Preset-only publishing needs an existing public catalog. To publish a new catalog, include selected files.")?;
+    let public_ids = manifest
+        .mods
+        .iter()
+        .filter(|entry| {
+            catalog
+                .mods
+                .get(&entry.id)
+                .is_some_and(|local| local.shared && local.files.values().any(|file| file.upload))
+        })
+        .map(|entry| entry.id.as_str());
+    let mut presets = plan::catalog_presets(catalog, public_ids);
+    plan::retain_legacy_presets(&mut presets, &manifest.presets);
+    manifest.presets = presets;
+    manifest.last_updated = crate::selection::timestamp()?;
+    manifest.validate()?;
+    write_public_manifest(backend, root, link, &manifest, Some(&hash)).await
 }
 
 async fn publish(
@@ -169,16 +212,32 @@ async fn publish(
 
     upload_extras(backend, share_url, shared_root, &extras, &existing, false).await?;
 
-    if let Some((_, expected_hash)) = &baseline {
+    write_public_manifest(
+        backend,
+        shared_root,
+        share_url,
+        &merged.unwrap_or(manifest),
+        baseline.as_ref().map(|(_, hash)| hash.as_str()),
+    )
+    .await
+}
+
+async fn write_public_manifest(
+    backend: &impl ProtonBackend,
+    shared_root: &str,
+    share_url: &str,
+    manifest: &Manifest,
+    expected_hash: Option<&str>,
+) -> Result<()> {
+    if let Some(expected_hash) = expected_hash {
         verify_remote(backend, share_url, MANIFEST_FILENAME, expected_hash)
             .await
             .context("the published manifest changed during the upload")?;
     }
-    let manifest = merged.unwrap_or(manifest);
     let staging = tempfile::tempdir().context("creating manifest staging directory")?;
     let manifest_path = staging.path().join(MANIFEST_FILENAME);
     let output = File::create(&manifest_path)?;
-    serde_json::to_writer_pretty(output, &manifest)?;
+    serde_json::to_writer_pretty(output, manifest)?;
     backend
         .upload_file(&manifest_path, shared_root, ConflictStrategy::Replace)
         .await
@@ -188,7 +247,7 @@ async fn publish(
     Ok(())
 }
 
-async fn read_public_manifest(
+pub(crate) async fn read_public_manifest(
     backend: &impl ProtonBackend,
     url: &str,
 ) -> Result<(Manifest, String)> {
@@ -582,6 +641,34 @@ mod tests {
             &drive.uploads.borrow()[3..],
             ["mods/bonus.ba2", MANIFEST_FILENAME]
         );
+
+        additions.mod_lists.clear();
+        std::fs::remove_file(root.path().join(added))?;
+        publish_presets(&drive, &additions, "/my-files/Test", "viewer").await?;
+        let (updated, _) = read_public_manifest(&drive, "viewer").await?;
+        assert_eq!(updated.presets.len(), 1);
+        assert_eq!(updated.mods, remote_manifest.mods);
+        assert_eq!(&drive.uploads.borrow()[5..], [MANIFEST_FILENAME]);
+        assert!(drive.files.borrow().contains_key("mods/bonus.ba2"));
+
+        #[cfg(any(feature = "gui", feature = "tui"))]
+        {
+            drive.files.borrow_mut().remove("mods/test.ini");
+            drive
+                .files
+                .borrow_mut()
+                .insert("extra/unlisted.txt".into(), Vec::new());
+            let access = ShareAccess {
+                link: "viewer".into(),
+                password: String::new(),
+            };
+            let inventory = crate::remote::inspect_backend(&drive, &access).await?;
+            let rows: BTreeMap<_, _> = inventory.rows.into_iter().collect();
+            assert!(rows["mods/test.ini"].contains("Missing from Drive"));
+            assert!(rows["extra/unlisted.txt"].contains("No catalog entry"));
+            assert!(rows["mods/bonus.ba2"].contains("Expected SHA-256"));
+            assert_eq!(&drive.uploads.borrow()[5..], [MANIFEST_FILENAME]);
+        }
 
         Ok(())
     }

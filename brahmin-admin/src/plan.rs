@@ -166,7 +166,25 @@ pub fn prepare(
             files,
         });
     }
-    let public_ids: BTreeSet<_> = mods.iter().map(|entry| entry.id.as_str()).collect();
+    let mut presets = catalog_presets(catalog, mods.iter().map(|entry| entry.id.as_str()));
+    retain_legacy_presets(&mut presets, &previous_presets);
+    let candidate = Manifest {
+        schema_version: 1,
+        last_updated: String::new(),
+        apps,
+        presets,
+        mods,
+    };
+    candidate.validate()?;
+    validate_remote_paths(&candidate)?;
+    Ok((candidate, previous_files))
+}
+
+pub fn catalog_presets<'a>(
+    catalog: &AdminCatalog,
+    public_ids: impl IntoIterator<Item = &'a str>,
+) -> Vec<Preset> {
+    let public_ids: BTreeSet<_> = public_ids.into_iter().collect();
     let mut presets = vec![Preset {
         id: "all".into(),
         label: "ALL".into(),
@@ -190,17 +208,7 @@ pub fn prepare(
             presets.push(preset);
         }
     }
-    retain_legacy_presets(&mut presets, &previous_presets);
-    let candidate = Manifest {
-        schema_version: 1,
-        last_updated: String::new(),
-        apps,
-        presets,
-        mods,
-    };
-    candidate.validate()?;
-    validate_remote_paths(&candidate)?;
-    Ok((candidate, previous_files))
+    presets
 }
 
 pub fn retain_legacy_presets(presets: &mut Vec<Preset>, previous: &[Preset]) {

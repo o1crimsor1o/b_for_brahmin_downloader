@@ -25,7 +25,7 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::{extra, publish, selection, setup, store};
+use crate::{extra, presets, publish, remote, selection, setup, store};
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -46,11 +46,15 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Manage downloader presets",
-        "Edit mod_lists in admin_catalog.json. Give each list a name and put existing mod IDs in mod_ids in the order you want. Reuse the same mod IDs in several lists. The public presets show list names and shared mods with downloadable files.",
+        "Open Presets (P) to add a preset, rename it, select its mods, or queue deletion. Mods appear in the order you select them. Review pending changes to undo a preset edit. Deleting a preset removes the group and keeps its mods and files.",
     ),
     (
         "Preview or publish",
-        "Generate JSON (G) writes a local preview. Upload & publish (U, then Y to confirm) verifies the public files and publishes the catalog and presets. Downloaders can use Refresh catalog to get the update. The error log above the status bar shows failures. Open Error log (L) to expand it.",
+        "Generate JSON (G) previews the draft. Use Upload & publish (U), then Publish presets only (Y) to change the JSON on an existing share. To publish new mods as well, choose Publish presets and selected files (A). Downloaders can refresh to see the update.",
+    ),
+    (
+        "Inspect the public share",
+        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Refresh remote (R) to read the share again. Open Error log (L) to expand recent failures.",
     ),
 ];
 
@@ -59,6 +63,11 @@ struct Sharing {
     root: PathBuf,
     state: AdminCatalog,
     picker: Option<Picker>,
+    view: View,
+    presets: presets::Editor,
+    remote: Option<remote::Inventory>,
+    #[cfg(feature = "tui")]
+    remote_scroll: u16,
     drive: String,
     access: ShareAccess,
     errors: ErrorLog,
@@ -67,8 +76,17 @@ struct Sharing {
     task: Option<(&'static str, mpsc::Receiver<Result<TaskOutput>>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Upload,
+    Presets,
+    Remote,
+}
+
 enum TaskOutput {
     Status(String),
+    Published(AdminCatalog),
+    Remote(remote::Inventory),
     Setup([setup::Check; 3]),
 }
 
@@ -150,6 +168,11 @@ impl Sharing {
             root: mods_root.to_owned(),
             state: store::load_or_create_catalog(catalog)?,
             picker: None,
+            view: View::Upload,
+            presets: presets::Editor::default(),
+            remote: None,
+            #[cfg(feature = "tui")]
+            remote_scroll: 0,
             access: ShareAccess::from_env(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
@@ -285,6 +308,9 @@ impl Sharing {
             return false;
         }
         self.drive = form.directory.trim().to_owned();
+        if self.access != form.access {
+            self.remote = None;
+        }
         self.access = form.access.clone();
         self.check_setup();
         true
@@ -334,34 +360,89 @@ impl Sharing {
         )
     }
 
+    fn open_presets(&mut self) {
+        match store::load_or_create_catalog(&self.catalog) {
+            Ok(catalog) => {
+                if self.presets.pending().is_none() {
+                    self.presets.discard(&catalog);
+                }
+                self.state = catalog;
+                self.view = View::Presets;
+            }
+            Err(error) => self.status = self.errors.record("Open presets", &error, &self.access),
+        }
+    }
+
+    fn show_remote(&mut self, screen: &mut Screen) {
+        if let Err(error) = self.access.validate(presentation::SETTINGS_LOCATION) {
+            self.status = self.errors.record("Show remote", &error, &self.access);
+            *screen = self.settings();
+            return;
+        }
+        self.view = View::Remote;
+        let access = self.access.clone();
+        self.start(
+            "Show remote",
+            "Reading the public Drive folder and catalog…",
+            move || {
+                let inventory = publisher_runtime()?.block_on(remote::inspect(&access))?;
+                Ok(TaskOutput::Remote(inventory))
+            },
+        );
+    }
+
+    fn can_publish(&self) -> bool {
+        self.presets.pending().is_some() || self.rows().next().is_some()
+    }
+
     fn generate(&mut self) {
-        let (catalog, root) = (self.catalog.clone(), self.root.clone());
+        let (path, root, draft) = (
+            self.catalog.clone(),
+            self.root.clone(),
+            self.presets.pending().cloned(),
+        );
         self.start("Generate JSON", "Generating public JSON…", move || {
-            let output = selection::export_manifest(&catalog, &root)?;
+            let mut catalog = store::load_or_create_catalog(&path)?;
+            if let Some(draft) = draft {
+                draft.apply(&mut catalog)?;
+            }
+            let output = selection::export_catalog_manifest(&catalog, &path, &root)?;
             Ok(TaskOutput::Status(format!("Saved {}", output.display())))
         });
     }
 
-    fn upload(&mut self) {
-        let (catalog, root, drive, access) = (
+    fn upload(&mut self, include_files: bool) {
+        let (path, root, drive, access, draft) = (
             self.catalog.clone(),
             self.root.clone(),
             self.drive.trim().to_owned(),
             self.access.clone(),
+            self.presets.pending().cloned(),
         );
         self.start(
             "Upload & publish",
-            "Uploading selected files and verifying public copies…",
+            if include_files {
+                "Uploading selected files and verifying public copies…"
+            } else {
+                "Publishing preset changes…"
+            },
             move || {
-                let catalog = store::load_or_create_catalog(&catalog)?;
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .context("starting publisher runtime")?;
-                runtime.block_on(publish::selected(&catalog, &root, &drive, &access))?;
-                Ok(TaskOutput::Status(
-                    "Upload verified and public JSON published".into(),
-                ))
+                let _lock = draft.as_ref().map(|_| store::lock_catalog(&path)).transpose()?;
+                let mut catalog = store::load_or_create_catalog(&path)?;
+                if let Some(draft) = &draft {
+                    draft.apply(&mut catalog)?;
+                }
+                let runtime = publisher_runtime()?;
+                if include_files {
+                    runtime.block_on(publish::selected(&catalog, &root, &drive, &access))?;
+                } else {
+                    runtime.block_on(publish::presets_only(&catalog, &drive, &access))?;
+                }
+                if draft.is_some() {
+                    store::save_catalog(&path, &catalog)
+                        .context("The public catalog was uploaded, but saving the private preset lists failed. Retry to save the draft.")?;
+                }
+                Ok(TaskOutput::Published(catalog))
             },
         );
     }
@@ -373,12 +454,8 @@ impl Sharing {
             "Check Proton Drive",
             "Checking Proton Drive setup…",
             move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .context("starting publisher runtime")?;
                 Ok(TaskOutput::Setup(
-                    runtime.block_on(setup::run(&drive, &access)),
+                    publisher_runtime()?.block_on(setup::run(&drive, &access)),
                 ))
             },
         );
@@ -414,6 +491,26 @@ impl Sharing {
         let operation = *operation;
         let status = match task.try_recv() {
             Ok(Ok(TaskOutput::Status(status))) => status,
+            Ok(Ok(TaskOutput::Published(catalog))) => {
+                self.presets.discard(&catalog);
+                self.state = catalog;
+                self.remote = None;
+                "Upload verified and public JSON published".into()
+            }
+            Ok(Ok(TaskOutput::Remote(mut inventory))) => {
+                let message = if let Some(error) = inventory.manifest_error.take() {
+                    self.errors
+                        .record("Read remote catalog", &error, &self.access)
+                } else {
+                    "Remote view refreshed".into()
+                };
+                self.remote = Some(inventory);
+                #[cfg(feature = "tui")]
+                {
+                    self.remote_scroll = 0;
+                }
+                message
+            }
             Ok(Ok(TaskOutput::Setup(checks))) => {
                 let mut labels = setup::LABELS.into_iter();
                 let mut passed = true;
@@ -449,6 +546,13 @@ impl Sharing {
     }
 }
 
+fn publisher_runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting publisher runtime")
+}
+
 #[cfg(feature = "tui")]
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
@@ -479,6 +583,16 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     || (form.input(event) && app.apply_settings(form))
                 {
                     screen = Screen::Main;
+                }
+                continue;
+            }
+            if matches!(screen, Screen::Main) && app.view == View::Presets {
+                match app.presets.input(event, &app.state) {
+                    Ok(true) => app.view = View::Upload,
+                    Ok(false) => {}
+                    Err(error) => {
+                        app.status = app.errors.record("Edit preset", &error, &app.access)
+                    }
                 }
                 continue;
             }
@@ -518,6 +632,15 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 if presentation::document_key(scroll, key.code, 'v') {
                     screen = Screen::Main;
                 }
+            } else if app.view == View::Remote {
+                match key.code {
+                    KeyCode::Esc => app.view = View::Upload,
+                    KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
+                    KeyCode::Up => app.remote_scroll = app.remote_scroll.saturating_sub(1),
+                    KeyCode::Down => app.remote_scroll = app.remote_scroll.saturating_add(1),
+                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
+                    _ => {}
+                }
             } else if let Some(picker) = &mut app.picker {
                 match key.code {
                     KeyCode::Esc => app.picker = None,
@@ -540,8 +663,13 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 }
             } else if upload_confirmed {
                 upload_confirmed = false;
-                if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-                    app.upload();
+                let presets_pending = app.presets.pending().is_some();
+                match key.code {
+                    KeyCode::Char('y' | 'Y') => app.upload(!presets_pending),
+                    KeyCode::Char('a' | 'A') if presets_pending && app.rows().next().is_some() => {
+                        app.upload(true)
+                    }
+                    _ => {}
                 }
             } else {
                 match key.code {
@@ -554,7 +682,9 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('b') => app.show_picker(true),
                     KeyCode::Char('g') => app.generate(),
                     KeyCode::Char('c' | 'C') => app.check_setup(),
-                    KeyCode::Char('u') if app.rows().next().is_some() => {
+                    KeyCode::Char('p' | 'P') => app.open_presets(),
+                    KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
+                    KeyCode::Char('u' | 'U') if app.can_publish() => {
                         upload_confirmed = app.prepare_upload(&mut screen);
                     }
                     _ => {}
@@ -626,6 +756,26 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     };
     if !back.is_empty() {
         frame.render_widget(Paragraph::new(back).wrap(Wrap { trim: true }), footer);
+        return;
+    }
+    let controls = match app.view {
+        View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
+        View::Remote => {
+            let block = Block::bordered().title("Show remote");
+            if let Some(inventory) = &app.remote {
+                inventory.tui(frame, list, &mut app.remote_scroll);
+            } else {
+                frame.render_widget(
+                    Paragraph::new("Remote inventory has not loaded.").block(block),
+                    list,
+                );
+            }
+            Some("↑↓ Scroll    R Refresh remote    L Full error log    Esc Back")
+        }
+        View::Upload => None,
+    };
+    if let Some(controls) = controls {
+        frame.render_widget(Paragraph::new(controls).wrap(Wrap { trim: true }), footer);
         return;
     }
     if let Some(picker) = &mut app.picker {
@@ -743,7 +893,11 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else {
         list
     };
-    let block = Block::bordered().title("Upload list");
+    let pending = app
+        .presets
+        .pending()
+        .map_or(0, |draft| draft.changes().len());
+    let block = Block::bordered().title(format!("Upload list · {pending} pending preset changes"));
     if app.rows().next().is_none() {
         frame.render_widget(
             Paragraph::new(
@@ -756,10 +910,16 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else {
         frame.render_widget(List::new(app.rows()).block(block), list);
     }
-    let keys = if confirm {
+    let keys = if confirm && pending > 0 {
+        if app.rows().next().is_some() {
+            "Y Publish presets only    A Publish presets and selected files    Esc Cancel"
+        } else {
+            "Y Publish presets only    Esc Cancel"
+        }
+    } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "E Select    B New bundle    G Generate JSON    U Upload & publish\nC Check Proton Drive    S Settings    H Help    L Error log    V About    Q Quit"
+        "P Presets    R Show remote    U Upload & publish    G Generate JSON\nE Select    B New mod bundle    C Check Drive    S Settings\nH Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -910,6 +1070,37 @@ impl eframe::App for Desktop {
             }
             Screen::Main => {}
         }
+        match app.view {
+            View::Presets => {
+                if ui.button("Back to upload list").clicked() {
+                    app.view = View::Upload;
+                }
+                if let Err(error) = app.presets.gui(ui, &app.state) {
+                    app.status = app.errors.record("Edit preset", &error, &app.access);
+                }
+                return;
+            }
+            View::Remote => {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Back to upload list").clicked() {
+                        app.view = View::Upload;
+                    }
+                    if ui
+                        .add_enabled(app.task.is_none(), egui::Button::new("Refresh remote"))
+                        .clicked()
+                    {
+                        app.show_remote(screen);
+                    }
+                });
+                if let Some(inventory) = &app.remote {
+                    inventory.gui(ui);
+                } else {
+                    ui.label("Remote inventory has not loaded.");
+                }
+                return;
+            }
+            View::Upload => {}
+        }
         if let Some(picker) = &mut app.picker {
             ui.label(app.root.display().to_string());
             if picker.bundle {
@@ -1030,7 +1221,15 @@ impl eframe::App for Desktop {
         }
 
         ui.add_enabled_ui(app.task.is_none(), |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Presets…").clicked() {
+                    *confirm = false;
+                    app.open_presets();
+                }
+                if ui.button("Show remote").clicked() {
+                    *confirm = false;
+                    app.show_remote(screen);
+                }
                 if ui.button("Select files or mods…").clicked() {
                     *confirm = false;
                     app.show_picker(false);
@@ -1051,20 +1250,32 @@ impl eframe::App for Desktop {
                     app.check_setup();
                 }
                 if ui
-                    .add_enabled(
-                        app.rows().next().is_some(),
-                        egui::Button::new("Upload & publish"),
-                    )
+                    .add_enabled(app.can_publish(), egui::Button::new("Upload & publish"))
                     .clicked()
                 {
                     *confirm = app.prepare_upload(screen);
                 }
             });
             if *confirm {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Publish this list to {}?", app.drive));
-                    if ui.button("Confirm upload").clicked() {
-                        app.upload();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Publish to {}?", app.drive));
+                    if app.presets.pending().is_some() {
+                        if ui.button("Publish presets only").clicked() {
+                            app.upload(false);
+                            *confirm = false;
+                        }
+                        if ui
+                            .add_enabled(
+                                app.rows().next().is_some(),
+                                egui::Button::new("Publish presets and selected files"),
+                            )
+                            .clicked()
+                        {
+                            app.upload(true);
+                            *confirm = false;
+                        }
+                    } else if ui.button("Confirm upload").clicked() {
+                        app.upload(true);
                         *confirm = false;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1080,6 +1291,16 @@ impl eframe::App for Desktop {
         }
         ui.separator();
         ui.heading("Upload list");
+        if let Some(draft) = app.presets.pending() {
+            ui.collapsing(
+                format!("{} pending preset changes", draft.changes().len()),
+                |ui| {
+                    for (_, change) in draft.changes() {
+                        ui.label(change);
+                    }
+                },
+            );
+        }
         if app.rows().next().is_none() {
             ui.label("Select files or imported mods, or make a downloadable mod bundle.");
         }
