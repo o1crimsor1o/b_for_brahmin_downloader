@@ -43,8 +43,8 @@ Run `make linux` for both Linux variants. The client is in
 The CLI commands are available in either build.
 
 ```sh
-brahmin-client-gui --mods-dir /path/to/mods
-brahmin-client-tui --mods-dir /path/to/mods
+brahmin-client-gui
+brahmin-client-tui
 ```
 
 In the TUI, set `BRAHMIN_SHARE_URL` before starting, then use the arrow keys

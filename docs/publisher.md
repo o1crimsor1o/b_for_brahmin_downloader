@@ -40,8 +40,11 @@ entries, and shared filename conflicts.
 
 ## Select, generate, and publish
 
-Open the branded publisher with the private catalog filename and local mods
-directory. The catalog is created when a selection or bundle is first saved.
+Run `brahmin-admin-gui` or `brahmin-admin-tui` to open the publisher. It uses
+`admin_catalog.json` in the working directory and the detected B-for-Brahmin
+library. If library detection finds no configured library, it uses the working
+directory. Pass both paths to override the defaults. The catalog is created when
+a selection or bundle is first saved.
 
 ```sh
 brahmin-admin-gui admin_catalog.json /path/to/mods

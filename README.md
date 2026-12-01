@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.5.0**.
+Current workspace version **0.5.1**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -36,8 +36,9 @@ artifact directory.
 ## Install on Linux
 
 `make install` installs `brahmin-admin-gui`, `brahmin-admin-tui`,
-`brahmin-client-gui`, and `brahmin-client-tui` to `/usr/local/bin` by default. Override `PREFIX` for a
-user-local install, or use `DESTDIR` to stage a package.
+`brahmin-client-gui`, and `brahmin-client-tui` to `/usr/local/bin` by default.
+Run any of these binaries without arguments to open its interface. Override
+`PREFIX` for a user-local install, or use `DESTDIR` to stage a package.
 
 ```sh
 make install PREFIX="$HOME/.local"

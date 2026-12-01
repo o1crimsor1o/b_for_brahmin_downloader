@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at 0.5.0. Linux has separate admin and downloader GUI and
+The workspace is at 0.5.1. Linux has separate admin and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 They use the shared B-for-Brahmin artwork and Classic palette. The admin
 can queue imported mods, create local bundles, generate the manifest and

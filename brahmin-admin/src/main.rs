@@ -9,15 +9,19 @@ mod sharing;
 mod snapshot;
 mod store;
 
+#[cfg(any(feature = "gui", feature = "tui"))]
+use std::path::PathBuf;
 use std::{env, ffi::OsString, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
 const HELP: &str = "Usage:
+  brahmin-admin-gui [<catalog.json> <mod-directory>]
+  brahmin-admin-tui [<catalog.json> <mod-directory>]
   brahmin-admin --version
-  brahmin-admin tui <catalog.json> <mod-directory>
-  brahmin-admin gui <catalog.json> <mod-directory>
+  brahmin-admin tui [<catalog.json> <mod-directory>]
+  brahmin-admin gui [<catalog.json> <mod-directory>]
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
@@ -34,14 +38,8 @@ The default backup directory is /my-files/Fallout76_Private_Archive.";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() == 2
-        && let Some(interface) = env::current_exe()
-            .ok()
-            .as_deref()
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("brahmin-admin-"))
-            .filter(|name| matches!(*name, "gui" | "tui"))
+    if (args.is_empty() || args.len() == 2)
+        && let Some(interface) = default_interface()
     {
         args.insert(0, interface.into());
     }
@@ -52,24 +50,24 @@ async fn main() -> Result<()> {
     match command.to_str() {
         Some("--help" | "-h") => println!("{HELP}"),
         Some("--version" | "-V") => println!("brahmin-admin {}", env!("CARGO_PKG_VERSION")),
-        #[cfg(feature = "tui")]
-        Some("tui") => {
-            let [catalog, mods] = args else {
-                bail!("{HELP}");
+        #[cfg(any(feature = "tui", feature = "gui"))]
+        Some(interface @ ("tui" | "gui")) => {
+            let (catalog, mods): (PathBuf, PathBuf) = match args {
+                [] => (
+                    "admin_catalog.json".into(),
+                    brahmin_core::detection::detect_mod_directory()?.unwrap_or(env::current_dir()?),
+                ),
+                [catalog, mods] => (catalog.into(), mods.into()),
+                _ => bail!("{HELP}"),
             };
-            sharing::tui(Path::new(catalog), Path::new(mods))?;
+            match interface {
+                #[cfg(feature = "tui")]
+                "tui" => sharing::tui(&catalog, &mods)?,
+                #[cfg(feature = "gui")]
+                "gui" => sharing::gui(&catalog, &mods)?,
+                _ => bail!("this build does not include the {interface}"),
+            }
         }
-        #[cfg(feature = "gui")]
-        Some("gui") => {
-            let [catalog, mods] = args else {
-                bail!("{HELP}");
-            };
-            sharing::gui(Path::new(catalog), Path::new(mods))?;
-        }
-        #[cfg(not(feature = "tui"))]
-        Some("tui") => bail!("this build does not include the TUI"),
-        #[cfg(not(feature = "gui"))]
-        Some("gui") => bail!("this build does not include the GUI"),
         Some("extra-set") => {
             let [catalog, mods, names @ ..] = args else {
                 bail!("{HELP}");
@@ -247,4 +245,23 @@ fn drive_path(path: &str) -> Result<String> {
         "invalid Proton Drive path {path:?}"
     );
     Ok(path.to_lowercase())
+}
+
+fn default_interface() -> Option<&'static str> {
+    match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
+        (true, false) => Some("gui"),
+        (false, true) => Some("tui"),
+        (true, true) => match env::args_os()
+            .next()
+            .as_deref()
+            .map(Path::new)
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+        {
+            Some("brahmin-admin-gui") => Some("gui"),
+            Some("brahmin-admin-tui") => Some("tui"),
+            _ => None,
+        },
+        _ => None,
+    }
 }

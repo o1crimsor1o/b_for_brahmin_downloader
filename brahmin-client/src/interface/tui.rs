@@ -1,6 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use brahmin_core::startup;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
@@ -13,13 +13,16 @@ use ratatui::{
 use super::{Browser, Connection};
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
-    let root = root.context("B-for-Brahmin library was not detected; pass --mods-dir")?;
     let mut browser = Browser::new();
     let connection = Connection {
-        link: std::env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?,
+        link: std::env::var("BRAHMIN_SHARE_URL").unwrap_or_default(),
         password: std::env::var("BRAHMIN_SHARE_PASSWORD").ok(),
     };
-    browser.load(connection.clone());
+    if connection.link.is_empty() {
+        browser.status = "Set BRAHMIN_SHARE_URL and relaunch to load the catalog.".into();
+    } else {
+        browser.load(connection.clone());
+    }
     let mut list = ListState::default();
     ratatui::run(|terminal| -> Result<()> {
         loop {
@@ -73,7 +76,11 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .unwrap_or_default();
                 let status_text = format!(
                     "{}\n{}\n{}Enter Download    R Reload    Q Quit",
-                    root.display(),
+                    root.as_deref().map_or_else(
+                        || "B-for-Brahmin library was not detected. Relaunch with --mods-dir."
+                            .into(),
+                        |path| path.display().to_string(),
+                    ),
                     browser.status,
                     requirements
                 );
@@ -93,8 +100,14 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             }
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('r') => browser.load(connection.clone()),
-                KeyCode::Enter => browser.install(root.clone()),
+                KeyCode::Char('r') if !connection.link.is_empty() => {
+                    browser.load(connection.clone())
+                }
+                KeyCode::Enter => {
+                    if let Some(root) = &root {
+                        browser.install(root.clone());
+                    }
+                }
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
                     if let Some(catalog) = &browser.catalog {

@@ -11,6 +11,8 @@ use anyhow::{Context, Result, bail};
 use brahmin_core::{backend::PublicLinkBackend, detection::detect_mod_directory};
 
 const HELP: &str = "Usage:
+  brahmin-client-gui [--mods-dir <directory>]
+  brahmin-client-tui [--mods-dir <directory>]
   brahmin-client gui [--mods-dir <directory>]
   brahmin-client tui [--mods-dir <directory>]
   brahmin-client list
@@ -25,19 +27,9 @@ Without --mods-dir, the client uses the existing B-for-Brahmin library.";
 async fn main() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
     if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
-        && let Some(interface) = env::current_exe()
-            .ok()
-            .as_deref()
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("brahmin-client-"))
-            .filter(|name| matches!(*name, "gui" | "tui"))
+        && let Some(interface) = default_interface()
     {
         args.insert(0, interface.into());
-    }
-    #[cfg(all(windows, feature = "gui"))]
-    if args.is_empty() {
-        return interface::gui(detect_mod_directory()?);
     }
     #[cfg(any(feature = "gui", feature = "tui"))]
     if let Some(command @ ("gui" | "tui")) = args.first().and_then(|arg| arg.to_str()) {
@@ -112,4 +104,24 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn default_interface() -> Option<&'static str> {
+    match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
+        (true, false) => Some("gui"),
+        (false, true) => Some("tui"),
+        (true, true) => match env::args_os()
+            .next()
+            .as_deref()
+            .map(Path::new)
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+        {
+            Some("brahmin-client-gui") => Some("gui"),
+            Some("brahmin-client-tui") => Some("tui"),
+            _ if cfg!(windows) => Some("gui"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
