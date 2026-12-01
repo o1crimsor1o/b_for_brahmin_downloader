@@ -1,6 +1,8 @@
 mod backup;
 mod drive;
 mod extra;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod nexus_search;
 mod plan;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod presets;

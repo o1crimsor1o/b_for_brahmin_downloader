@@ -210,6 +210,19 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
 
+### Find a Nexus Mods URL
+
+In **Add mod** or **Edit mod**, enter the mod name and choose **Search Nexus
+Mods** or press **S** in the TUI. The search sends the mod name and a Fallout
+76 site filter to the search provider. With `BRAVE_SEARCH_API_KEY` set in
+the publisher's launch environment, the editor shows up to six distinct
+Fallout 76 mod pages. Choose **Use link** or press its result number in the
+TUI to fill the URL field, then choose **Save mod**. Keep the key in your
+local launch environment. [Brave Search API setup](https://api-dashboard.search.brave.com/documentation/quickstart)
+
+Without a key, **Search Nexus Mods** opens the filtered DuckDuckGo search
+in your default browser. Copy the mod page URL into the editor and save it.
+
 The upload command can add mods and attachments to a previously published manifest.
 Previously published entries are preserved. Clearing a selection affects
 the local list and generated JSON. Existing remote removals and replacements

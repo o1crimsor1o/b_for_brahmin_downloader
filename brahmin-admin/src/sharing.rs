@@ -25,7 +25,7 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::{extra, presets, publish, remote, selection, setup, store};
+use crate::{extra, nexus_search, presets, publish, remote, selection, setup, store};
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -43,6 +43,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "Decide what to publish",
         "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Choose Edit mod (I) to change details or attach files. Standalone files are shared separately.",
+    ),
+    (
+        "Find a Nexus Mods link",
+        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). With BRAVE_SEARCH_API_KEY set, select one of up to six Fallout 76 results. Without a key, DuckDuckGo opens in your browser so you can copy the URL. Save mod to keep the link.",
     ),
     (
         "Manage downloader presets",
@@ -87,6 +91,7 @@ enum View {
 
 enum TaskOutput {
     Status(String),
+    NexusSearch(nexus_search::Outcome),
     Published(AdminCatalog),
     Remote(remote::Inventory),
     Trashed(Result<remote::Inventory>),
@@ -118,6 +123,7 @@ struct Picker {
     name: String,
     version: String,
     nexus_url: String,
+    nexus_hits: Vec<nexus_search::Hit>,
     #[cfg(feature = "tui")]
     field: Option<ModField>,
     status: String,
@@ -392,6 +398,7 @@ impl Sharing {
             name,
             version,
             nexus_url,
+            nexus_hits: Vec::new(),
             #[cfg(feature = "tui")]
             field: None,
             status,
@@ -479,6 +486,36 @@ impl Sharing {
                     self.errors
                         .record("Save mod or upload selection", &error, &self.access)
             }
+        }
+    }
+
+    fn search_nexus(&mut self) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if !picker.is_mod() || self.task.is_some() {
+            return;
+        }
+        let name = picker.name.trim();
+        if name.is_empty() {
+            picker.status = "Enter a mod name before searching.".into();
+            return;
+        }
+        let name = name.to_owned();
+        picker.nexus_hits.clear();
+        picker.status = "Searching for Fallout 76 mods…".into();
+        self.start(
+            "Search Nexus Mods",
+            "Searching for Fallout 76 mods…",
+            move || {
+                let outcome = publisher_runtime()?.block_on(nexus_search::search(&name))?;
+                Ok(TaskOutput::NexusSearch(outcome))
+            },
+        );
+        if self.task.is_none()
+            && let Some(picker) = &mut self.picker
+        {
+            picker.status.clone_from(&self.status);
         }
     }
 
@@ -716,6 +753,25 @@ impl Sharing {
         let operation = *operation;
         let status = match task.try_recv() {
             Ok(Ok(TaskOutput::Status(status))) => status,
+            Ok(Ok(TaskOutput::NexusSearch(outcome))) => match outcome {
+                nexus_search::Outcome::Results(hits) if hits.is_empty() => {
+                    "No Fallout 76 Nexus Mods pages found. Try a more specific mod name.".into()
+                }
+                nexus_search::Outcome::Results(hits) => {
+                    let status = format!(
+                        "{} Nexus Mods results. Choose a link to fill the URL field.",
+                        hits.len()
+                    );
+                    if let Some(picker) = &mut self.picker {
+                        picker.nexus_hits = hits;
+                    }
+                    status
+                }
+                nexus_search::Outcome::BrowserOpened => {
+                    "DuckDuckGo opened in your browser. Copy the mod link into Nexus Mods URL."
+                        .into()
+                }
+            },
             Ok(Ok(TaskOutput::Published(catalog))) => {
                 self.presets.discard(&catalog);
                 self.state = catalog;
@@ -766,6 +822,11 @@ impl Sharing {
             ),
             Err(mpsc::TryRecvError::Empty) => return,
         };
+        if operation == "Search Nexus Mods"
+            && let Some(picker) = &mut self.picker
+        {
+            picker.status.clone_from(&status);
+        }
         self.status = status;
         self.task = None;
     }
@@ -892,6 +953,22 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     _ => {}
                 }
             } else if let Some(picker) = &mut app.picker {
+                if !picker.nexus_hits.is_empty() {
+                    match key.code {
+                        KeyCode::Esc => picker.nexus_hits.clear(),
+                        KeyCode::Char(number @ '1'..='6') => {
+                            if let Some(hit) = picker.nexus_hits.get((number as u8 - b'1') as usize)
+                            {
+                                picker.nexus_url.clone_from(&hit.url);
+                                picker.nexus_hits.clear();
+                                picker.status =
+                                    "Nexus Mods URL filled. Save mod to keep it.".into();
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 match key.code {
                     KeyCode::Esc => app.cancel_picker(),
                     KeyCode::Char('a' | 'A') => app.save(),
@@ -904,6 +981,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('m' | 'M') if picker.is_mod() => {
                         picker.field = Some(ModField::Version)
                     }
+                    KeyCode::Char('s' | 'S') if picker.is_mod() => app.search_nexus(),
                     KeyCode::Char('k' | 'K') if picker.is_mod() => {
                         picker.field = Some(ModField::NexusUrl)
                     }
@@ -1064,6 +1142,25 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         return;
     }
     if let Some(picker) = &mut app.picker {
+        if !picker.nexus_hits.is_empty() {
+            let hits = picker.nexus_hits.iter().enumerate().map(|(index, hit)| {
+                let id = hit.url.rsplit('/').next().unwrap_or_default();
+                format!(
+                    "{}  {}  ·  #{id}",
+                    index + 1,
+                    presentation::terminal_text(&hit.title)
+                )
+            });
+            frame.render_widget(
+                List::new(hits).block(Block::bordered().title("Fallout 76 Nexus Mods results")),
+                list,
+            );
+            frame.render_widget(
+                Paragraph::new("1–6 Use link    Esc Back to mod editor"),
+                footer,
+            );
+            return;
+        }
         let list = if picker.is_mod() {
             let [fields, list] =
                 Layout::vertical([Constraint::Length(6), Constraint::Min(1)]).areas(list);
@@ -1189,7 +1286,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         let controls = if picker.field.is_some() {
             "Type or paste    Ctrl+U Clear    Enter / Esc Finish editing".to_owned()
         } else if picker.is_mod() {
-            "N Name    M Version    K Nexus Mods URL    T Select all    D Deselect all\nEnter / Space Toggle file    A Save mod    Esc Cancel".to_owned()
+            "N Name    M Version    K Nexus Mods URL    S Search Nexus Mods\nT Select all    D Deselect all    Enter / Space Toggle file\nA Save mod    Esc Cancel".to_owned()
         } else {
             format!(
                 "{}\n← Collapse / → Expand    Enter / Space Toggle    I Edit mod\nA Save selection    Esc Cancel",
@@ -1452,6 +1549,36 @@ impl eframe::App for Desktop {
             View::Upload => {}
         }
         if let Some(picker) = &mut app.picker {
+            if app.task.is_some() {
+                ui.label(&picker.status);
+                return;
+            }
+            if !picker.nexus_hits.is_empty() {
+                ui.heading("Fallout 76 Nexus Mods results");
+                if ui.button("Back to mod editor").clicked() {
+                    picker.nexus_hits.clear();
+                    return;
+                }
+                let mut selected = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("nexus_search_results")
+                    .show(ui, |ui| {
+                        for hit in &picker.nexus_hits {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Use link").clicked() {
+                                    selected = Some(hit.url.clone());
+                                }
+                                ui.hyperlink_to(&hit.title, &hit.url);
+                            });
+                        }
+                    });
+                if let Some(url) = selected {
+                    picker.nexus_url = url;
+                    picker.nexus_hits.clear();
+                    picker.status = "Nexus Mods URL filled. Save mod to keep it.".into();
+                }
+                return;
+            }
             ui.label(app.root.display().to_string());
             if picker.is_mod() {
                 ui.heading(if matches!(picker.mode, PickerMode::Edit(_)) {
@@ -1510,6 +1637,17 @@ impl eframe::App for Desktop {
                         picker.files.clear();
                     }
                 });
+            }
+            let search = picker.is_mod()
+                && (ui
+                    .button("Search Nexus Mods")
+                    .on_hover_text("S when no text field is focused")
+                    .clicked()
+                    || (!ui.ctx().egui_wants_keyboard_input()
+                        && ui.input(|input| input.key_pressed(egui::Key::S))));
+            if search {
+                app.search_nexus();
+                return;
             }
             let mut save = false;
             let mut cancel = false;
