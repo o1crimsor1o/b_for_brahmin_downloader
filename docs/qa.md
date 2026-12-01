@@ -158,3 +158,12 @@ pasted link and password, reached upload confirmation, and recorded the
 failure with the link credentials redacted. The test used dummy data and
 made no live upload. The publisher TUI also saved a bundle with a custom
 name and version. Linux GUI and native Windows interaction remain to verify.
+
+## 0.7.4 downloader status panel and build information
+
+The Linux downloader TUI displayed a missing-link error in the lower half
+of the catalog view without opening the full Error log. Both Linux TUIs
+displayed the build target, profile, compiler, and Git revision in About.
+All 16 workspace tests passed, as did formatting and Clippy. Linux release
+variants were staged and both Windows downloader variants cross-compiled.
+Interactive GUI layout and native Windows interaction remain to verify.

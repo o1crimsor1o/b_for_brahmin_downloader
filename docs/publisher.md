@@ -9,9 +9,10 @@ terminal publisher. Each target also builds the matching downloader.
 
 The full-width bottom bar shows the current publisher task, its result,
 or any error beneath two walking Brahmins. Open **About** in the GUI or
-press **V** from the TUI upload list to see the version, platform, resident
-memory, private catalog path, mods directory, public Drive folder, and
-upload-list count. Return with **Upload list** in the GUI or **V** or
+press **V** from the TUI upload list to see the version, build target, profile,
+Rust compiler, Git revision and date, resident memory, private catalog path,
+mods directory, public Drive folder, and upload-list count. Use the arrow
+keys to scroll in the TUI. Return with **Upload list** in the GUI or **V** or
 **Esc** in the TUI.
 
 ## Proton Drive folders

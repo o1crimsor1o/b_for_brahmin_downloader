@@ -89,6 +89,8 @@ module. It renders the full-width status bar with the eight-frame walking
 sprite reused from the B-for-Brahmin mod manager. Each app supplies its
 current status and catalog details. The shared About view supplies build
 identity, resident memory from Linux or Windows, and project credits.
+The core build script captures the target triple, Cargo build profile, Rust
+compiler, and Git revision and commit date when Git metadata is available.
 Terminal rendering removes control characters from external values before
 display.
 

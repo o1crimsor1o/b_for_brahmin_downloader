@@ -73,10 +73,16 @@ Viewer link, token, fragment, and separate password redacted.
 
 ## Status and About
 
-The full-width bottom bar shows catalog and download activity, completion
-messages, and errors beneath two walking Brahmins. Open **About** in the
-GUI or press **V** in the TUI to see the app version, platform, resident
-memory, mods directory, catalog timestamp, and available mod count. Return
+The lower half of the main catalog view shows current activity and errors
+as they happen. The latest error appears first, including its cause. Scroll
+the panel with the mouse in the GUI or **Page Up** and **Page Down** in the
+TUI. **Error log** (**L** in the TUI) opens a larger view of the same history.
+The animated bottom bar shows the current catalog or download status, including
+completion messages. Open **About** in the
+GUI or press **V** in the TUI to see the app version, build target, profile,
+Rust compiler, Git revision and date, resident memory, mods directory,
+catalog timestamp, and available mod count. Use the arrow keys to scroll in
+the TUI. Return
 with **Catalog** in the GUI or **V** or **Esc** in the TUI.
 
 ## Download behavior

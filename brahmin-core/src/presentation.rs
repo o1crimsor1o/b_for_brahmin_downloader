@@ -52,6 +52,25 @@ pub fn build(interface: &str) -> String {
     )
 }
 
+fn build_details() -> [(&'static str, &'static str); 5] {
+    [
+        ("Build target", env!("BRAHMIN_BUILD_TARGET")),
+        ("Build profile", env!("BRAHMIN_BUILD_PROFILE")),
+        (
+            "Rust compiler",
+            option_env!("BRAHMIN_BUILD_COMPILER").unwrap_or("Unavailable"),
+        ),
+        (
+            "Git revision",
+            option_env!("BRAHMIN_BUILD_REVISION").unwrap_or("Unavailable"),
+        ),
+        (
+            "Revision date",
+            option_env!("BRAHMIN_BUILD_REVISION_DATE").unwrap_or("Unavailable"),
+        ),
+    ]
+}
+
 pub fn memory() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -126,22 +145,29 @@ pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
 
 #[cfg(feature = "gui")]
 pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
-    ui.heading("About");
-    ui.label(build("Desktop"));
-    if let Some(memory) = memory() {
-        ui.label(memory);
-    }
-    egui::Grid::new("about_details").show(ui, |ui| {
-        for (label, value) in details {
-            ui.label(*label);
-            ui.label(value);
-            ui.end_row();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.heading("About");
+        ui.label(build("Desktop"));
+        if let Some(memory) = memory() {
+            ui.label(memory);
         }
+        egui::Grid::new("about_details").show(ui, |ui| {
+            let rows = build_details().into_iter().chain(
+                details
+                    .iter()
+                    .map(|(label, value)| (*label, value.as_str())),
+            );
+            for (label, value) in rows {
+                ui.label(label);
+                ui.add(egui::Label::new(value).selectable(true));
+                ui.end_row();
+            }
+        });
+        ui.separator();
+        ui.hyperlink_to("Project repository", REPOSITORY);
+        ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
+        ui.label("MIT License · o1crimsor1o");
     });
-    ui.separator();
-    ui.hyperlink_to("Project repository", REPOSITORY);
-    ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
-    ui.label("MIT License · o1crimsor1o");
 }
 
 /// Keep external values on a single terminal line and strip terminal controls.
@@ -154,11 +180,21 @@ pub fn terminal_text(value: &str) -> String {
 }
 
 #[cfg(feature = "tui")]
-pub fn tui_about(details: &[(&str, String)]) -> String {
+pub fn tui_about(
+    details: &[(&str, String)],
+    area: ratatui::layout::Rect,
+    scroll: &mut u16,
+) -> ratatui::widgets::Paragraph<'static> {
     let mut lines = vec![build("Terminal"), String::new()];
     if let Some(memory) = memory() {
         lines.push(memory);
     }
+    lines.extend(
+        build_details()
+            .into_iter()
+            .map(|(label, value)| format!("{label}  {value}")),
+    );
+    lines.push(String::new());
     lines.extend(
         details
             .iter()
@@ -170,7 +206,7 @@ pub fn tui_about(details: &[(&str, String)]) -> String {
         FAMILY.into(),
         "MIT License · o1crimsor1o".into(),
     ]);
-    lines.join("\n")
+    settings::tui_document("About", lines.join("\n"), area, scroll)
 }
 
 #[cfg(feature = "tui")]

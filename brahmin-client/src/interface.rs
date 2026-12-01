@@ -42,7 +42,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "If the catalog or download fails",
-        "Open Error log (L) for the cause. If the catalog cannot load, confirm the link and optional password with the publisher. Retry with Load catalog (R).",
+        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher. Retry with Load catalog (R).",
     ),
 ];
 

@@ -428,7 +428,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 continue;
             }
             if let Screen::Help(scroll) = &mut screen {
-                if presentation::help_key(scroll, key.code) {
+                if presentation::document_key(scroll, key.code, 'h') {
                     screen = Screen::Main;
                 }
             } else if matches!(screen, Screen::Errors) {
@@ -438,8 +438,8 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Esc | KeyCode::Char('l' | 'L') => screen = Screen::Main,
                     _ => {}
                 }
-            } else if matches!(screen, Screen::About) {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
+            } else if let Screen::About(scroll) = &mut screen {
+                if presentation::document_key(scroll, key.code, 'v') {
                     screen = Screen::Main;
                 }
             } else if let Some(picker) = &mut app.picker {
@@ -467,7 +467,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             } else {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('v' | 'V') => screen = Screen::About,
+                    KeyCode::Char('v' | 'V') => screen = Screen::About(0),
                     KeyCode::Char('s' | 'S') => screen = app.settings(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
@@ -521,14 +521,12 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             frame.render_widget(presentation::tui_help(HELP, list, scroll), list);
             "↑↓ Scroll    H / Esc Back"
         }
-        Screen::About => {
+        Screen::About(scroll) => {
             frame.render_widget(
-                Paragraph::new(presentation::tui_about(&app.about_details()))
-                    .block(Block::bordered().title("About"))
-                    .wrap(Wrap { trim: true }),
+                presentation::tui_about(&app.about_details(), list, scroll),
                 list,
             );
-            "V / Esc Back"
+            "↑↓ Scroll    V / Esc Back"
         }
         Screen::Main => "",
     };
@@ -739,7 +737,7 @@ impl eframe::App for Desktop {
                 presentation::gui_help(ui, HELP);
                 return;
             }
-            Screen::About => {
+            Screen::About(_) => {
                 presentation::gui_about(ui, &app.about_details());
                 return;
             }

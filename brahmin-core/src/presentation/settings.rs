@@ -12,7 +12,7 @@ pub enum Screen {
     Settings(SettingsForm),
     Errors,
     Help(u16),
-    About,
+    About(u16),
 }
 
 pub struct SettingsForm {
@@ -83,6 +83,10 @@ impl ErrorLog {
             seconds / 60 % 60,
             seconds % 60
         ));
+        #[cfg(feature = "tui")]
+        {
+            self.scroll = 0;
+        }
         format!("{operation}: {}", access.redact(&error.to_string()))
     }
 
@@ -99,8 +103,13 @@ impl ErrorLog {
 
     #[cfg(feature = "gui")]
     pub fn gui(&self, ui: &mut egui::Ui) {
-        ui.heading("Error log");
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        self.gui_panel(ui, "Error log");
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn gui_panel(&self, ui: &mut egui::Ui, title: &'static str) {
+        ui.heading(title);
+        egui::ScrollArea::vertical().id_salt(title).show(ui, |ui| {
             ui.add(egui::Label::new(self.text()).selectable(true));
         });
     }
@@ -116,18 +125,27 @@ impl ErrorLog {
 
     #[cfg(feature = "tui")]
     pub fn tui(&mut self, area: ratatui::layout::Rect) -> ratatui::widgets::Paragraph<'static> {
+        self.tui_panel(area, "Error log")
+    }
+
+    #[cfg(feature = "tui")]
+    pub fn tui_panel(
+        &mut self,
+        area: ratatui::layout::Rect,
+        title: &'static str,
+    ) -> ratatui::widgets::Paragraph<'static> {
         let text = self
             .text()
             .lines()
             .map(super::terminal_text)
             .collect::<Vec<_>>()
             .join("\n");
-        tui_document("Error log", text, area, &mut self.scroll)
+        tui_document(title, text, area, &mut self.scroll)
     }
 }
 
 #[cfg(feature = "tui")]
-fn tui_document(
+pub(super) fn tui_document(
     title: &'static str,
     text: String,
     area: ratatui::layout::Rect,
@@ -175,14 +193,15 @@ pub fn tui_help(
 }
 
 #[cfg(feature = "tui")]
-pub fn help_key(scroll: &mut u16, key: crossterm::event::KeyCode) -> bool {
+pub fn document_key(scroll: &mut u16, key: crossterm::event::KeyCode, back: char) -> bool {
     use crossterm::event::KeyCode;
     match key {
         KeyCode::Up => *scroll = scroll.saturating_sub(1),
         KeyCode::Down => *scroll = scroll.saturating_add(1),
         KeyCode::PageUp => *scroll = scroll.saturating_sub(5),
         KeyCode::PageDown => *scroll = scroll.saturating_add(5),
-        KeyCode::Esc | KeyCode::Char('h' | 'H') => return true,
+        KeyCode::Esc => return true,
+        KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&back) => return true,
         _ => {}
     }
     false
@@ -382,10 +401,10 @@ pub fn gui_navigation(
             *screen = Screen::Help(0);
         }
         if ui
-            .selectable_label(matches!(screen, Screen::About), "About")
+            .selectable_label(matches!(screen, Screen::About(_)), "About")
             .clicked()
         {
-            *screen = Screen::About;
+            *screen = Screen::About(0);
         }
     });
 }

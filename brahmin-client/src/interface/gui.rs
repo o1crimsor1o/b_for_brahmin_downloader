@@ -58,6 +58,7 @@ struct Application {
 impl eframe::App for Application {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.browser.poll();
+        let split_y = ui.available_rect_before_wrap().center().y;
         let status = &self.browser.status;
         presentation::gui_status(
             ui,
@@ -99,11 +100,20 @@ impl eframe::App for Application {
                 presentation::gui_help(ui, HELP);
                 return;
             }
-            Screen::About => {
+            Screen::About(_) => {
                 presentation::gui_about(ui, &self.browser.about_details());
                 return;
             }
             Screen::Main => {}
+        }
+        let panel_height = ui.available_rect_before_wrap().bottom() - split_y;
+        if panel_height >= 24.0 {
+            egui::Panel::bottom("live_errors")
+                .resizable(false)
+                .exact_size(panel_height)
+                .show(ui, |ui| {
+                    self.browser.errors.gui_panel(ui, "Status and errors")
+                });
         }
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
             ui.horizontal(|ui| {

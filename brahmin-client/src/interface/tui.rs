@@ -30,10 +30,15 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             browser.poll();
             list.select(browser.selected_mod().map(|_| browser.selected));
             terminal.draw(|frame| {
-                let [banner, files, controls, status] = Layout::vertical([
+                let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
                     Constraint::Length(4),
+                    Constraint::Length(if matches!(screen, Screen::Main) {
+                        (frame.area().height / 2).saturating_sub(3)
+                    } else {
+                        0
+                    }),
                     Constraint::Length(3),
                 ])
                 .areas(frame.area());
@@ -81,14 +86,9 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                         frame.render_widget(presentation::tui_help(HELP, files, scroll), files);
                         "↑↓ Scroll    H / Esc Back"
                     }
-                    Screen::About => {
-                        frame.render_widget(
-                            Paragraph::new(presentation::tui_about(&browser.about_details()))
-                                .block(Block::bordered().title("About"))
-                                .wrap(Wrap { trim: true }),
-                            files,
-                        );
-                        "V / Esc Back"
+                    Screen::About(scroll) => {
+                        frame.render_widget(presentation::tui_about(&browser.about_details(), files, scroll), files);
+                        "↑↓ Scroll    V / Esc Back"
                     }
                     Screen::Main => "",
                 };
@@ -96,6 +96,10 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     frame.render_widget(Paragraph::new(back).wrap(Wrap { trim: true }), controls);
                     return;
                 }
+                frame.render_widget(
+                    browser.errors.tui_panel(errors, "Status and errors · PgUp/PgDn"),
+                    errors,
+                );
                 let items = browser
                     .catalog
                     .iter()
@@ -114,7 +118,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
                     .unwrap_or_default();
                 let status_text = format!(
-                    "{}\n{}Enter Download    R Load catalog\nS Settings    H Help    L Error log    V About    Q Quit",
+                    "{}\n{}Enter Download    R Load catalog\nS Settings    H Help    L Full error log    V About    Q Quit",
                     browser.root.as_deref().map_or_else(
                         || "Mods directory is unset. Open Settings to choose a folder."
                             .into(),
@@ -142,6 +146,15 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             let Event::Key(key) = event else {
                 continue;
             };
+            if key.kind == KeyEventKind::Press
+                && matches!(screen, Screen::Main)
+                && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+            {
+                for _ in 0..5 {
+                    browser.errors.scroll(key.code == KeyCode::PageDown);
+                }
+                continue;
+            }
             if key.kind != KeyEventKind::Press || browser.busy() {
                 continue;
             }
@@ -155,19 +168,19 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 continue;
             }
             if let Screen::Help(scroll) = &mut screen {
-                if presentation::help_key(scroll, key.code) {
+                if presentation::document_key(scroll, key.code, 'h') {
                     screen = Screen::Main;
                 }
                 continue;
             }
-            if matches!(screen, Screen::About) {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
+            if let Screen::About(scroll) = &mut screen {
+                if presentation::document_key(scroll, key.code, 'v') {
                     screen = Screen::Main;
                 }
                 continue;
             }
             match key.code {
-                KeyCode::Char('v' | 'V') => screen = Screen::About,
+                KeyCode::Char('v' | 'V') => screen = Screen::About(0),
                 KeyCode::Char('s' | 'S') => screen = browser.settings(),
                 KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                 KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
