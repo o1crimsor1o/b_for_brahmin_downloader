@@ -243,7 +243,7 @@ impl Sharing {
             self.drive.clone(),
             "Public Drive folder",
             "Use the authenticated Proton Drive path to the same folder, for example /my-files/Fallout76_Public. Sign in with proton-drive auth login before uploading.",
-        ))
+        ).show_viewer_link())
     }
 
     fn apply_settings(&mut self, form: &mut SettingsForm) -> bool {

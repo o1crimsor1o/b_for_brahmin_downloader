@@ -53,7 +53,7 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 
 The TUI opens Settings if no Viewer link is configured and highlights
 **Viewer link**. Use your terminal's Paste command as soon as you see
-**Editing → Viewer link**. The link stays hidden after entry.
+**Editing → Viewer link**. The link is visible so you can verify what was pasted.
 
 Settings changes are held in memory for the current session. To prefill
 settings at startup, set `BRAHMIN_SHARE_URL`, optionally

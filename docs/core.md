@@ -94,6 +94,7 @@ display.
 
 `share_settings::ShareAccess` validates full Viewer links and redacts the
 configured link, token, fragment, and separate password from diagnostics.
-The shared native Settings form masks credentials and applies changes in
-memory. The Error log retains the latest 30 operation failures with UTC
+The shared native Settings form masks the separate share password and applies
+changes in memory. The publisher displays the Viewer link in its form.
+The Error log retains the latest 30 operation failures with UTC
 times and error chains for the current session.

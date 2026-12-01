@@ -20,6 +20,7 @@ pub struct SettingsForm {
     pub directory: String,
     label: &'static str,
     help: &'static str,
+    show_viewer_link: bool,
     #[cfg(feature = "tui")]
     field: usize,
 }
@@ -36,9 +37,15 @@ impl SettingsForm {
             directory,
             label,
             help,
+            show_viewer_link: false,
             #[cfg(feature = "tui")]
             field: 0,
         }
+    }
+
+    pub fn show_viewer_link(mut self) -> Self {
+        self.show_viewer_link = true;
+        self
     }
 
     pub fn validate(&mut self) -> anyhow::Result<()> {
@@ -191,7 +198,7 @@ impl SettingsForm {
         ui.label("Proton Drive Viewer link");
         ui.add(
             egui::TextEdit::singleline(&mut self.access.link)
-                .password(true)
+                .password(!self.show_viewer_link)
                 .desired_width(520.0),
         );
         ui.label("Share password (only if set separately in Proton Drive)");
@@ -224,11 +231,13 @@ impl SettingsForm {
         };
         let (r, g, b) = crate::startup::CLASSIC_ACCENT;
         let focus = Style::new().fg(Color::Black).bg(Color::Rgb(r, g, b));
+        let link = if self.show_viewer_link && !self.access.link.is_empty() {
+            super::terminal_text(&self.access.link)
+        } else {
+            masked(&self.access.link, "Paste the full link here").to_owned()
+        };
         let mut lines: Vec<_> = [
-            (
-                "Viewer link",
-                masked(&self.access.link, "Paste the full link here").to_owned(),
-            ),
+            ("Viewer link", link),
             (
                 "Share password",
                 masked(&self.access.password, "Leave blank unless set separately").to_owned(),

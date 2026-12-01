@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at 0.7.2. Linux has separate admin and downloader GUI and
+The workspace is at 0.7.3. Linux has separate admin and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 They use the shared B-for-Brahmin artwork and Classic palette, with full-width
 animated Brahmin status bars, About views, and shared Settings, Error log,
