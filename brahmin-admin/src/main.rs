@@ -3,6 +3,7 @@ mod drive;
 mod extra;
 mod plan;
 mod publish;
+#[cfg(any(feature = "tui", feature = "gui"))]
 mod sharing;
 mod store;
 
@@ -34,16 +35,24 @@ async fn main() -> Result<()> {
     };
     match command.to_str() {
         Some("--help" | "-h") => println!("{HELP}"),
-        Some(command @ ("tui" | "gui")) => {
+        #[cfg(feature = "tui")]
+        Some("tui") => {
             let [catalog, mods] = args else {
                 bail!("{HELP}");
             };
-            if command == "tui" {
-                sharing::tui(Path::new(catalog), Path::new(mods))?;
-            } else {
-                sharing::gui(Path::new(catalog), Path::new(mods))?;
-            }
+            sharing::tui(Path::new(catalog), Path::new(mods))?;
         }
+        #[cfg(feature = "gui")]
+        Some("gui") => {
+            let [catalog, mods] = args else {
+                bail!("{HELP}");
+            };
+            sharing::gui(Path::new(catalog), Path::new(mods))?;
+        }
+        #[cfg(not(feature = "tui"))]
+        Some("tui") => bail!("this build does not include the TUI"),
+        #[cfg(not(feature = "gui"))]
+        Some("gui") => bail!("this build does not include the GUI"),
         Some("extra-set") => {
             let [catalog, mods, names @ ..] = args else {
                 bail!("{HELP}");

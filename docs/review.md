@@ -1,0 +1,68 @@
+# Code and dependency review
+
+Reviewed on 2026-11-30. The review covered the Linux publisher, the Proton Drive
+public-link probe, the shared manifest and catalog code, and the workspace
+lockfile. The downloader app is still planned.
+
+## Code findings
+
+1. **High · Publisher writes can target a different folder from the one it checked.**
+   The publisher checks the Viewer link and uses a separately supplied
+   authenticated path for uploads. A mismatch can upload or replace a file in
+   the wrong folder before the public checksum fails. Bind the two endpoints
+   to the same folder identity before permitting any upload.
+   [Publisher code](../brahmin-admin/src/publish.rs#L68)
+2. **High · Local file contents can change between validation and upload.**
+   The publisher hashes a source, then invokes the CLI later using a filesystem
+   path. A concurrent edit or path swap can make different bytes public before
+   the read-back check detects the change. Upload a stable, privately staged
+   copy and verify its hash before handing it to the CLI.
+   [Bundle upload](../brahmin-admin/src/publish.rs#L83) ·
+   [Standalone upload](../brahmin-admin/src/publish.rs#L152)
+3. **High · The backup guard cannot verify that its destination is private.**
+   It compares the destination with the supplied public root text. An incorrect
+   root or another shared folder can still expose the private catalog. Verify
+   the destination's sharing state, including inherited access, before writing.
+   [Backup guard](../brahmin-admin/src/backup.rs#L51)
+4. **Medium · Each download opens the link and enumerates the full share.**
+   Publish verification repeats that work per file. As the share grows, a
+   large bundle can generate enough repeated network work to cause throttling
+   or timeouts. Resolve paths through one bounded session per operation and
+   update or refresh its index after writes.
+   [Public Drive backend](../brahmin-core/src/backend.rs#L121)
+
+## RustSec results
+
+A refreshed `cargo audit` scanned 661 locked dependencies and exited with
+three vulnerabilities and one unmaintained-package warning. This is a
+dependency-level result. Application-level reachability was not established.
+
+| Package | Locked | Finding | Patched release |
+| --- | --- | --- | --- |
+| `crypto-bigint` | 0.5.5 | Timing variability · [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html) | 0.7.6 |
+| `curve25519-dalek` | 4.1.3 | Scalar multiplication arithmetic bug in the AVX-512 backend · [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) | 5.1.0 |
+| `rsa` | 0.9.10 | Marvin timing side channel · [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) | 0.10.0 |
+| `chrono` | 0.4.45 | Unmaintained · [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) | None listed |
+
+The crypto dependencies arrive through `pgp 0.21.1` and the Proton crates.
+The newer Proton package manifests still declare `pgp ^0.21` and
+`chrono ^0.4`. The published `pgp 0.21.1` constraints for RSA and
+Curve25519 exclude the advisory fixes. A lockfile refresh alone cannot
+resolve the reported crypto findings.
+
+## Library versions
+
+An online `cargo update --dry-run --verbose` proposed a set of compatible
+transitive lockfile changes. It also reported newer releases for the exact
+Proton pins, the `directories` dependency, and transitive `reqwest`.
+
+| Package | Locked | Candidate reported by Cargo |
+| --- | --- | --- |
+| `proton-drive-rs` | 0.12.6 | 0.12.11 |
+| `proton-sdk` | 0.12.6 | 0.12.11 |
+| `directories` | 5.0.1 | 6.0.0 |
+| `reqwest` | 0.13.1 | 0.13.5 |
+
+The registry index also listed Proton 0.13.0. The review kept the existing
+pins and lockfile. Evaluate Proton upgrades as a pair against the live
+public-link QA and repeat the audit before treating a version change as a fix.

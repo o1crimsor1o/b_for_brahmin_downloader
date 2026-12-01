@@ -4,8 +4,11 @@ use std::{
 };
 
 use anyhow::Result;
+#[cfg(feature = "tui")]
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+#[cfg(feature = "gui")]
 use eframe::egui;
+#[cfg(feature = "tui")]
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -26,6 +29,7 @@ struct Sharing {
 struct Picker {
     files: Vec<String>,
     selected: BTreeSet<String>,
+    #[cfg(feature = "tui")]
     cursor: ListState,
     status: String,
 }
@@ -63,10 +67,12 @@ impl Sharing {
         files.extend(selected.iter().cloned());
         files.sort();
         files.dedup();
+        #[cfg(feature = "tui")]
         let cursor = ListState::default().with_selected((!files.is_empty()).then_some(0));
         self.picker = Some(Picker {
             files,
             selected,
+            #[cfg(feature = "tui")]
             cursor,
             status,
         });
@@ -87,6 +93,7 @@ impl Sharing {
     }
 }
 
+#[cfg(feature = "tui")]
 pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let mut app = Sharing::open(catalog, mods_root)?;
     ratatui::run(|terminal| -> Result<()> {
@@ -141,6 +148,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
     })
 }
 
+#[cfg(feature = "tui")]
 fn draw(frame: &mut Frame<'_>, app: &mut Sharing) {
     if let Some(picker) = &mut app.picker {
         draw_picker(frame, frame.area(), &app.root, picker);
@@ -159,6 +167,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing) {
     );
 }
 
+#[cfg(feature = "tui")]
 fn draw_picker(frame: &mut Frame<'_>, area: Rect, root: &Path, picker: &mut Picker) {
     let pane = Block::bordered().title("Mods Sharing / Browse files");
     let [directory, files, footer] = Layout::vertical([
@@ -194,6 +203,7 @@ fn draw_picker(frame: &mut Frame<'_>, area: Rect, root: &Path, picker: &mut Pick
     );
 }
 
+#[cfg(feature = "gui")]
 pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let app = Sharing::open(catalog, mods_root)?;
     eframe::run_native(
@@ -207,6 +217,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
     .map_err(|error| anyhow::anyhow!("opening desktop GUI: {error}"))
 }
 
+#[cfg(feature = "gui")]
 impl eframe::App for Sharing {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         ui.heading("Mods Sharing");
