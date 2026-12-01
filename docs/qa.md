@@ -64,11 +64,15 @@ proton-drive filesystem upload "$LOCAL_TEST_FILE" "$SHARED_TEST_DIR" \
    proton-drive filesystem move "$PRIVATE_TEST_DIR/$TEST_FILENAME" "$SHARED_TEST_DIR" --json
    ```
 
-4. Record the outcomes during Phase 4 QA.
+4. Use the disposable private folder to back up and restore a fixture catalog
+   with the [publisher commands](publisher.md#back-up-and-restore-the-private-catalog).
+   Compare the restored JSON with the original. Verify that a second restore to
+   the same local path fails and preserves the existing file.
+5. Record the outcomes during Phase 4 QA.
 
 ## Recorded results
 
 On 2026-11-30, the Linux probe listed the disposable Viewer share without
 signing in. It streamed `mods/test.ba2` and
 `fallout76_mods_versions.json` to disk and verified both against the local
-fixture hashes. Authenticated replacement, quota, and move checks are pending.
+fixture hashes. Authenticated replacement, quota, move, backup, and restore checks are pending.

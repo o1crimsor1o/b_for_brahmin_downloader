@@ -17,6 +17,10 @@ impl CliBackend {
         }
     }
 
+    pub async fn download_private_file(remote_path: &str, directory: &Path) -> Result<()> {
+        Self::filesystem("download", &[remote_path.as_ref(), directory.as_os_str()]).await
+    }
+
     async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
         let output = Command::new("proton-drive")
             .args(["filesystem", command])

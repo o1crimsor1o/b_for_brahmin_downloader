@@ -1,3 +1,4 @@
+mod backup;
 mod drive;
 mod plan;
 mod publish;
@@ -6,19 +7,16 @@ mod store;
 use std::{env, ffi::OsString, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use brahmin_core::{
-    backend::{ConflictStrategy, ProtonBackend},
-    catalog::{AdminCatalog, BrahminExport},
-    manifest::is_relative_path,
-};
+use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
 const HELP: &str = "Usage:
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
   brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp>
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
+  brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
 
-Import previews changes by default. Backup uses an authenticated Proton Drive CLI.
+Import previews changes by default. Backup and restore use the authenticated Proton Drive CLI.
 The default backup directory is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
@@ -56,9 +54,9 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Some("backup") => {
+        Some(command @ ("backup" | "restore")) => {
             let (catalog, shared, private) = match args {
-                [catalog, shared] => (catalog, shared, "/my-files/Fallout76_Private_Archive"),
+                [catalog, shared] => (catalog, shared, backup::DEFAULT_PRIVATE_DIR),
                 [catalog, shared, private] => (
                     catalog,
                     shared,
@@ -68,12 +66,13 @@ async fn main() -> Result<()> {
                 ),
                 _ => bail!("{HELP}"),
             };
-            backup(
-                Path::new(catalog),
-                shared.to_str().context("shared root must be Unicode")?,
-                private,
-            )
-            .await?;
+            let catalog = Path::new(catalog);
+            let shared = shared.to_str().context("shared root must be Unicode")?;
+            if command == "backup" {
+                backup::upload(catalog, shared, private).await?;
+            } else {
+                backup::restore(catalog, shared, private).await?;
+            }
         }
         _ => bail!("{HELP}"),
     }
@@ -159,26 +158,4 @@ fn drive_path(path: &str) -> Result<String> {
         "invalid Proton Drive path {path:?}"
     );
     Ok(path.to_lowercase())
-}
-
-async fn backup(catalog: &Path, shared: &str, private: &str) -> Result<()> {
-    let shared_key = drive_path(shared)?;
-    let private_key = drive_path(private)?;
-    let destination = format!("{private_key}/admin_catalog.json");
-    ensure!(
-        destination != shared_key
-            && !destination
-                .strip_prefix(&shared_key)
-                .is_some_and(|suffix| suffix.starts_with('/')),
-        "catalog backup must be outside the public share"
-    );
-    let catalog: AdminCatalog = store::read_json(catalog)?;
-    let staging = tempfile::tempdir().context("creating private backup staging directory")?;
-    let staged_catalog = staging.path().join("admin_catalog.json");
-    store::save_catalog(&staged_catalog, &catalog)?;
-    drive::CliBackend::new(None)
-        .upload_file(&staged_catalog, private, ConflictStrategy::Replace)
-        .await?;
-    println!("Backed up catalog to {private}/admin_catalog.json");
-    Ok(())
 }

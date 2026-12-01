@@ -45,6 +45,14 @@ pub fn lock_catalog(path: &Path) -> Result<File> {
 }
 
 pub fn save_catalog(path: &Path, catalog: &AdminCatalog) -> Result<()> {
+    write_catalog(path, catalog, true)
+}
+
+pub fn save_new_catalog(path: &Path, catalog: &AdminCatalog) -> Result<()> {
+    write_catalog(path, catalog, false)
+}
+
+fn write_catalog(path: &Path, catalog: &AdminCatalog, replace: bool) -> Result<()> {
     ensure!(
         catalog.schema_version == 1,
         "unsupported catalog schema version"
@@ -61,7 +69,13 @@ pub fn save_catalog(path: &Path, catalog: &AdminCatalog) -> Result<()> {
         writer.flush()?;
     }
     temporary.as_file().sync_all()?;
-    temporary.persist(path).context("saving catalog")?;
+    if replace {
+        temporary.persist(path).context("saving catalog")?;
+    } else {
+        temporary
+            .persist_noclobber(path)
+            .context("saving restored catalog")?;
+    }
     File::open(directory)?.sync_all()?;
     Ok(())
 }

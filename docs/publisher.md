@@ -72,7 +72,7 @@ available. The initial command avoids that update window by limiting itself to
 shares without a published manifest. Use the separate backup command to store
 the private catalog.
 
-## Back up the private catalog
+## Back up and restore the private catalog
 
 Install and authenticate the Proton Drive CLI as described in the
 [QA runbook](qa.md). Pass the actual public root and the unshared backup
@@ -83,6 +83,14 @@ cargo run --locked -p brahmin-admin -- backup admin_catalog.json \
   /my-files/Fallout76_Public /my-files/Fallout76_Private_Archive
 ```
 
+Restore into a new local path. The command validates the downloaded catalog
+before saving it and preserves any existing destination file.
+
+```sh
+cargo run --locked -p brahmin-admin -- restore restored_admin_catalog.json \
+  /my-files/Fallout76_Public /my-files/Fallout76_Private_Archive
+```
+
 The publisher currently supports import preview, catalog writes, sync planning,
-initial publishing, and manual backup. Existing-share updates and private restore
+initial publishing, and private backup and restore. Existing-share updates
 are pending.
