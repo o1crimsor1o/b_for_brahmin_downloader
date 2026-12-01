@@ -11,11 +11,11 @@
 
 ## Current status
 
-The workspace is at 0.7.0. Linux has separate admin and downloader GUI and
+The workspace is at 0.7.1. Linux has separate admin and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 They use the shared B-for-Brahmin artwork and Classic palette, with full-width
-animated Brahmin status bars, About views, and shared Settings and Error log
-views. Settings and error history are session-scoped. The admin can queue imported
+animated Brahmin status bars, About views, and shared Settings, Error log,
+and Help views. Settings and error history are session-scoped. The admin can queue imported
 mods, create local bundles, generate the manifest and
 publish additions. Remote replacements and removals remain pending.
 The Tauri workflow, app downloads, persistent queue, and self-update remain

@@ -27,6 +27,29 @@ use ratatui::{
 
 use crate::{extra, publish, selection, store};
 
+const HELP: &[(&str, &str)] = &[
+    (
+        "Set up your Proton Drive folder",
+        "In Proton Drive, open sharing for the folder that will hold your downloads. Give anyone with the link Viewer access and copy the whole link, including the part after #.",
+    ),
+    (
+        "Fill in Settings (S in the terminal)",
+        "Paste that link into Proton Drive Viewer link. Leave Share password blank unless you added a separate password in Proton Drive. Public Drive folder is the path to the same folder in your account, for example /my-files/Fallout76_Public. Choose Apply (Enter). Changes stay in this session.",
+    ),
+    (
+        "Sign in to upload",
+        "In a separate terminal, run proton-drive auth login. This signs in the publisher. The Viewer link lets people download and lets the publisher check that it is uploading to the right folder.",
+    ),
+    (
+        "Decide what to publish",
+        "Select files or mods (E) adds imported mods and standalone files to the upload list. Standalone files are shared separately. To make files appear as a downloadable mod, choose New mod bundle (B), select its files, and add the bundle to the list.",
+    ),
+    (
+        "Preview or publish",
+        "Generate JSON (G) writes a local preview. Upload & publish (U, then Y to confirm) sends the files, verifies the public copies, and publishes the catalog. If it fails, open Error log (L) for the cause and check the folder, Viewer link, or sign-in described there.",
+    ),
+];
+
 struct Sharing {
     catalog: PathBuf,
     root: PathBuf,
@@ -400,7 +423,11 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             if key.kind != KeyEventKind::Press || app.task.is_some() {
                 continue;
             }
-            if matches!(screen, Screen::Errors) {
+            if let Screen::Help(scroll) = &mut screen {
+                if presentation::help_key(scroll, key.code) {
+                    screen = Screen::Main;
+                }
+            } else if matches!(screen, Screen::Errors) {
                 match key.code {
                     KeyCode::Up => app.errors.scroll(false),
                     KeyCode::Down => app.errors.scroll(true),
@@ -439,6 +466,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('v' | 'V') => screen = Screen::About,
                     KeyCode::Char('s' | 'S') => screen = app.settings(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
+                    KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
                     KeyCode::Char('e') => app.show_picker(false),
                     KeyCode::Char('b') => app.show_picker(true),
                     KeyCode::Char('g') => app.generate(),
@@ -484,6 +512,10 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         Screen::Errors => {
             frame.render_widget(app.errors.tui(list), list);
             "↑↓ Scroll    L / Esc Back"
+        }
+        Screen::Help(scroll) => {
+            frame.render_widget(presentation::tui_help(HELP, list, scroll), list);
+            "↑↓ Scroll    H / Esc Back"
         }
         Screen::About => {
             frame.render_widget(
@@ -559,14 +591,23 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         );
         return;
     }
-    frame.render_widget(
-        List::new(app.rows()).block(Block::bordered().title("Upload list")),
-        list,
-    );
+    let block = Block::bordered().title("Upload list");
+    if app.rows().next().is_none() {
+        frame.render_widget(
+            Paragraph::new(
+                "Press E to select files or imported mods, or B to make a downloadable mod bundle.",
+            )
+            .block(block)
+            .wrap(Wrap { trim: true }),
+            list,
+        );
+    } else {
+        frame.render_widget(List::new(app.rows()).block(block), list);
+    }
     let keys = if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "E Select    B New bundle    G Generate JSON    U Upload & publish\nS Settings    L Error log    V About    Q Quit"
+        "E Select    B New bundle    G Generate JSON    U Upload & publish\nS Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -690,6 +731,10 @@ impl eframe::App for Desktop {
                 app.errors.gui(ui);
                 return;
             }
+            Screen::Help(_) => {
+                presentation::gui_help(ui, HELP);
+                return;
+            }
             Screen::About => {
                 presentation::gui_about(ui, &app.about_details());
                 return;
@@ -800,6 +845,9 @@ impl eframe::App for Desktop {
         });
         ui.separator();
         ui.heading("Upload list");
+        if app.rows().next().is_none() {
+            ui.label("Select files or imported mods, or make a downloadable mod bundle.");
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for row in app.rows() {
                 ui.label(row);

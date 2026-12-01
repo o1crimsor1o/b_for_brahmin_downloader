@@ -23,6 +23,29 @@ mod tui;
 #[cfg(feature = "tui")]
 pub use tui::run as tui;
 
+const HELP: &[(&str, &str)] = &[
+    (
+        "Get the Viewer link",
+        "Ask the publisher for the full Proton Drive folder link, including the part after #. You can use it without a Proton account.",
+    ),
+    (
+        "Connect in Settings (S in the terminal)",
+        "Paste the link into Proton Drive Viewer link. Fill in Share password only if the publisher sent a separate password. Choose Apply (Enter) to load the list of mods. Settings stay in this session.",
+    ),
+    (
+        "Choose where downloads go",
+        "Use the detected B-for-Brahmin library or choose an existing folder under Mods directory in Settings. You can leave it blank to browse the catalog.",
+    ),
+    (
+        "Download a mod",
+        "Select a mod, check the prerequisites shown below the catalog controls, and choose Download selected mod (Enter). The downloader verifies the bundle before installation and keeps existing files marked for preservation.",
+    ),
+    (
+        "If the catalog or download fails",
+        "Open Error log (L) for the cause. If the catalog cannot load, confirm the link and optional password with the publisher. Retry with Load catalog (R).",
+    ),
+];
+
 pub struct Browser {
     access: ShareAccess,
     root: Option<PathBuf>,

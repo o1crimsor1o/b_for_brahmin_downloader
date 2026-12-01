@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.7.0**.
+Current workspace version **0.7.1**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -22,6 +22,8 @@ share password only if you set one separately in Proton Drive. The publisher
 also needs the authenticated path to that same folder. Use **Error log**
 (**L** in the terminal) for the cause of a failed upload or download.
 Settings changes and error history apply to the current session.
+Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
+publishing or downloading, and troubleshooting.
 
 ## Build with Make
 

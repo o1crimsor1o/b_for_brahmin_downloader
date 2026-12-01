@@ -13,7 +13,7 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use super::Browser;
+use super::{Browser, HELP};
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
     let mut browser = Browser::new(root);
@@ -73,6 +73,10 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                         frame.render_widget(browser.errors.tui(files), files);
                         "↑↓ Scroll    L / Esc Back"
                     }
+                    Screen::Help(scroll) => {
+                        frame.render_widget(presentation::tui_help(HELP, files, scroll), files);
+                        "↑↓ Scroll    H / Esc Back"
+                    }
                     Screen::About => {
                         frame.render_widget(
                             Paragraph::new(presentation::tui_about(&browser.about_details()))
@@ -106,7 +110,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
                     .unwrap_or_default();
                 let status_text = format!(
-                    "{}\n{}Enter Download    R Load catalog\nS Settings    L Error log    V About    Q Quit",
+                    "{}\n{}Enter Download    R Load catalog\nS Settings    H Help    L Error log    V About    Q Quit",
                     browser.root.as_deref().map_or_else(
                         || "Mods directory is unset. Open Settings to choose a folder."
                             .into(),
@@ -146,6 +150,12 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 }
                 continue;
             }
+            if let Screen::Help(scroll) = &mut screen {
+                if presentation::help_key(scroll, key.code) {
+                    screen = Screen::Main;
+                }
+                continue;
+            }
             if matches!(screen, Screen::About) {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('v' | 'V')) {
                     screen = Screen::Main;
@@ -156,6 +166,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 KeyCode::Char('v' | 'V') => screen = Screen::About,
                 KeyCode::Char('s' | 'S') => screen = browser.settings(),
                 KeyCode::Char('l' | 'L') => screen = Screen::Errors,
+                KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('r' | 'R') => {
                     if !browser.load() {

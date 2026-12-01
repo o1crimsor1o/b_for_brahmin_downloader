@@ -36,6 +36,9 @@ and private folder pair for [live QA](qa.md).
 
 ## Configure publishing
 
+Open **Help** in the GUI or press **H** from the TUI upload list for a
+walkthrough from sharing the Proton Drive folder through the first upload.
+
 1. In Proton Drive, share the destination folder as **Viewer** and copy the
    complete link, including the part after `#`.
    [Proton Drive sharing guide](https://proton.me/support/drive-shareable-link)

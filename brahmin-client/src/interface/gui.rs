@@ -7,7 +7,7 @@ use brahmin_core::{
 };
 use eframe::egui;
 
-use super::Browser;
+use super::{Browser, HELP};
 
 pub fn run(root: Option<PathBuf>) -> Result<()> {
     let icon = egui::IconData {
@@ -95,6 +95,10 @@ impl eframe::App for Application {
                 self.browser.errors.gui(ui);
                 return;
             }
+            Screen::Help(_) => {
+                presentation::gui_help(ui, HELP);
+                return;
+            }
             Screen::About => {
                 presentation::gui_about(ui, &self.browser.about_details());
                 return;
@@ -125,6 +129,9 @@ impl eframe::App for Application {
             ui.label(format!("Prerequisites: {:?}", entry.requires));
         }
         ui.separator();
+        if !self.browser.busy() && self.browser.catalog.is_none() {
+            ui.label("Add the folder Viewer link in Settings to see the list of mods.");
+        }
         if let Some(catalog) = &self.browser.catalog {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (index, entry) in catalog.mods.iter().enumerate() {

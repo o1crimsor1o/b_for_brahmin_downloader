@@ -51,6 +51,9 @@ download. Press **R** to load or reload the catalog.
 
 ## Settings and Error log
 
+Open **Help** in the GUI or press **H** from the TUI catalog for a walkthrough
+of connecting to the share, choosing a mods directory, and downloading.
+
 Open **Settings** in the GUI or press **S** in the TUI. Paste the full
 folder Viewer link supplied by the publisher, including the part after
 `#`. Fill in **Share password** only if the publisher supplied a separate

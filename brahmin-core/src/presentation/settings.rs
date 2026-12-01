@@ -11,6 +11,7 @@ pub enum Screen {
     Main,
     Settings(SettingsForm),
     Errors,
+    Help(u16),
     About,
 }
 
@@ -108,28 +109,76 @@ impl ErrorLog {
 
     #[cfg(feature = "tui")]
     pub fn tui(&mut self, area: ratatui::layout::Rect) -> ratatui::widgets::Paragraph<'static> {
-        use ratatui::widgets::{Block, Paragraph, Wrap};
-
-        let block = Block::bordered().title("Error log");
-        let inner = block.inner(area);
         let text = self
             .text()
             .lines()
             .map(super::terminal_text)
             .collect::<Vec<_>>()
             .join("\n");
-        let width = usize::from(inner.width).max(1);
-        let lines: usize = text
-            .lines()
-            .map(|line| line.chars().count().div_ceil((width / 2).max(1)).max(1))
-            .sum();
-        let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });
-        let max_scroll = lines.saturating_sub(usize::from(inner.height));
-        self.scroll = self
-            .scroll
-            .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
-        paragraph.block(block).scroll((self.scroll, 0))
+        tui_document("Error log", text, area, &mut self.scroll)
     }
+}
+
+#[cfg(feature = "tui")]
+fn tui_document(
+    title: &'static str,
+    text: String,
+    area: ratatui::layout::Rect,
+    scroll: &mut u16,
+) -> ratatui::widgets::Paragraph<'static> {
+    use ratatui::widgets::{Block, Paragraph, Wrap};
+    let block = Block::bordered().title(title);
+    let inner = block.inner(area);
+    let width = usize::from(inner.width).max(1);
+    let lines: usize = text
+        .lines()
+        .map(|line| line.chars().count().div_ceil((width / 2).max(1)).max(1))
+        .sum();
+    let max_scroll = lines.saturating_sub(usize::from(inner.height));
+    *scroll = (*scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    Paragraph::new(text)
+        .block(block)
+        .wrap(Wrap { trim: true })
+        .scroll((*scroll, 0))
+}
+
+#[cfg(feature = "gui")]
+pub fn gui_help(ui: &mut egui::Ui, sections: &[(&str, &str)]) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for (title, instruction) in sections {
+            ui.strong(*title);
+            ui.label(*instruction);
+            ui.add_space(12.0);
+        }
+    });
+}
+
+#[cfg(feature = "tui")]
+pub fn tui_help(
+    sections: &[(&str, &str)],
+    area: ratatui::layout::Rect,
+    scroll: &mut u16,
+) -> ratatui::widgets::Paragraph<'static> {
+    let text = sections
+        .iter()
+        .map(|(title, instruction)| format!("{title}\n{instruction}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    tui_document("Help", text, area, scroll)
+}
+
+#[cfg(feature = "tui")]
+pub fn help_key(scroll: &mut u16, key: crossterm::event::KeyCode) -> bool {
+    use crossterm::event::KeyCode;
+    match key {
+        KeyCode::Up => *scroll = scroll.saturating_sub(1),
+        KeyCode::Down => *scroll = scroll.saturating_add(1),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(5),
+        KeyCode::PageDown => *scroll = scroll.saturating_add(5),
+        KeyCode::Esc | KeyCode::Char('h' | 'H') => return true,
+        _ => {}
+    }
+    false
 }
 
 #[cfg(feature = "gui")]
@@ -298,6 +347,13 @@ pub fn gui_navigation(
             .clicked()
         {
             *screen = Screen::Errors;
+        }
+        if ui
+            .selectable_label(matches!(screen, Screen::Help(_)), "Help")
+            .clicked()
+            && !matches!(screen, Screen::Help(_))
+        {
+            *screen = Screen::Help(0);
         }
         if ui
             .selectable_label(matches!(screen, Screen::About), "About")
