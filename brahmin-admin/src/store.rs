@@ -1,7 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     io::{BufReader, BufWriter, ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -45,14 +45,18 @@ pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
     }
 }
 
-pub fn lock_catalog(path: &Path) -> Result<File> {
+pub fn catalog_lock_path(path: &Path) -> PathBuf {
     let mut lock_path = path.as_os_str().to_os_string();
     lock_path.push(".lock");
+    lock_path.into()
+}
+
+pub fn lock_catalog(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&lock_path)
+        .open(catalog_lock_path(path))
         .context("opening catalog lock")?;
     file.lock().context("locking catalog")?;
     Ok(file)

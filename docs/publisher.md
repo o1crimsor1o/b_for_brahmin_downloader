@@ -68,9 +68,10 @@ settings at startup, set `BRAHMIN_SHARE_URL`, optionally
 CLI publishing reads the two share environment variables and takes the
 authenticated folder path as a command argument.
 
-On failure, the status bar identifies the operation and provides immediate
-guidance. Open **Error log** or press **L** for up to 30 recent errors and
-their causes. The log is kept in memory, with the configured Viewer link,
+The error log stays above the status bar. Scroll it with **PgUp** and **PgDn**
+in the TUI. To expand the log, choose **Error log** in the GUI or press **L**
+from the TUI upload list or bundle builder. The log keeps up to 30 recent
+errors in memory, with the configured Viewer link,
 token, fragment, and separate password redacted.
 
 ## Import a catalog
@@ -105,8 +106,9 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    use the arrow keys and **Enter**, **Space**, or **S**. Choose **Add to upload
    list** (**A**) to save and return to the main screen.
 2. Use **New mod bundle…** (**B**) to combine local files into one downloadable
-   mod. Set the name and version in the GUI or use **N** and **M** in the TUI.
-   A blank name uses the first selected filename, and the version starts at
+   mod. Use **Select all** or **Deselect all** (**T** or **D** in the TUI)
+   to update the whole file list. Set the name and version in the labeled
+   fields (**N** and **M** in the TUI). A blank name uses the first selected filename, and the version starts at
    `1.0.0`. New INI and JSON files use
    `install_if_missing` so the downloader preserves edited configs.
 3. Use **Generate JSON** (**G**) to write `fallout76_mods_versions.json`

@@ -112,6 +112,14 @@ impl Picker {
         }
     }
 
+    fn select_all_files(&mut self) {
+        self.files
+            .extend(self.rows.iter().filter_map(|row| match row {
+                Choice::File(path) => Some(path.clone()),
+                Choice::Mod { .. } => None,
+            }));
+    }
+
     fn toggle(&mut self, index: usize) {
         if let Some(choice) = self.rows.get(index) {
             self.cursor = index;
@@ -176,6 +184,15 @@ impl Sharing {
                     .record("Browse mods directory", &error, &self.access),
             ),
         };
+        if bundle && let Ok(root) = self.root.canonicalize() {
+            for path in [&self.catalog, &store::catalog_lock_path(&self.catalog)] {
+                if let Ok(path) = path.canonicalize()
+                    && let Ok(relative) = path.strip_prefix(&root)
+                {
+                    local.retain(|file| Path::new(file) != relative);
+                }
+            }
+        }
         local.extend(files.iter().cloned());
         local.sort();
         local.dedup();
@@ -447,6 +464,12 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 continue;
             }
             let event = event::read()?;
+            if let Event::Key(key) = &event
+                && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+            {
+                app.errors.scroll(key.code == KeyCode::PageDown);
+                continue;
+            }
             if let Screen::Settings(form) = &mut screen {
                 if matches!(&event, Event::Key(key) if key.code == KeyCode::Esc)
                     || (form.input(event) && app.apply_settings(form))
@@ -495,6 +518,9 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 match key.code {
                     KeyCode::Esc => app.picker = None,
                     KeyCode::Char('a' | 'A') => app.save(),
+                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
+                    KeyCode::Char('t' | 'T') if picker.bundle => picker.select_all_files(),
+                    KeyCode::Char('d' | 'D') if picker.bundle => picker.files.clear(),
                     KeyCode::Char('n' | 'N') if picker.bundle => {
                         picker.bundle_field = Some(BundleField::Name)
                     }
@@ -538,10 +564,18 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Screen, herd: &Herd) {
     let (r, g, b) = startup::CLASSIC_ACCENT;
     let accent = Color::Rgb(r, g, b);
-    let [banner, list, footer, status_bar] = Layout::vertical([
+    let expanded_errors = matches!(screen, Screen::Errors);
+    let [banner, list, footer, errors, status_bar] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(1),
         Constraint::Length(4),
+        Constraint::Length(if expanded_errors {
+            0
+        } else if matches!(screen, Screen::Settings(_)) {
+            4
+        } else {
+            (frame.area().height / 5).clamp(4, 8)
+        }),
         Constraint::Length(3),
     ])
     .areas(frame.area());
@@ -558,6 +592,12 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         presentation::tui_status(herd, status, status_bar.width),
         status_bar,
     );
+    if !expanded_errors {
+        frame.render_widget(
+            app.errors.tui_panel(errors, "Error log · PgUp/PgDn"),
+            errors,
+        );
+    }
     let back = match screen {
         Screen::Settings(form) => {
             frame.render_widget(form.tui(), list);
@@ -585,6 +625,65 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         return;
     }
     if let Some(picker) = &mut app.picker {
+        let list = if picker.bundle {
+            let [fields, list] =
+                Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(list);
+            let [name, version] =
+                Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
+                    .areas(fields);
+            let name_value = if picker.name.is_empty()
+                && !matches!(picker.bundle_field, Some(BundleField::Name))
+            {
+                "(uses first selected filename)"
+            } else {
+                &picker.name
+            };
+            for (area, title, value, active) in [
+                (
+                    name,
+                    "Bundle name · N",
+                    name_value,
+                    matches!(picker.bundle_field, Some(BundleField::Name)),
+                ),
+                (
+                    version,
+                    "Version · M",
+                    &picker.version,
+                    matches!(picker.bundle_field, Some(BundleField::Version)),
+                ),
+            ] {
+                let value = presentation::terminal_text(value);
+                let block = Block::bordered().title(title);
+                let style = if active {
+                    Style::new().fg(accent)
+                } else {
+                    Style::default()
+                };
+                let inner = block.inner(area);
+                let width = ratatui::text::Line::raw(value.as_str()).width();
+                let width = u16::try_from(width).unwrap_or(u16::MAX);
+                let scroll = if active {
+                    width.saturating_sub(inner.width.saturating_sub(1))
+                } else {
+                    0
+                };
+                frame.render_widget(
+                    Paragraph::new(value)
+                        .block(block.border_style(style))
+                        .scroll((0, scroll)),
+                    area,
+                );
+                if active && inner.width > 0 && inner.height > 0 {
+                    frame.set_cursor_position((
+                        inner.x + width.saturating_sub(scroll).min(inner.width - 1),
+                        inner.y,
+                    ));
+                }
+            }
+            list
+        } else {
+            list
+        };
         picker
             .terminal_list
             .select((!picker.rows.is_empty()).then_some(picker.cursor));
@@ -605,42 +704,28 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             List::new(rows)
                 .highlight_style(Style::new().fg(Color::Black).bg(accent))
                 .block(Block::bordered().title(if picker.bundle {
-                    "New mod bundle"
+                    format!(
+                        "Bundle files · {} of {} selected",
+                        picker.files.len(),
+                        picker.rows.len()
+                    )
                 } else {
-                    "Select mods and files"
+                    "Select mods and files".to_owned()
                 })),
             list,
             &mut picker.terminal_list,
         );
-        let details = if picker.bundle {
-            let name = if picker.name.is_empty() {
-                "(first selected filename)"
-            } else {
-                &picker.name
-            };
-            let editing = match picker.bundle_field {
-                Some(BundleField::Name) => "Editing name · Ctrl+U Clear    Enter / Esc Done",
-                Some(BundleField::Version) => "Editing version · Ctrl+U Clear    Enter / Esc Done",
-                None => "N Edit name    M Edit version",
-            };
-            format!(
-                "Name: {}    Version: {}\n{editing}\n",
-                presentation::terminal_text(name),
-                presentation::terminal_text(&picker.version)
-            )
+        let controls = if picker.bundle_field.is_some() {
+            "Type or paste    Ctrl+U Clear    Enter / Esc Finish editing".to_owned()
+        } else if picker.bundle {
+            "N Edit name    M Edit version    T Select all    D Deselect all\nEnter / Space Toggle file    A Add bundle    Esc Cancel".to_owned()
         } else {
             format!(
-                "{}\n",
+                "{}\nEnter / Space Select    A Add to list    Esc Cancel",
                 presentation::terminal_text(&app.root.display().to_string())
             )
         };
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{details}Enter / Space Select    A Add to list    Esc Cancel"
-            ))
-            .wrap(Wrap { trim: true }),
-            footer,
-        );
+        frame.render_widget(Paragraph::new(controls).wrap(Wrap { trim: true }), footer);
         return;
     }
     let list = if let Some(results) = &app.setup_results {
@@ -725,8 +810,13 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             let (r, g, b) = startup::CLASSIC_BACKGROUND;
             visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
             let (r, g, b) = startup::CLASSIC_ACCENT;
+            let accent = egui::Color32::from_rgb(r, g, b);
             visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
-            visuals.hyperlink_color = egui::Color32::from_rgb(r, g, b);
+            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+            visuals.hyperlink_color = accent;
+            visuals.text_edit_bg_color = Some(egui::Color32::from_rgb(31, 39, 34));
+            visuals.widgets.inactive.bg_stroke =
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140));
             context.egui_ctx.set_visuals(visuals);
             let screen = if app.access.link.is_empty() {
                 app.settings()
@@ -774,6 +864,13 @@ impl eframe::App for Desktop {
             .as_ref()
             .map_or(app.status.as_str(), |picker| &picker.status);
         presentation::gui_status(ui, herd, if status.is_empty() { "Ready" } else { status });
+        if !matches!(screen, Screen::Errors) {
+            let height = (ui.available_height() * 0.25).clamp(44.0, 120.0);
+            egui::Panel::bottom("publisher_errors")
+                .resizable(false)
+                .exact_size(height)
+                .show(ui, |ui| app.errors.gui(ui));
+        }
         if app.task.is_some() && ui.ctx().input(|input| input.viewport().close_requested()) {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -812,11 +909,51 @@ impl eframe::App for Desktop {
         if let Some(picker) = &mut app.picker {
             ui.label(app.root.display().to_string());
             if picker.bundle {
-                ui.horizontal(|ui| {
-                    ui.label("Bundle name");
-                    ui.text_edit_singleline(&mut picker.name);
-                    ui.label("Version");
-                    ui.text_edit_singleline(&mut picker.version);
+                ui.heading("New mod bundle");
+                egui::Grid::new("bundle_fields")
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        for (label, value, hint, width) in [
+                            (
+                                "Bundle name",
+                                &mut picker.name,
+                                "Uses first selected filename if blank",
+                                300.0,
+                            ),
+                            ("Version", &mut picker.version, "e.g. 1.0.0", 120.0),
+                        ] {
+                            let label = ui.label(label);
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .hint_text(hint)
+                                    .desired_width(width),
+                            )
+                            .labelled_by(label.id);
+                            ui.end_row();
+                        }
+                    });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "{} of {} files selected",
+                        picker.files.len(),
+                        picker.rows.len()
+                    ));
+                    if ui
+                        .add_enabled(
+                            picker.files.len() < picker.rows.len(),
+                            egui::Button::new("Select all"),
+                        )
+                        .clicked()
+                    {
+                        picker.select_all_files();
+                    }
+                    if ui
+                        .add_enabled(!picker.files.is_empty(), egui::Button::new("Deselect all"))
+                        .clicked()
+                    {
+                        picker.files.clear();
+                    }
                 });
             }
             let mut save = false;
@@ -824,22 +961,39 @@ impl eframe::App for Desktop {
             let mut toggle = None;
             let mut focus = picker.cursor;
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !picker.rows.is_empty(),
-                        egui::Button::new("Select / deselect"),
-                    )
-                    .clicked()
+                if !picker.bundle
+                    && ui
+                        .add_enabled(
+                            !picker.rows.is_empty(),
+                            egui::Button::new("Select / deselect"),
+                        )
+                        .clicked()
                 {
                     toggle = Some(picker.cursor);
                 }
-                save = ui.button("Add to upload list").clicked();
+                let label = if picker.bundle {
+                    "Add bundle to upload list"
+                } else {
+                    "Add to upload list"
+                };
+                save = ui
+                    .add_enabled(
+                        !picker.bundle || !picker.files.is_empty(),
+                        egui::Button::new(label),
+                    )
+                    .clicked();
                 cancel = ui.button("Cancel").clicked();
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (index, row) in picker.rows.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let mut checked = picker.checked(row);
+                        if picker.bundle {
+                            if ui.checkbox(&mut checked, row.label()).changed() {
+                                toggle = Some(index);
+                            }
+                            return;
+                        }
                         if ui.checkbox(&mut checked, "").changed() {
                             toggle = Some(index);
                         }
