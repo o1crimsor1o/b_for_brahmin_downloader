@@ -48,6 +48,30 @@ Shared mods with selected files need a version. Re-import files changed since
 the catalog scan and rerun the plan. This preview uses local inputs only.
 Live Drive state, archived copies, and remote writes are handled separately.
 
+## Publish to a fresh share
+
+Set `BRAHMIN_SHARE_URL` to the full Viewer link for the same folder as the
+authenticated Drive path. Create the destination directories, including any
+nested directories under `mods/`, before running the command. Use one publisher
+at a time for the share.
+
+```sh
+cargo run --locked -p brahmin-admin -- publish-initial admin_catalog.json /path/to/mods \
+  /my-files/Fallout76_Public "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+The command verifies the catalog sources and streams the public copies back to
+check their SHA-256 hashes before uploading the manifest. If an upload fails
+before the manifest is published, retry with the same catalog. Matching files
+from the earlier attempt are reused. A share that already contains a manifest
+or unrelated files is rejected.
+
+Existing-share updates are pending. With fixed public paths, replacing or
+moving a blob can invalidate the current manifest before a new manifest is
+available. The initial command avoids that update window by limiting itself to
+shares without a published manifest. Use the separate backup command to store
+the private catalog.
+
 ## Back up the private catalog
 
 Install and authenticate the Proton Drive CLI as described in the
@@ -59,5 +83,6 @@ cargo run --locked -p brahmin-admin -- backup admin_catalog.json \
   /my-files/Fallout76_Public /my-files/Fallout76_Private_Archive
 ```
 
-The publisher currently supports import preview, catalog writes, sync planning, and
-manual backup. Public publishing and private restore are pending.
+The publisher currently supports import preview, catalog writes, sync planning,
+initial publishing, and manual backup. Existing-share updates and private restore
+are pending.

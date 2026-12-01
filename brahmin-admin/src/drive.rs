@@ -65,9 +65,7 @@ impl ProtonBackend for CliBackend {
         conflict_strategy: ConflictStrategy,
     ) -> Result<()> {
         let ConflictStrategy::Replace = conflict_strategy;
-        let local_path = local_path
-            .canonicalize()
-            .context("resolving upload source")?;
+        let local_path = std::path::absolute(local_path).context("resolving upload source")?;
         ensure!(local_path.is_file(), "upload source must be a regular file");
         Self::filesystem(
             "upload",

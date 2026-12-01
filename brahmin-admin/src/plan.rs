@@ -12,15 +12,11 @@ use brahmin_core::{
 };
 
 pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>) -> Result<()> {
-    ensure!(
-        catalog.schema_version == 1,
-        "unsupported catalog schema version"
-    );
     let root = mods_root
         .canonicalize()
         .context("opening local mods root")?;
-    ensure!(root.is_dir(), "local mods root must be a directory");
     let (candidate, previous_files) = prepare(catalog, previous)?;
+    validate_sources(&candidate, &root)?;
     let mut desired_paths = BTreeSet::new();
     let mut added = 0;
     let mut replaced = 0;
@@ -30,26 +26,6 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
 
     for entry in &candidate.mods {
         for file in &entry.files {
-            let path = root.join(&file.filename);
-            let source = path
-                .canonicalize()
-                .with_context(|| format!("resolving source {path:?}"))?;
-            ensure!(
-                source.starts_with(&root),
-                "source {path:?} resolves outside the mods root"
-            );
-            ensure!(
-                source.metadata()?.is_file(),
-                "source {path:?} must be a regular file"
-            );
-            let source = File::open(source).with_context(|| format!("opening {path:?}"))?;
-            let (sha256, size) =
-                hash_reader(source).with_context(|| format!("hashing {path:?}"))?;
-            ensure!(
-                sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
-                "source {path:?} changed since import; re-import the catalog before planning"
-            );
-
             let key = file.path.to_lowercase();
             desired_paths.insert(key.clone());
             let action = match previous_files.get(&key) {
@@ -74,7 +50,7 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
                 }
             };
             bytes = bytes
-                .checked_add(size)
+                .checked_add(file.size_bytes)
                 .context("total upload size overflow")?;
             actions.push((action, file.path.as_str()));
         }
@@ -100,10 +76,42 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
     Ok(())
 }
 
-fn prepare(
+pub fn validate_sources(manifest: &Manifest, root: &Path) -> Result<()> {
+    ensure!(root.is_dir(), "local mods root must be a directory");
+    for entry in &manifest.mods {
+        for file in &entry.files {
+            let path = root.join(&file.filename);
+            let source = path
+                .canonicalize()
+                .with_context(|| format!("resolving source {path:?}"))?;
+            ensure!(
+                source.starts_with(root),
+                "source {path:?} resolves outside the mods root"
+            );
+            ensure!(
+                source.metadata()?.is_file(),
+                "source {path:?} must be a regular file"
+            );
+            let source = File::open(source).with_context(|| format!("opening {path:?}"))?;
+            let (sha256, size) =
+                hash_reader(source).with_context(|| format!("hashing {path:?}"))?;
+            ensure!(
+                sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
+                "source {path:?} changed since import; re-import the catalog before planning"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn prepare(
     catalog: &AdminCatalog,
     previous: Option<Manifest>,
 ) -> Result<(Manifest, BTreeMap<String, ManifestFile>)> {
+    ensure!(
+        catalog.schema_version == 1,
+        "unsupported catalog schema version"
+    );
     let mut previous_files = BTreeMap::new();
     let (apps, presets) = if let Some(previous) = previous {
         previous.validate()?;

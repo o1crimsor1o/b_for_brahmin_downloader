@@ -1,5 +1,6 @@
 mod drive;
 mod plan;
+mod publish;
 mod store;
 
 use std::{env, ffi::OsString, path::Path};
@@ -14,6 +15,7 @@ use brahmin_core::{
 const HELP: &str = "Usage:
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
+  brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp>
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
 
 Import previews changes by default. Backup uses an authenticated Proton Drive CLI.
@@ -40,6 +42,19 @@ async fn main() -> Result<()> {
                 .map(|path| store::read_json(Path::new(path)))
                 .transpose()?;
             plan::show(&catalog, Path::new(root), previous)?;
+        }
+        Some("publish-initial") => {
+            let [catalog, root, shared, timestamp] = args else {
+                bail!("{HELP}");
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            publish::initial(
+                &catalog,
+                Path::new(root),
+                shared.to_str().context("shared root must be Unicode")?,
+                timestamp.to_str().context("timestamp must be Unicode")?,
+            )
+            .await?;
         }
         Some("backup") => {
             let (catalog, shared, private) = match args {
