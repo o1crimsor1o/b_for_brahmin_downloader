@@ -94,3 +94,9 @@ link. Live metadata rejected a shared backup destination and let the private
 QA folder reach the upload step. Uploads were simulated during those checks.
 Both public fixture downloads passed SHA-256 verification after the backend
 changed to path-based lookup.
+
+For 0.3.0, `make all` built the Linux admin, Linux downloader, and x64
+Windows downloader. Under Wine, the Windows executable reported its version,
+listed the QA Viewer catalog, and installed `qa-test` into a scratch folder.
+The downloaded file matched the local fixture byte for byte. Native Windows
+desktop and packaging QA remain pending.

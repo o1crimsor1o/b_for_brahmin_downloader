@@ -11,8 +11,11 @@
 
 ## Current status
 
-The workspace is at 0.2.0. The Linux admin and shared Proton probe are
-available. The Linux and Windows client crate is still a Phase 3 deliverable.
+The workspace is at 0.3.0. The Linux admin, shared Proton probe, and Linux
+and Windows downloader CLI are available. The CLI is the first Phase 3
+milestone. It lists the public mod catalog, verifies whole bundles before
+installation, and preserves existing editable configs. The desktop interface,
+app downloads, persistent queue, and self-update remain Phase 3 deliverables.
 Windows builds are client-only. See the [README build matrix](README.md#build-with-make)
 and [QA results](docs/qa.md#recorded-results).
 

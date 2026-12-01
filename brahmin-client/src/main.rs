@@ -1,0 +1,78 @@
+mod download;
+
+use std::{env, path::PathBuf};
+
+use anyhow::{Context, Result, bail};
+use brahmin_core::{backend::PublicLinkBackend, detection::detect_mod_directory};
+
+const HELP: &str = "Usage:
+  brahmin-client list
+  brahmin-client download <mod-id> [--mods-dir <directory>]
+  brahmin-client --version
+
+Set BRAHMIN_SHARE_URL to the full Proton Drive Viewer link.
+Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
+Without --mods-dir, the client uses the existing B-for-Brahmin library.";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let download = match args.as_slice() {
+        [] => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("brahmin-client {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [command] if command == "list" => None,
+        [command, id] if command == "download" => Some((id, None)),
+        [command, id, flag, root] if command == "download" && flag == "--mods-dir" => {
+            Some((id, Some(PathBuf::from(root))))
+        }
+        _ => bail!("{HELP}"),
+    };
+    let link = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
+    let backend = PublicLinkBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let manifest = download::load_manifest(&backend, &link).await?;
+    if let Some((id, root)) = download {
+        let id = id.to_str().context("mod ID must be Unicode")?;
+        let entry = manifest
+            .mods
+            .iter()
+            .find(|entry| entry.id == id)
+            .context("mod ID not found in the catalog")?;
+        let root = match root {
+            Some(root) => root,
+            None => detect_mod_directory()?
+                .context("B-for-Brahmin library was not detected; pass --mods-dir")?,
+        };
+        if !entry.requires.is_empty() {
+            println!(
+                "Install prerequisites first if needed: {:?}",
+                entry.requires
+            );
+        }
+        let result = download::install(&backend, &link, entry, &root).await?;
+        println!(
+            "Installed {} files, preserved {} existing files",
+            result.installed, result.preserved
+        );
+    } else {
+        for entry in &manifest.mods {
+            println!(
+                "{:?}  {:?}  {:?}  ({} files)",
+                entry.id,
+                entry.name,
+                entry.version,
+                entry.files.len()
+            );
+        }
+    }
+    Ok(())
+}

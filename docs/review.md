@@ -2,7 +2,9 @@
 
 Reviewed on 2026-11-30. The review covered the Linux publisher, the Proton Drive
 public-link probe, the shared manifest and catalog code, and the workspace
-lockfile. The downloader app is still planned.
+lockfile. The desktop downloader is still planned. The 0.3.0 client CLI was
+added after the original code review. Its lockfile scan reported the same
+advisories and warning.
 
 ## Original code findings
 

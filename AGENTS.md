@@ -2,12 +2,12 @@
 
 ## Project Structure & Module Organization
 
-The root Cargo workspace contains `brahmin-core`, its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`, and the Linux publisher `brahmin-admin`. Read `plan.md` for the implementation phases and `docs/qa.md` for the live verification steps.
+The root Cargo workspace contains `brahmin-core`, its Phase 0 CLI at `brahmin-core/src/bin/proton-spike.rs`, the Linux publisher `brahmin-admin`, and the Linux/Windows downloader `brahmin-client`. Read `plan.md` for the implementation phases and `docs/qa.md` for the live verification steps.
 
-The planned Cargo workspace has three members:
+The Cargo workspace has three members:
 
 - `brahmin-core` owns shared JSON schemas, streaming SHA-256 verification, filename collision checks, catalog imports, and the `ProtonBackend` trait.
-- `brahmin-client` is the Linux and Windows Tauri downloader. It reads the public Proton Drive share and bundles the reused B-for-Brahmin themes and Brahmin artwork.
+- `brahmin-client` is the Linux and Windows downloader. Its CLI is available and the Tauri interface is planned. It reads the public Proton Drive share and bundles the reused B-for-Brahmin themes and Brahmin artwork.
 - `brahmin-admin` is the Linux publisher. It manages the private catalog and uses the authenticated Proton Drive CLI for uploads and moves.
 
 ## Build, Test, and Development Commands
