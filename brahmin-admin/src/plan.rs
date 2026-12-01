@@ -11,10 +11,13 @@ use brahmin_core::{
     manifest::{Manifest, ManifestFile, Mod, Preset, validate_destinations},
 };
 
+use crate::extra;
+
 pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>) -> Result<()> {
     let root = mods_root
         .canonicalize()
         .context("opening local mods root")?;
+    let extras = extra::prepare(catalog, mods_root)?;
     let (candidate, previous_files) = prepare(catalog, previous)?;
     validate_sources(&candidate, &root)?;
     let mut desired_paths = BTreeSet::new();
@@ -72,6 +75,12 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
     println!("{added} new, {replaced} replaced, {archived} archived, {bytes} bytes to upload");
     for (action, path) in actions {
         println!("  {action} {path:?}");
+    }
+    for file in extras {
+        println!(
+            "  Verify or upload {:?} ({} bytes)",
+            file.remote_path, file.size_bytes
+        );
     }
     Ok(())
 }

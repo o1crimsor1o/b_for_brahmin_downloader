@@ -25,6 +25,7 @@ pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
             Ok(AdminCatalog {
                 schema_version: 1,
                 mods: Default::default(),
+                extra_files: Default::default(),
             })
         }
         Err(error) => Err(error),

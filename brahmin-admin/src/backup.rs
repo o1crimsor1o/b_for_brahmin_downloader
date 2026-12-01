@@ -81,5 +81,6 @@ fn validate_catalog(catalog: &AdminCatalog) -> Result<()> {
             );
         }
     }
+    crate::extra::validate_entries(catalog)?;
     Ok(())
 }

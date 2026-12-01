@@ -57,6 +57,14 @@ pub enum FileKind {
 pub struct AdminCatalog {
     pub schema_version: u32,
     pub mods: BTreeMap<String, CatalogMod>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_files: BTreeMap<String, ExtraFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ExtraFile {
+    pub sha256: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -356,6 +364,7 @@ mod tests {
         let empty = AdminCatalog {
             schema_version: 1,
             mods: BTreeMap::new(),
+            extra_files: BTreeMap::new(),
         };
         let initial = export.preview_import(&empty, None)?;
         assert_eq!(initial.skipped_archives.len(), 1);

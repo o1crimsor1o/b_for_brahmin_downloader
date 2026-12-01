@@ -1,7 +1,9 @@
 mod backup;
 mod drive;
+mod extra;
 mod plan;
 mod publish;
+mod sharing;
 mod store;
 
 use std::{env, ffi::OsString, path::Path};
@@ -10,6 +12,10 @@ use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
 const HELP: &str = "Usage:
+  brahmin-admin tui <catalog.json> <mod-directory>
+  brahmin-admin gui <catalog.json> <mod-directory>
+  brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
+  brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--apply]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
   brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp>
@@ -28,6 +34,42 @@ async fn main() -> Result<()> {
     };
     match command.to_str() {
         Some("--help" | "-h") => println!("{HELP}"),
+        Some(command @ ("tui" | "gui")) => {
+            let [catalog, mods] = args else {
+                bail!("{HELP}");
+            };
+            if command == "tui" {
+                sharing::tui(Path::new(catalog), Path::new(mods))?;
+            } else {
+                sharing::gui(Path::new(catalog), Path::new(mods))?;
+            }
+        }
+        Some("extra-set") => {
+            let [catalog, mods, names @ ..] = args else {
+                bail!("{HELP}");
+            };
+            let selected = names
+                .iter()
+                .map(|name| {
+                    name.to_str()
+                        .map(str::to_owned)
+                        .context("extra filename must be Unicode")
+                })
+                .collect::<Result<_>>()?;
+            extra::save_selection(Path::new(catalog), &extra::root(Path::new(mods)), &selected)?;
+        }
+        Some("publish-extra") => {
+            let [catalog, mods, shared] = args else {
+                bail!("{HELP}");
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            publish::extras(
+                &catalog,
+                Path::new(mods),
+                shared.to_str().context("shared root must be Unicode")?,
+            )
+            .await?;
+        }
         Some("import") => import(args)?,
         Some("plan") => {
             let (catalog, root, previous) = match args {

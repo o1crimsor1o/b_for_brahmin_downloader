@@ -8,7 +8,7 @@ use brahmin_core::{
     manifest::MANIFEST_FILENAME,
 };
 
-use crate::{drive::CliBackend, drive_path, plan};
+use crate::{drive::CliBackend, drive_path, extra, plan};
 
 pub async fn initial(
     catalog: &AdminCatalog,
@@ -47,8 +47,9 @@ async fn publish(
         .canonicalize()
         .context("opening local mods root")?;
     let (mut manifest, _) = plan::prepare(catalog, None)?;
+    let extras = extra::prepare(catalog, mods_root)?;
     ensure!(
-        !manifest.mods.is_empty(),
+        !manifest.mods.is_empty() || !extras.is_empty(),
         "catalog contains no selected shared files"
     );
     manifest.last_updated = last_updated.to_owned();
@@ -59,7 +60,11 @@ async fn publish(
         .iter()
         .flat_map(|entry| &entry.files)
         .collect();
-    let expected: BTreeSet<_> = files.iter().map(|file| file.path.as_str()).collect();
+    let expected: BTreeSet<_> = files
+        .iter()
+        .map(|file| file.path.as_str())
+        .chain(extras.iter().map(|file| file.remote_path.as_str()))
+        .collect();
     let existing = backend.list_shared_folder(share_url).await?;
     for entry in &existing {
         ensure!(
@@ -99,6 +104,8 @@ async fn publish(
         verify_remote(backend, share_url, &file.path, &file.sha256).await?;
     }
 
+    upload_extras(backend, share_url, shared_root, &extras, &existing, false).await?;
+
     let staging = tempfile::tempdir().context("creating manifest staging directory")?;
     let manifest_path = staging.path().join(MANIFEST_FILENAME);
     let output = File::create(&manifest_path)?;
@@ -113,22 +120,94 @@ async fn publish(
     Ok(())
 }
 
+pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
+    drive_path(shared_root)?;
+    let files = extra::prepare(catalog, mods_root)?;
+    ensure!(
+        !files.is_empty(),
+        "catalog contains no selected extra files"
+    );
+    let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
+    let backend = CliBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let listing = backend.list_shared_folder(&share_url).await?;
+    let existing: BTreeSet<_> = listing.iter().map(|entry| entry.path.as_str()).collect();
+    let candidate_paths: BTreeSet<_> = files.iter().map(|file| file.remote_path.as_str()).collect();
+    brahmin_core::manifest::validate_destinations(
+        existing
+            .iter()
+            .copied()
+            .filter(|path| {
+                path.to_ascii_lowercase().starts_with("extra/")
+                    || path.eq_ignore_ascii_case("extra")
+            })
+            .filter(|path| !candidate_paths.contains(path))
+            .map(|path| ("current share", path))
+            .chain(candidate_paths.iter().map(|path| ("extra files", *path))),
+    )?;
+    upload_extras(&backend, &share_url, shared_root, &files, &existing, true).await?;
+    println!("Verified {} extra files", files.len());
+    Ok(())
+}
+
+async fn upload_extras(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    shared_root: &str,
+    files: &[extra::Upload],
+    existing: &BTreeSet<&str>,
+    allow_replace: bool,
+) -> Result<()> {
+    for file in files {
+        if existing.contains(file.remote_path.as_str()) {
+            let actual = remote_hash(backend, share_url, &file.remote_path).await?;
+            if actual.eq_ignore_ascii_case(&file.sha256) {
+                continue;
+            }
+            ensure!(
+                allow_replace,
+                "remote hash mismatch for {:?}",
+                file.remote_path
+            );
+        }
+        let (parent, _) = file
+            .remote_path
+            .rsplit_once('/')
+            .context("expected an extra subfolder")?;
+        backend
+            .upload_file(
+                &file.source,
+                &format!("{shared_root}/{parent}"),
+                ConflictStrategy::Replace,
+            )
+            .await
+            .with_context(|| format!("uploading {:?}", file.remote_path))?;
+        verify_remote(backend, share_url, &file.remote_path, &file.sha256).await?;
+    }
+    Ok(())
+}
+
 async fn verify_remote(
     backend: &impl ProtonBackend,
     share_url: &str,
     path: &str,
     sha256: &str,
 ) -> Result<()> {
+    ensure!(
+        remote_hash(backend, share_url, path)
+            .await?
+            .eq_ignore_ascii_case(sha256),
+        "remote hash mismatch for {path:?}"
+    );
+    Ok(())
+}
+
+async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) -> Result<String> {
     let mut writer = HashingWriter::new(io::sink());
     backend
         .download_file_stream(share_url, path, &mut writer, None)
         .await
         .with_context(|| format!("verifying {path:?} through the Viewer link"))?;
-    ensure!(
-        writer.finish().eq_ignore_ascii_case(sha256),
-        "remote hash mismatch for {path:?}"
-    );
-    Ok(())
+    Ok(writer.finish())
 }
 
 #[cfg(test)]
@@ -202,6 +281,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verifies_extra_upload_and_skips_a_matching_public_copy() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("example.ini");
+        std::fs::write(&source, b"[example]")?;
+        let (sha256, size_bytes) = hash_reader(File::open(&source)?)?;
+        let extra = extra::Upload {
+            source,
+            remote_path: "extra/Configs/example.ini".to_owned(),
+            sha256,
+            size_bytes,
+        };
+        let drive = FakeDrive::default();
+        let files = [extra];
+        upload_extras(
+            &drive,
+            "viewer",
+            "/my-files/Test",
+            &files,
+            &BTreeSet::new(),
+            true,
+        )
+        .await?;
+        let existing = BTreeSet::from(["extra/Configs/example.ini"]);
+        upload_extras(&drive, "viewer", "/my-files/Test", &files, &existing, true).await?;
+        assert_eq!(*drive.uploads.borrow(), ["extra/Configs/example.ini"]);
+        assert!(!drive.files.borrow().contains_key(MANIFEST_FILENAME));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn retries_an_incomplete_bundle_and_uploads_the_manifest_last() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut files = BTreeMap::new();
@@ -220,6 +329,7 @@ mod tests {
         }
         let catalog = AdminCatalog {
             schema_version: 1,
+            extra_files: BTreeMap::new(),
             mods: BTreeMap::from([(
                 "test".to_owned(),
                 CatalogMod {
