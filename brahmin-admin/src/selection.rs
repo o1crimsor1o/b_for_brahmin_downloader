@@ -112,6 +112,8 @@ pub fn add_bundle(
             name: name.trim().to_owned(),
             version: Some(version.trim().to_owned()),
             nexus_url: None,
+            author: None,
+            notes: None,
             shared: true,
             nsfw: None,
             presets: Vec::new(),

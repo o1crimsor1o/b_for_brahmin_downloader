@@ -121,6 +121,7 @@ pub fn prepare(
         catalog.schema_version == 1,
         "unsupported catalog schema version"
     );
+    catalog.validate_mod_lists()?;
     let mut previous_files = BTreeMap::new();
     let (apps, presets) = if let Some(previous) = previous {
         previous.validate()?;

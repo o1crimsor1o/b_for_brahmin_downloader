@@ -57,8 +57,44 @@ pub enum FileKind {
 pub struct AdminCatalog {
     pub schema_version: u32,
     pub mods: BTreeMap<String, CatalogMod>,
+    /// Private named lists referencing the master catalog by mod ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mod_lists: BTreeMap<String, ModList>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_files: BTreeMap<String, ExtraFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ModList {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// IDs in the order chosen by the maintainer.
+    pub mod_ids: Vec<String>,
+}
+
+impl AdminCatalog {
+    pub fn validate_mod_lists(&self) -> Result<()> {
+        for (id, list) in &self.mod_lists {
+            ensure!(!id.trim().is_empty(), "empty mod list ID");
+            ensure!(
+                !list.name.trim().is_empty(),
+                "empty name for mod list {id:?}"
+            );
+            let mut seen = HashSet::new();
+            for mod_id in &list.mod_ids {
+                ensure!(
+                    self.mods.contains_key(mod_id),
+                    "unknown mod ID {mod_id:?} in mod list {id:?}"
+                );
+                ensure!(
+                    seen.insert(mod_id),
+                    "duplicate mod ID {mod_id:?} in mod list {id:?}"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -75,6 +111,11 @@ pub struct CatalogMod {
     pub name: String,
     pub version: Option<String>,
     pub nexus_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Maintainer notes kept in the private catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     pub shared: bool,
     pub nsfw: Option<bool>,
     pub presets: Vec<String>,
@@ -189,6 +230,8 @@ impl ImportPreview {
             name: entry.name.clone(),
             version: None,
             nexus_url: None,
+            author: None,
+            notes: None,
             shared: entry.enabled,
             nsfw: None,
             presets: Vec::new(),
@@ -368,6 +411,7 @@ mod tests {
             schema_version: 1,
             mods: BTreeMap::new(),
             extra_files: BTreeMap::new(),
+            mod_lists: BTreeMap::new(),
         };
         let initial = export.preview_import(&empty, None)?;
         assert_eq!(initial.skipped_archives.len(), 1);

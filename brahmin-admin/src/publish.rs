@@ -460,12 +460,15 @@ mod tests {
         let catalog = AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
+            mod_lists: BTreeMap::new(),
             mods: BTreeMap::from([(
                 "test".to_owned(),
                 CatalogMod {
                     name: "Test".to_owned(),
                     version: Some("1.0.0".to_owned()),
                     nexus_url: None,
+                    author: None,
+                    notes: None,
                     shared: true,
                     nsfw: None,
                     presets: Vec::new(),

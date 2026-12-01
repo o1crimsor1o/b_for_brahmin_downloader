@@ -28,8 +28,11 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
-    match read_json(path) {
-        Ok(catalog) => Ok(catalog),
+    match read_json::<AdminCatalog>(path) {
+        Ok(catalog) => {
+            catalog.validate_mod_lists()?;
+            Ok(catalog)
+        }
         Err(error)
             if error
                 .downcast_ref::<std::io::Error>()
@@ -39,6 +42,7 @@ pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
                 schema_version: 1,
                 mods: Default::default(),
                 extra_files: Default::default(),
+                mod_lists: Default::default(),
             })
         }
         Err(error) => Err(error),
@@ -75,6 +79,7 @@ fn write_catalog(path: &Path, catalog: &AdminCatalog, replace: bool) -> Result<(
         catalog.schema_version == 1,
         "unsupported catalog schema version"
     );
+    catalog.validate_mod_lists()?;
     write_json(path, catalog, replace)
 }
 

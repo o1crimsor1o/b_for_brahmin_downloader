@@ -87,6 +87,39 @@ Pass `--root /path/to/mods` if the export points to a different machine or
 mount. Applying an import requires resolving missing files, possible duplicate
 entries, and shared filename conflicts.
 
+## Master catalog and mod lists
+
+The private `admin_catalog.json` stores each mod once under `mods`, keyed by
+its stable ID. Keep its name, version, Nexus Mods URL (`nexus_url`), and
+optional `author` and `notes` on that record. Existing fields cover tags,
+dependencies, load order, and sharing. Each file in the mod has a
+`size_bytes` and `sha256`. The mod's total size is the sum of its file sizes.
+
+Add a top-level `mod_lists` field to an existing catalog. Each list has an ID,
+a display name, an optional description, and an ordered array of mod IDs.
+This example assumes `better-map` and `clean-hud` already exist in `mods`.
+
+```json
+{
+  "mod_lists": {
+    "current_rotation": {
+      "name": "Current Rotation",
+      "description": "Mods for this week's rotation",
+      "mod_ids": ["better-map", "clean-hud"]
+    },
+    "ui_favorites": {
+      "name": "UI Favorites",
+      "mod_ids": ["clean-hud"]
+    }
+  }
+}
+```
+
+Edit a mod once under `mods` to update the record referenced by every list.
+A mod can appear in several lists and once per list. List membership is
+independent of the existing `shared` and `presets` fields. Lists are edited
+in the private JSON and included in private catalog backup and restore.
+
 ## Select, generate, and publish
 
 Run `brahmin-admin-gui` or `brahmin-admin-tui` to open the publisher. It uses
