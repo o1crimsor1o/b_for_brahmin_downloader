@@ -68,8 +68,8 @@ proton-drive filesystem upload "$LOCAL_TEST_FILE" "$SHARED_TEST_DIR" \
    with the [publisher commands](publisher.md#back-up-and-restore-the-private-catalog).
    Compare the restored JSON with the original. Verify that a second restore to
    the same local path fails and preserves the existing file.
-5. Select a dummy config and a nested app file through the publisher's Extra
-   Files picker. Confirm the dry run lists their paths below `extra/`, publish
+5. Select a dummy config and a nested app file through the publisher's **Browse files…**
+   picker. Confirm the dry run lists their paths below `extra/`, publish
    them to the disposable Viewer share, then download and hash both public
    copies. Confirm the downloader manifest still lists the regular bundles.
 6. Record the outcomes during Phase 4 QA.

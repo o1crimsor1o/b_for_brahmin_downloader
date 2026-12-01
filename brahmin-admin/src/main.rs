@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
                         .context("extra filename must be Unicode")
                 })
                 .collect::<Result<_>>()?;
-            extra::save_selection(Path::new(catalog), &extra::root(Path::new(mods)), &selected)?;
+            extra::save_selection(Path::new(catalog), Path::new(mods), &selected)?;
         }
         Some("publish-extra") => {
             let [catalog, mods, shared] = args else {

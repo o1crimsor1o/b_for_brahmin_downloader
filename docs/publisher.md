@@ -42,22 +42,24 @@ cargo run --locked -p brahmin-admin -- gui admin_catalog.json /path/to/mods
 cargo run --locked -p brahmin-admin -- tui admin_catalog.json /path/to/mods
 ```
 
-Click **Extra Files…** in the desktop GUI or press **E** in the TUI. Select
+Click **Browse files…** in the desktop GUI or press **E** in the TUI. Select
 the config, app, or other files to share and save the selection. In the TUI,
 use the arrows to move, **Space** to toggle, and **Enter** to save.
 
-The picker opens `/path/to/mods/Data`. Use filenames relative to that directory
-with the CLI's `extra-set` command to replace the saved selection. Calling it
-with no filenames clears the selection.
+The picker shows files throughout `/path/to/mods`, including `Data/` and other
+subdirectories. Use filenames relative to the mods directory with
+`extra-set` to replace the saved selection. Calling it with no filenames
+clears the selection. Earlier selections from `Data/` keep their saved public
+paths.
 
 ```sh
 cargo run --locked -p brahmin-admin -- \
-  extra-set admin_catalog.json /path/to/mods Configs/example.ini utility
+  extra-set admin_catalog.json /path/to/mods Data/Configs/example.ini utility
 ```
 
 Create `extra/` in the public Drive folder and any selected nested folders
-below it. For example, `Configs/example.ini` goes to
-`extra/Configs/example.ini`. Run `plan` to review the paths. With the
+below it. For example, `Data/Configs/example.ini` goes to
+`extra/Data/Configs/example.ini`. Run `plan` to review the paths. With the
 authenticated CLI and the Viewer link for the same folder configured through
 `BRAHMIN_SHARE_URL`, run:
 

@@ -8,9 +8,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use eframe::egui;
 use ratatui::{
     Frame,
-    layout::{Constraint, Flex, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     style::Style,
-    widgets::{Block, Clear, List, ListState, Paragraph, Wrap},
+    widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
 use crate::{extra, store};
@@ -46,7 +46,7 @@ impl Sharing {
             .collect();
         Ok(Self {
             catalog: catalog.to_owned(),
-            root: extra::root(mods_root),
+            root: mods_root.to_owned(),
             mods,
             picker: None,
             status: format!("{} extra files selected", state.extra_files.len()),
@@ -54,10 +54,8 @@ impl Sharing {
     }
 
     fn open_picker(&mut self) -> Result<()> {
-        let selected: BTreeSet<_> = store::load_or_create_catalog(&self.catalog)?
-            .extra_files
-            .into_keys()
-            .collect();
+        let catalog = store::load_or_create_catalog(&self.catalog)?;
+        let selected = extra::selected_sources(&catalog);
         let (mut files, status) = match extra::browse(&self.root) {
             Ok(files) => (files, String::new()),
             Err(error) => (Vec::new(), format!("{error:#}")),
@@ -144,6 +142,10 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 }
 
 fn draw(frame: &mut Frame<'_>, app: &mut Sharing) {
+    if let Some(picker) = &mut app.picker {
+        draw_picker(frame, frame.area(), &app.root, picker);
+        return;
+    }
     let [list, footer] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(frame.area());
     frame.render_widget(
@@ -152,23 +154,13 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing) {
         list,
     );
     frame.render_widget(
-        Paragraph::new(format!("{}\nE Extra Files    Q Quit", app.status)),
+        Paragraph::new(format!("{}\nE Browse files    Q Quit", app.status)),
         footer,
     );
-    if let Some(picker) = &mut app.picker {
-        let [area] = Layout::vertical([Constraint::Percentage(86)])
-            .flex(Flex::Center)
-            .areas(frame.area());
-        let [area] = Layout::horizontal([Constraint::Percentage(86)])
-            .flex(Flex::Center)
-            .areas(area);
-        popup(frame, area, &app.root, picker);
-    }
 }
 
-fn popup(frame: &mut Frame<'_>, area: Rect, root: &Path, picker: &mut Picker) {
-    frame.render_widget(Clear, area);
-    let pane = Block::bordered().title("Extra Files");
+fn draw_picker(frame: &mut Frame<'_>, area: Rect, root: &Path, picker: &mut Picker) {
+    let pane = Block::bordered().title("Mods Sharing / Browse files");
     let [directory, files, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -218,7 +210,38 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
 impl eframe::App for Sharing {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         ui.heading("Mods Sharing");
-        if ui.button("Extra Files…").clicked()
+        if let Some(picker) = &mut self.picker {
+            ui.label(self.root.display().to_string());
+            if !picker.status.is_empty() {
+                ui.label(&picker.status);
+            }
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                save = ui.button("Save selection").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for file in &picker.files {
+                    let mut checked = picker.selected.contains(file);
+                    if ui.checkbox(&mut checked, file).changed() {
+                        if checked {
+                            picker.selected.insert(file.clone());
+                        } else {
+                            picker.selected.remove(file);
+                        }
+                    }
+                }
+            });
+            if save {
+                self.save();
+            } else if cancel {
+                self.picker = None;
+            }
+            return;
+        }
+
+        if ui.button("Browse files…").clicked()
             && let Err(error) = self.open_picker()
         {
             self.status = format!("{error:#}");
@@ -230,43 +253,5 @@ impl eframe::App for Sharing {
                 ui.label(entry);
             }
         });
-
-        let mut open = true;
-        let mut save = false;
-        let mut cancel = false;
-        if let Some(picker) = &mut self.picker {
-            egui::Window::new("Extra Files")
-                .open(&mut open)
-                .default_width(520.0)
-                .show(ui.ctx(), |ui| {
-                    ui.label(self.root.display().to_string());
-                    if !picker.status.is_empty() {
-                        ui.label(&picker.status);
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .show(ui, |ui| {
-                            for file in &picker.files {
-                                let mut checked = picker.selected.contains(file);
-                                if ui.checkbox(&mut checked, file).changed() {
-                                    if checked {
-                                        picker.selected.insert(file.clone());
-                                    } else {
-                                        picker.selected.remove(file);
-                                    }
-                                }
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        save = ui.button("Save selection").clicked();
-                        cancel = ui.button("Cancel").clicked();
-                    });
-                });
-        }
-        if save {
-            self.save();
-        } else if cancel || !open {
-            self.picker = None;
-        }
     }
 }

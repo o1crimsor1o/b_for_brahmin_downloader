@@ -63,6 +63,9 @@ pub struct AdminCatalog {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ExtraFile {
+    /// Local path relative to the mods directory. Older entries are relative to Data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub sha256: String,
     pub size_bytes: u64,
 }

@@ -13,8 +13,18 @@ use brahmin_core::{
 
 use crate::store;
 
-pub fn root(mods_root: &Path) -> PathBuf {
-    mods_root.join("Data")
+fn source_name(remote_name: &str, file: &ExtraFile) -> String {
+    file.source
+        .clone()
+        .unwrap_or_else(|| format!("Data/{remote_name}"))
+}
+
+pub fn selected_sources(catalog: &AdminCatalog) -> BTreeSet<String> {
+    catalog
+        .extra_files
+        .iter()
+        .map(|(name, file)| source_name(name, file))
+        .collect()
 }
 
 pub fn browse(root: &Path) -> Result<Vec<String>> {
@@ -46,16 +56,30 @@ pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<Stri
     let _lock = store::lock_catalog(catalog_path)?;
     let mut catalog = store::load_or_create_catalog(catalog_path)?;
     validate_destinations(selected.iter().map(|name| ("extra files", name.as_str())))?;
+    let previous_paths: BTreeMap<_, _> = catalog
+        .extra_files
+        .iter()
+        .map(|(name, file)| (source_name(name, file), name.as_str()))
+        .collect();
     let mut files = BTreeMap::new();
     if !selected.is_empty() {
-        let root = root
-            .canonicalize()
-            .context("opening the mods Data directory")?;
+        let root = root.canonicalize().context("opening the mods directory")?;
+        let private_catalog = catalog_path.canonicalize().ok();
         for name in selected {
-            let (_, file) = scan(&root, name)?;
-            files.insert(name.clone(), file);
+            let (source, mut file) = scan(&root, name)?;
+            ensure!(
+                private_catalog.as_ref() != Some(&source),
+                "the private admin catalog cannot be shared"
+            );
+            file.source = Some(name.clone());
+            let remote_name = previous_paths.get(name).copied().unwrap_or(name);
+            ensure!(
+                files.insert(remote_name.to_owned(), file).is_none(),
+                "selected files would share the same public path {remote_name:?}"
+            );
         }
     }
+    validate_destinations(files.keys().map(|name| ("extra files", name.as_str())))?;
     catalog.extra_files = files;
     store::save_catalog(catalog_path, &catalog)
 }
@@ -67,7 +91,19 @@ pub fn validate_entries(catalog: &AdminCatalog) -> Result<()> {
             .keys()
             .map(|name| ("extra files", name.as_str())),
     )?;
+    let sources = selected_sources(catalog);
+    ensure!(
+        sources.len() == catalog.extra_files.len(),
+        "duplicate local extra files"
+    );
+    validate_destinations(sources.iter().map(|name| ("extra files", name.as_str())))?;
     for (name, file) in &catalog.extra_files {
+        if let Some(source) = &file.source {
+            ensure!(
+                name.rsplit('/').next() == source.rsplit('/').next(),
+                "extra file {name:?} must keep its source filename"
+            );
+        }
         ensure!(
             is_sha256(&file.sha256),
             "invalid SHA-256 for extra file {name:?}"
@@ -88,14 +124,14 @@ pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> 
     if catalog.extra_files.is_empty() {
         return Ok(Vec::new());
     }
-    let root = root(mods_root)
+    let root = mods_root
         .canonicalize()
-        .context("opening the mods Data directory")?;
+        .context("opening the mods directory")?;
     catalog
         .extra_files
         .iter()
         .map(|(name, expected)| {
-            let (source, actual) = scan(&root, name)?;
+            let (source, actual) = scan(&root, &source_name(name, expected))?;
             ensure!(
                 actual.sha256.eq_ignore_ascii_case(&expected.sha256)
                     && actual.size_bytes == expected.size_bytes,
@@ -126,12 +162,58 @@ fn scan(root: &Path, name: &str) -> Result<(PathBuf, ExtraFile)> {
         "extra file {name:?} must be a regular file"
     );
     let (sha256, size_bytes) = hash_reader(File::open(&resolved)?)?;
-    Ok((resolved, ExtraFile { sha256, size_bytes }))
+    Ok((
+        resolved,
+        ExtraFile {
+            source: None,
+            sha256,
+            size_bytes,
+        },
+    ))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_legacy_public_paths_when_saving_mods_relative_selections() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mods = root.path().join("mods");
+        let catalog_path = root.path().join("catalog.json");
+        fs::create_dir_all(mods.join("Data"))?;
+        fs::write(mods.join("Data/settings.ini"), b"[settings]")?;
+        fs::write(mods.join("tool"), b"tool")?;
+        let (sha256, size_bytes) = hash_reader(&b"[settings]"[..])?;
+        fs::write(
+            &catalog_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1, "mods": {}, "extra_files": {
+                    "settings.ini": {"sha256": sha256, "size_bytes": size_bytes}
+                }
+            }))?,
+        )?;
+        let catalog = store::load_or_create_catalog(&catalog_path)?;
+        assert_eq!(
+            selected_sources(&catalog),
+            BTreeSet::from(["Data/settings.ini".to_owned()])
+        );
+        assert_eq!(
+            prepare(&catalog, &mods)?[0].remote_path,
+            "extra/settings.ini"
+        );
+
+        let selected = BTreeSet::from(["Data/settings.ini".to_owned(), "tool".to_owned()]);
+        save_selection(&catalog_path, &mods, &selected)?;
+        let catalog = store::load_or_create_catalog(&catalog_path)?;
+        assert_eq!(selected_sources(&catalog), selected);
+        let paths: Vec<_> = prepare(&catalog, &mods)?
+            .into_iter()
+            .map(|file| file.remote_path)
+            .collect();
+        assert_eq!(paths, ["extra/settings.ini", "extra/tool"]);
+        Ok(())
+    }
 
     #[test]
     fn saves_nested_extra_files_and_excludes_symbolic_links() -> Result<()> {
