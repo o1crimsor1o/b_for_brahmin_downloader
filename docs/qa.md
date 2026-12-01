@@ -75,4 +75,11 @@ proton-drive filesystem upload "$LOCAL_TEST_FILE" "$SHARED_TEST_DIR" \
 On 2026-11-30, the Linux probe listed the disposable Viewer share without
 signing in. It streamed `mods/test.ba2` and
 `fallout76_mods_versions.json` to disk and verified both against the local
-fixture hashes. Authenticated replacement, quota, move, backup, and restore checks are pending.
+fixture hashes.
+
+On 2026-11-30, the Linux publisher used the authenticated Proton Drive CLI
+0.9.0 to back up a dummy catalog to a disposable private folder and restore it
+to a fresh local path. The parsed JSON matched the original. A second restore
+to the same path was rejected and the existing file's SHA-256 stayed the same.
+
+Authenticated replacement, quota, and move checks are pending.
