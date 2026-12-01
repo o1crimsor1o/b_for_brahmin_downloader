@@ -46,13 +46,12 @@ Click **Extra Files…** in the desktop GUI or press **E** in the TUI. Select
 the config, app, or other files to share and save the selection. In the TUI,
 use the arrows to move, **Space** to toggle, and **Enter** to save.
 
-The picker starts at `/path/to/mods/Data` by default. Set `EXTRACONF_DIR` to
-use a different directory and keep that setting when planning or publishing.
-Use relative filenames with the CLI's `extra-set` command to replace the saved
-selection. Calling it with no filenames clears the selection.
+The picker opens `/path/to/mods/Data`. Use filenames relative to that directory
+with the CLI's `extra-set` command to replace the saved selection. Calling it
+with no filenames clears the selection.
 
 ```sh
-EXTRACONF_DIR=/path/to/extras cargo run --locked -p brahmin-admin -- \
+cargo run --locked -p brahmin-admin -- \
   extra-set admin_catalog.json /path/to/mods Configs/example.ini utility
 ```
 

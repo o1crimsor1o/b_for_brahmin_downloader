@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     fs::{self, File},
     path::{Path, PathBuf},
 };
@@ -15,10 +14,7 @@ use brahmin_core::{
 use crate::store;
 
 pub fn root(mods_root: &Path) -> PathBuf {
-    env::var_os("EXTRACONF_DIR")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| mods_root.join("Data"))
+    mods_root.join("Data")
 }
 
 pub fn browse(root: &Path) -> Result<Vec<String>> {
@@ -52,7 +48,9 @@ pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<Stri
     validate_destinations(selected.iter().map(|name| ("extra files", name.as_str())))?;
     let mut files = BTreeMap::new();
     if !selected.is_empty() {
-        let root = root.canonicalize().context("opening EXTRACONF_DIR")?;
+        let root = root
+            .canonicalize()
+            .context("opening the mods Data directory")?;
         for name in selected {
             let (_, file) = scan(&root, name)?;
             files.insert(name.clone(), file);
@@ -92,7 +90,7 @@ pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> 
     }
     let root = root(mods_root)
         .canonicalize()
-        .context("opening EXTRACONF_DIR")?;
+        .context("opening the mods Data directory")?;
     catalog
         .extra_files
         .iter()
