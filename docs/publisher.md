@@ -228,8 +228,10 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    Expand **Standalone files** to select files that will publish under
    `extra/`. In the TUI, use **Right** to expand, **Left** to collapse,
    **Space** to toggle, and **A** to save the upload selection.
-3. Choose **Edit mod** next to the mod (**I** in the TUI) to change its
-   name, version, URL, or selected attachments. The mod ID stays stable
+3. From the upload list, choose **Edit mod** next to a mod. In the TUI,
+   highlight the mod with **Up** or **Down**, then press **I** or **Enter**.
+   You can also edit from **Select upload files**. Change its name, version,
+   URL, or selected attachments, then choose **Save mod**. The mod ID stays stable
    for presets. New INI and JSON attachments use `install_if_missing` so
    the downloader preserves existing configs. Other new files use
    `overwrite`. **Generate JSON** (**G**) previews the selected mod files.

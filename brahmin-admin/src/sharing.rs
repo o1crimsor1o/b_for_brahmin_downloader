@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use brahmin_core::{
-    catalog::AdminCatalog,
+    catalog::{AdminCatalog, CatalogMod},
     presentation::{self, ErrorLog, Herd, Screen, SettingsForm},
     share_settings::ShareAccess,
     startup,
@@ -42,7 +42,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Decide what to publish",
-        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Choose Edit mod (I) to change details or attach files. Standalone files are shared separately.",
+        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Use Edit mod next to a mod on the upload list to change details or attach files. In the terminal, highlight the mod and press I. Standalone files are shared separately.",
     ),
     (
         "Find a Nexus Mods link",
@@ -78,6 +78,8 @@ struct Sharing {
     trash_target: Option<remote::TrashTarget>,
     #[cfg(feature = "tui")]
     remote_selection: ListState,
+    #[cfg(feature = "tui")]
+    upload_selection: ListState,
     drive: String,
     access: ShareAccess,
     errors: ErrorLog,
@@ -341,6 +343,8 @@ impl Sharing {
             trash_target: None,
             #[cfg(feature = "tui")]
             remote_selection: ListState::default(),
+            #[cfg(feature = "tui")]
+            upload_selection: ListState::default(),
             access: ShareAccess::from_env(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
@@ -601,29 +605,27 @@ impl Sharing {
             ("Private catalog", self.catalog.display().to_string()),
             ("Mods directory", self.root.display().to_string()),
             ("Public Drive folder", self.drive.clone()),
-            ("Upload list entries", self.rows().count().to_string()),
+            (
+                "Selected upload files",
+                (self
+                    .upload_mods()
+                    .map(|(_, entry)| entry.files.values().filter(|file| file.upload).count())
+                    .sum::<usize>()
+                    + self.state.extra_files.len())
+                .to_string(),
+            ),
         ]
     }
 
-    fn rows(&self) -> impl Iterator<Item = String> + '_ {
-        let mods = self
-            .state
-            .mods
-            .values()
-            .filter(|entry| entry.shared)
-            .flat_map(|entry| {
-                entry
-                    .files
-                    .iter()
-                    .filter(|(_, file)| file.upload)
-                    .map(move |(name, _)| format!("{}  ·  mods/{name}", entry.name))
-            });
-        mods.chain(
-            self.state
-                .extra_files
-                .keys()
-                .map(|name| format!("extra/{name}")),
-        )
+    fn upload_mods(&self) -> impl Iterator<Item = (&str, &CatalogMod)> {
+        self.state.mods.iter().filter_map(|(id, entry)| {
+            (entry.shared && entry.files.values().any(|file| file.upload))
+                .then_some((id.as_str(), entry))
+        })
+    }
+
+    fn has_upload_files(&self) -> bool {
+        self.upload_mods().next().is_some() || !self.state.extra_files.is_empty()
     }
 
     fn open_presets(&mut self) {
@@ -689,7 +691,7 @@ impl Sharing {
     }
 
     fn can_publish(&self) -> bool {
-        self.presets.pending().is_some() || self.rows().next().is_some()
+        self.presets.pending().is_some() || self.has_upload_files()
     }
 
     fn generate(&mut self) {
@@ -1048,7 +1050,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 let presets_pending = app.presets.pending().is_some();
                 match key.code {
                     KeyCode::Char('y' | 'Y') => app.upload(!presets_pending),
-                    KeyCode::Char('a' | 'A') if presets_pending && app.rows().next().is_some() => {
+                    KeyCode::Char('a' | 'A') if presets_pending && app.has_upload_files() => {
                         app.upload(true)
                     }
                     _ => {}
@@ -1060,6 +1062,28 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('s' | 'S') => screen = app.settings(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
+                    KeyCode::Up | KeyCode::Down => {
+                        let count = app.upload_mods().count() + app.state.extra_files.len();
+                        if count > 0 {
+                            let current = app.upload_selection.selected().unwrap_or(0);
+                            let next = if key.code == KeyCode::Up {
+                                current.saturating_sub(1)
+                            } else {
+                                (current + 1).min(count - 1)
+                            };
+                            app.upload_selection.select(Some(next));
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('i' | 'I') => {
+                        let id = app
+                            .upload_selection
+                            .selected()
+                            .and_then(|index| app.upload_mods().nth(index))
+                            .map(|(id, _)| id.to_owned());
+                        if let Some(id) = id {
+                            app.show_picker(PickerMode::Edit(id));
+                        }
+                    }
                     KeyCode::Char('e') => app.show_picker(PickerMode::Upload),
                     KeyCode::Char('a' | 'A') => app.show_picker(PickerMode::Add),
                     KeyCode::Char('g') => app.generate(),
@@ -1355,7 +1379,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         .pending()
         .map_or(0, |draft| draft.changes().len());
     let block = Block::bordered().title(format!("Upload list · {pending} pending preset changes"));
-    if app.rows().next().is_none() {
+    if !app.has_upload_files() {
         frame.render_widget(
             Paragraph::new("Press E to select upload files or A to add a mod.")
                 .block(block)
@@ -1363,10 +1387,38 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             list,
         );
     } else {
-        frame.render_widget(List::new(app.rows()).block(block), list);
+        let mut rows: Vec<_> = app
+            .upload_mods()
+            .map(|(_, entry)| {
+                let count = entry.files.values().filter(|file| file.upload).count();
+                format!(
+                    "{} · {count} selected files",
+                    presentation::terminal_text(&entry.name)
+                )
+            })
+            .collect();
+        rows.extend(
+            app.state
+                .extra_files
+                .keys()
+                .map(|name| format!("extra/{}", presentation::terminal_text(name))),
+        );
+        let index = app
+            .upload_selection
+            .selected()
+            .unwrap_or(0)
+            .min(rows.len() - 1);
+        app.upload_selection.select(Some(index));
+        frame.render_stateful_widget(
+            List::new(rows)
+                .block(block)
+                .highlight_style(Style::new().fg(Color::Black).bg(accent)),
+            list,
+            &mut app.upload_selection,
+        );
     }
     let keys = if confirm && pending > 0 {
-        if app.rows().next().is_some() {
+        if app.has_upload_files() {
             "Y Publish presets only    A Publish presets and selected files    Esc Cancel"
         } else {
             "Y Publish presets only    Esc Cancel"
@@ -1374,7 +1426,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "P Presets    R Show remote    U Upload & publish    G Generate JSON\nE Select upload files    A Add mod    C Check Drive    S Settings\nH Help    L Error log    V About    Q Quit"
+        "P Presets    R Show remote    U Upload & publish    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -1847,7 +1899,7 @@ impl eframe::App for Desktop {
                         }
                         if ui
                             .add_enabled(
-                                app.rows().next().is_some(),
+                                app.has_upload_files(),
                                 egui::Button::new("Publish presets and selected files"),
                             )
                             .clicked()
@@ -1882,20 +1934,84 @@ impl eframe::App for Desktop {
                 },
             );
         }
-        if app.rows().next().is_none() {
+        if !app.has_upload_files() {
             ui.label("Select upload files or add a mod.");
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for row in app.rows() {
-                ui.label(row);
-            }
-        });
+        let mut edit = None;
+        egui::ScrollArea::vertical()
+            .id_salt("upload_list")
+            .show(ui, |ui| {
+                for (id, entry) in app.upload_mods() {
+                    ui.push_id(id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let count = entry.files.values().filter(|file| file.upload).count();
+                            ui.collapsing(
+                                format!("{} · {count} selected files", entry.name),
+                                |ui| {
+                                    for (path, _) in
+                                        entry.files.iter().filter(|(_, file)| file.upload)
+                                    {
+                                        ui.label(format!("mods/{path}"));
+                                    }
+                                },
+                            );
+                            if ui
+                                .add_enabled(app.task.is_none(), egui::Button::new("Edit mod"))
+                                .clicked()
+                            {
+                                edit = Some(id.to_owned());
+                            }
+                        });
+                    });
+                }
+                for path in app.state.extra_files.keys() {
+                    ui.label(format!("extra/{path}"));
+                }
+            });
+        if let Some(id) = edit {
+            *confirm = false;
+            app.show_picker(PickerMode::Edit(id));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_a_mod_directly_from_the_upload_list() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("admin_catalog.json");
+        std::fs::write(temp.path().join("example.ba2"), b"archive")?;
+        let mut app = Sharing::open(&path, temp.path())?;
+        app.open_picker(PickerMode::Add)?;
+        let picker = app.picker.as_mut().context("missing editor")?;
+        picker.name = "Example Mod".into();
+        picker.files.insert("example.ba2".into());
+        app.save();
+
+        let id = app
+            .upload_mods()
+            .next()
+            .context("missing upload mod")?
+            .0
+            .to_owned();
+        app.open_picker(PickerMode::Edit(id.clone()))?;
+        let picker = app.picker.as_mut().context("missing editor")?;
+        assert_eq!(picker.name, "Example Mod");
+        assert_eq!(picker.files, BTreeSet::from(["example.ba2".into()]));
+        picker.name = "Updated Mod".into();
+        picker.version = "2.0".into();
+        app.save();
+
+        let (updated_id, entry) = app.upload_mods().next().context("missing updated mod")?;
+        assert_eq!(updated_id, id);
+        assert_eq!(entry.name, "Updated Mod");
+        assert_eq!(entry.version.as_deref(), Some("2.0"));
+        assert!(app.picker.is_none());
+        Ok(())
+    }
 
     #[test]
     fn toggling_a_mod_controls_its_file_rows() -> Result<()> {
