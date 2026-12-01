@@ -9,6 +9,23 @@
 >
 > * **Zero-Account Client Access:** End users must never need a Proton account. The Client App consumes a single public shared folder URL (`https://drive.proton.me/urls/<token>#<password>`) via `proton-drive-rs` (`ProtonDrivePublicLinkClient`), while the Linux Publisher App wraps the official `proton-drive` CLI v0.9.0 (`--json`) for authenticated uploads and moves.
 
+## Current status
+
+The workspace is at 0.2.0. The Linux admin and shared Proton probe are
+available. The Linux and Windows client crate is still a Phase 3 deliverable.
+Windows builds are client-only. See the [README build matrix](README.md#build-with-make)
+and [QA results](docs/qa.md#recorded-results).
+
+Before public uploads, verify the Viewer link's folder ID against the
+authenticated path, then use the verified ID for writes. Upload only
+privately staged copies that match the catalog hash and size. Verify the
+private backup destination's sharing state and ancestry through authenticated
+metadata. Track unresolved upstream crypto advisories in the
+[dependency review](docs/review.md#rustsec-results).
+
+Bump the shared Cargo workspace version for each milestone or patch.
+Use a minor bump for features and a patch bump for fixes.
+
 ## 1. Architecture Overview & Tech Stack
 
 ### Chosen Tech Stack (Rust Workspace)

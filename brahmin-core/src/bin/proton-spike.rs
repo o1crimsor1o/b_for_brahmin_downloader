@@ -8,6 +8,7 @@ use brahmin_core::{
 use tempfile::NamedTempFile;
 
 const USAGE: &str = "Usage:
+  proton-spike --version
   proton-spike list
   proton-spike download <relative-path> <output> <expected-sha256>
 
@@ -27,6 +28,10 @@ enum Action<'a> {
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let action = match args.as_slice() {
+        [version] if version == "--version" || version == "-V" => {
+            println!("proton-spike {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         [help] if help == "--help" || help == "-h" => {
             println!("{USAGE}");
             return Ok(());

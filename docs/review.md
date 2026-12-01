@@ -4,7 +4,7 @@ Reviewed on 2026-11-30. The review covered the Linux publisher, the Proton Drive
 public-link probe, the shared manifest and catalog code, and the workspace
 lockfile. The downloader app is still planned.
 
-## Code findings
+## Original code findings
 
 1. **High · Publisher writes can target a different folder from the one it checked.**
    The publisher checks the Viewer link and uses a separately supplied
@@ -31,11 +31,28 @@ lockfile. The downloader app is still planned.
    update or refresh its index after writes.
    [Public Drive backend](../brahmin-core/src/backend.rs#L121)
 
+## Application fixes in 0.2.0
+
+- Public publishing compares the Viewer folder ID with authenticated metadata
+  and uses the verified ID in the upload path.
+- Bundle and standalone uploads use temporary copies whose lengths and hashes
+  match the catalog. Backup, restore, and upload staging directories are
+  owner-only on Linux.
+- Backup checks authenticated sharing flags on the destination's ancestor
+  folders and any existing backup file. The check is a preflight and assumes
+  permissions stay stable during the upload.
+- Per-file downloads resolve only the folders on the requested path. A full
+  share walk is used for explicit listing. Each call still starts its own
+  public-link session.
+
 ## RustSec results
 
 A refreshed `cargo audit` scanned 661 locked dependencies and exited with
 three vulnerabilities and one unmaintained-package warning. This is a
-dependency-level result. Application-level reachability was not established.
+dependency-level result. Application-level reachability was not established for the timing advisories.
+The advisory for `curve25519-dalek 4.1.3` says the affected AVX-512 backend
+requires a nightly build. The supported stable-toolchain builds avoid that
+backend. [RustSec workaround](https://rustsec.org/advisories/RUSTSEC-2026-0620.html#workaround)
 
 | Package | Locked | Finding | Patched release |
 | --- | --- | --- | --- |
@@ -63,6 +80,6 @@ Proton pins, the `directories` dependency, and transitive `reqwest`.
 | `directories` | 5.0.1 | 6.0.0 |
 | `reqwest` | 0.13.1 | 0.13.5 |
 
-The registry index also listed Proton 0.13.0. The review kept the existing
-pins and lockfile. Evaluate Proton upgrades as a pair against the live
+The registry index also listed Proton 0.13.0. Version 0.2.0 keeps the previously reviewed third-party versions. It uses the
+already-locked `libc` directly for Linux safe-open flags. Evaluate Proton upgrades as a pair against the live
 public-link QA and repeat the audit before treating a version change as a fix.

@@ -1,16 +1,19 @@
 # B-for-Brahmin Downloader
 
+Current workspace version **0.2.0**.
+
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
 a shared Rust library for manifest validation, streaming checksums, catalog
 import previews, downloader state, directory detection, and startup assets.
 The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
 catalog import, extra-file selection and sharing, initial publishing, and private
-backup and restore. The Linux/Windows downloader is planned.
+backup and restore. The Linux and Windows downloader is planned. There is
+no Windows client build yet.
 
 ## Build with Make
 
-Run GNU Make from the repository root with Rust 1.96 or newer.
+Run GNU Make from the repository root with stable Rust 1.96 or newer.
 
 | Command | Build | Output |
 | --- | --- | --- |
@@ -52,4 +55,6 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 - [Code and dependency review](docs/review.md) records publisher risks, RustSec advisories, and upgrade candidates.
 - [Implementation plan](plan.md) defines the data contracts, architecture, and remaining milestones.
 
-Use the `development` branch and commit each completed milestone there.
+Use the `development` branch and commit each completed milestone there. Bump
+the shared workspace version for each milestone or patch. Run
+`brahmin-admin --version` or `proton-spike --version` to check a built binary.

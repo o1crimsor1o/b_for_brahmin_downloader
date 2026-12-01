@@ -87,3 +87,10 @@ to a fresh local path. The parsed JSON matched the original. A second restore
 to the same path was rejected and the existing file's SHA-256 stayed the same.
 
 Authenticated replacement, quota, and move checks are pending.
+
+For 0.2.0, the Linux verification matched the authenticated upload folder
+ID against the existing Viewer link and rejected a folder without a public
+link. Live metadata rejected a shared backup destination and let the private
+QA folder reach the upload step. Uploads were simulated during those checks.
+Both public fixture downloads passed SHA-256 verification after the backend
+changed to path-based lookup.

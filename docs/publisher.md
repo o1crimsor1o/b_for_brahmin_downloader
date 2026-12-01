@@ -103,8 +103,12 @@ cargo run --locked -p brahmin-admin -- publish-initial admin_catalog.json /path/
   /my-files/Fallout76_Public "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-The command verifies the catalog sources and streams the public copies back to
-check their SHA-256 hashes before uploading the manifest. If an upload fails
+The publisher checks that the Viewer link and the authenticated path identify
+the same Drive folder before uploading. It creates a private temporary copy
+of each source and checks its size and SHA-256 before upload. Allow enough free
+space in the system temporary directory for the largest file being published.
+The publisher streams public copies back to verify them and uploads the
+manifest after the bundle files have passed. If an upload fails
 before the manifest is published, retry with the same catalog. Matching files
 from the earlier attempt are reused. A share that already contains a manifest
 or unrelated files is rejected.
@@ -119,7 +123,9 @@ the private catalog.
 
 Install and authenticate the Proton Drive CLI as described in the
 [QA runbook](qa.md). Pass the actual public root and the unshared backup
-directory. Back up to a sibling outside any public share.
+directory. Back up to a sibling under `/my-files/`. Before upload the
+publisher checks the folder, its ancestors, and any existing backup file
+for shared access. Keep folder sharing unchanged during backup.
 
 ```sh
 cargo run --locked -p brahmin-admin -- backup admin_catalog.json \

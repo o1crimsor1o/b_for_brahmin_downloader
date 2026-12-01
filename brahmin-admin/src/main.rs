@@ -5,6 +5,7 @@ mod plan;
 mod publish;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod sharing;
+mod snapshot;
 mod store;
 
 use std::{env, ffi::OsString, path::Path};
@@ -13,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
 const HELP: &str = "Usage:
+  brahmin-admin --version
   brahmin-admin tui <catalog.json> <mod-directory>
   brahmin-admin gui <catalog.json> <mod-directory>
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
@@ -35,6 +37,7 @@ async fn main() -> Result<()> {
     };
     match command.to_str() {
         Some("--help" | "-h") => println!("{HELP}"),
+        Some("--version" | "-V") => println!("brahmin-admin {}", env!("CARGO_PKG_VERSION")),
         #[cfg(feature = "tui")]
         Some("tui") => {
             let [catalog, mods] = args else {

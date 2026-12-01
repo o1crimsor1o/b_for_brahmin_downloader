@@ -17,11 +17,12 @@ pub async fn upload(catalog: &Path, shared: &str, private: &str) -> Result<()> {
     let remote = private_catalog_path(shared, private)?;
     let catalog: AdminCatalog = store::read_json(catalog)?;
     validate_catalog(&catalog)?;
-    let staging = tempfile::tempdir().context("creating private backup staging directory")?;
+    let staging = store::private_staging()?;
     let staged_catalog = staging.path().join(CATALOG_FILENAME);
     store::save_catalog(&staged_catalog, &catalog)?;
+    let verified = CliBackend::verify_private_backup_directory(private, CATALOG_FILENAME).await?;
     CliBackend::new(None)
-        .upload_file(&staged_catalog, private, ConflictStrategy::Replace)
+        .upload_file(&staged_catalog, &verified, ConflictStrategy::Replace)
         .await?;
     println!("Backed up catalog to {remote}");
     Ok(())
@@ -34,7 +35,7 @@ pub async fn restore(destination: &Path, shared: &str, private: &str) -> Result<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("checking restore destination"),
     }
-    let staging = tempfile::tempdir().context("creating private restore staging directory")?;
+    let staging = store::private_staging()?;
     CliBackend::download_private_file(&remote, staging.path()).await?;
     let staged_catalog = staging.path().join(CATALOG_FILENAME);
     ensure!(

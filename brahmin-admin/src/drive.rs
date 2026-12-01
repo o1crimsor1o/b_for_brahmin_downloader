@@ -4,7 +4,51 @@ use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::backend::{
     ConflictStrategy, ProtonBackend, PublicLinkBackend, RateLimiter, RemoteEntry,
 };
+use serde::Deserialize;
 use tokio::process::Command;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DriveNode {
+    uid: String,
+    #[serde(rename = "type")]
+    kind: String,
+    name: NodeName,
+    direct_role: String,
+    is_shared: bool,
+    is_shared_by_url: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct NodeName {
+    ok: bool,
+    value: Option<String>,
+}
+
+impl DriveNode {
+    fn ensure_owned_private(&self, path: &str) -> Result<()> {
+        ensure!(
+            self.direct_role == "admin" && !self.is_shared && self.is_shared_by_url == Some(false),
+            "Proton Drive reports shared access or insufficient ownership for {path:?}"
+        );
+        Ok(())
+    }
+}
+
+fn pinned_path(path: &str, uid: &str) -> Result<String> {
+    ensure!(
+        !uid.is_empty()
+            && uid.contains('~')
+            && uid
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_~=".contains(&byte)),
+        "invalid folder ID from Proton Drive"
+    );
+    let (parent, _) = path
+        .rsplit_once('/')
+        .context("expected a Proton Drive folder path")?;
+    Ok(format!("{parent}/{uid}"))
+}
 
 pub struct CliBackend {
     public: PublicLinkBackend,
@@ -18,14 +62,79 @@ impl CliBackend {
     }
 
     pub async fn download_private_file(remote_path: &str, directory: &Path) -> Result<()> {
-        Self::filesystem("download", &[remote_path.as_ref(), directory.as_os_str()]).await
+        Self::filesystem("download", &[remote_path.as_ref(), directory.as_os_str()]).await?;
+        Ok(())
     }
 
-    async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
+    pub async fn verify_publish_destination(&self, path: &str, share_url: &str) -> Result<String> {
+        let node = Self::node_info(path).await?;
+        ensure!(
+            node.kind == "folder" && node.is_shared_by_url == Some(true),
+            "authenticated publish destination must be a folder with a public link"
+        );
+        let public_id = self.public.shared_folder_id(share_url).await?;
+        ensure!(
+            node.uid == public_id,
+            "the authenticated folder and Viewer link point to different folders"
+        );
+        pinned_path(path, &node.uid)
+    }
+
+    pub async fn verify_private_backup_directory(path: &str, filename: &str) -> Result<String> {
+        let subpath = path
+            .strip_prefix("/my-files/")
+            .context("private backups require a folder under /my-files")?;
+        // /my-files itself is the account's implicit owner share. Inspect each actual
+        // folder below it to catch access inherited from a shared ancestor.
+        let mut pinned = "/my-files".to_owned();
+        for component in subpath.split('/') {
+            let candidate = format!("{pinned}/{component}");
+            let node = Self::node_info(&candidate)
+                .await
+                .context("checking private backup folder ancestry")?;
+            ensure!(
+                node.kind == "folder",
+                "backup path component must be a folder"
+            );
+            node.ensure_owned_private(path)?;
+            pinned = pinned_path(&candidate, &node.uid)?;
+        }
+
+        let items: Vec<DriveNode> =
+            serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
+                .context("reading private backup folder entries")?;
+        let mut found = false;
+        for item in items {
+            let name = item
+                .name
+                .value
+                .as_deref()
+                .filter(|_| item.name.ok)
+                .context("cannot verify the backup destination against an unreadable node name")?;
+            if name.eq_ignore_ascii_case(filename) {
+                ensure!(
+                    !found && name == filename && item.kind == "file",
+                    "ambiguous catalog backup filename"
+                );
+                item.ensure_owned_private(path)?;
+                found = true;
+            }
+        }
+        Ok(pinned)
+    }
+
+    async fn node_info(path: &str) -> Result<DriveNode> {
+        serde_json::from_value(Self::filesystem("info", &[path.as_ref()]).await?)
+            .context("reading Proton Drive node metadata")
+    }
+
+    async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value> {
         let output = Command::new("proton-drive")
             .args(["filesystem", command])
             .args(args)
             .arg("--json")
+            .env_remove("BRAHMIN_SHARE_URL")
+            .env_remove("BRAHMIN_SHARE_PASSWORD")
             .stdin(Stdio::null())
             .output()
             .await
@@ -41,7 +150,7 @@ impl CliBackend {
         if response.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
             bail!("proton-drive filesystem {command} reported failure: {response}");
         }
-        Ok(())
+        Ok(response)
     }
 }
 
@@ -82,10 +191,12 @@ impl ProtonBackend for CliBackend {
                 "replace".as_ref(),
             ],
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn move_file(&self, remote_src: &str, remote_dst: &str) -> Result<()> {
-        Self::filesystem("move", &[remote_src.as_ref(), remote_dst.as_ref()]).await
+        Self::filesystem("move", &[remote_src.as_ref(), remote_dst.as_ref()]).await?;
+        Ok(())
     }
 }

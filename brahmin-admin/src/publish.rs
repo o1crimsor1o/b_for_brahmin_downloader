@@ -8,7 +8,7 @@ use brahmin_core::{
     manifest::MANIFEST_FILENAME,
 };
 
-use crate::{drive::CliBackend, drive_path, extra, plan};
+use crate::{drive::CliBackend, drive_path, extra, plan, snapshot::VerifiedSnapshot};
 
 pub async fn initial(
     catalog: &AdminCatalog,
@@ -20,11 +20,14 @@ pub async fn initial(
     let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
     let password = env::var("BRAHMIN_SHARE_PASSWORD").ok();
     let backend = CliBackend::new(password);
+    let verified_root = backend
+        .verify_publish_destination(shared_root, &share_url)
+        .await?;
     publish(
         &backend,
         catalog,
         mods_root,
-        shared_root,
+        &verified_root,
         &share_url,
         last_updated,
     )
@@ -89,13 +92,15 @@ async fn publish(
             .rsplit_once('/')
             .context("expected a mod subfolder")?;
         let source = root.join(&file.filename);
+        let canonical_source = source.canonicalize()?;
         ensure!(
-            source.canonicalize()?.starts_with(&root),
-            "source {source:?} resolves outside the mods root"
+            canonical_source == source,
+            "source {source:?} traverses a symbolic link"
         );
+        let snapshot = VerifiedSnapshot::create(&canonical_source, &file.sha256, file.size_bytes)?;
         backend
             .upload_file(
-                &source,
+                &snapshot.path,
                 &format!("{shared_root}/{parent}"),
                 ConflictStrategy::Replace,
             )
@@ -129,6 +134,9 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
     );
     let share_url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
     let backend = CliBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let verified_root = backend
+        .verify_publish_destination(shared_root, &share_url)
+        .await?;
     let listing = backend.list_shared_folder(&share_url).await?;
     let existing: BTreeSet<_> = listing.iter().map(|entry| entry.path.as_str()).collect();
     let candidate_paths: BTreeSet<_> = files.iter().map(|file| file.remote_path.as_str()).collect();
@@ -144,7 +152,15 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
             .map(|path| ("current share", path))
             .chain(candidate_paths.iter().map(|path| ("extra files", *path))),
     )?;
-    upload_extras(&backend, &share_url, shared_root, &files, &existing, true).await?;
+    upload_extras(
+        &backend,
+        &share_url,
+        &verified_root,
+        &files,
+        &existing,
+        true,
+    )
+    .await?;
     println!("Verified {} extra files", files.len());
     Ok(())
 }
@@ -173,9 +189,10 @@ async fn upload_extras(
             .remote_path
             .rsplit_once('/')
             .context("expected an extra subfolder")?;
+        let snapshot = VerifiedSnapshot::create(&file.source, &file.sha256, file.size_bytes)?;
         backend
             .upload_file(
-                &file.source,
+                &snapshot.path,
                 &format!("{shared_root}/{parent}"),
                 ConflictStrategy::Replace,
             )

@@ -58,10 +58,7 @@ impl PublicLinkBackend {
         Self { password }
     }
 
-    async fn open(
-        &self,
-        url: &str,
-    ) -> Result<(ProtonDrivePublicLinkClient, BTreeMap<String, Node>)> {
+    async fn open_folder(&self, url: &str) -> Result<(ProtonDrivePublicLinkClient, Node)> {
         let config = ProtonClientConfiguration::new(concat!(
             "external-drive-brahmin@",
             env!("CARGO_PKG_VERSION")
@@ -75,6 +72,16 @@ impl PublicLinkBackend {
             })?;
         let root = client.get_root_node().await.context("reading share root")?;
         ensure!(root.is_folder(), "expected a shared folder");
+        Ok((client, root))
+    }
+
+    pub async fn shared_folder_id(&self, url: &str) -> Result<String> {
+        let (_, root) = self.open_folder(url).await?;
+        Ok(root.uid.to_string())
+    }
+
+    async fn list_files(&self, url: &str) -> Result<BTreeMap<String, Node>> {
+        let (client, root) = self.open_folder(url).await?;
         let nodes = client
             .enumerate_subtree(&root.uid)
             .await
@@ -108,13 +115,13 @@ impl PublicLinkBackend {
             }
         }
 
-        Ok((client, files))
+        Ok(files)
     }
 }
 
 impl ProtonBackend for PublicLinkBackend {
     async fn list_shared_folder(&self, share_url: &str) -> Result<Vec<RemoteEntry>> {
-        let (_, files) = self.open(share_url).await?;
+        let files = self.list_files(share_url).await?;
         Ok(files.into_keys().map(|path| RemoteEntry { path }).collect())
     }
 
@@ -126,10 +133,30 @@ impl ProtonBackend for PublicLinkBackend {
         rate_limiter: Option<&mut RateLimiter<'_>>,
     ) -> Result<()> {
         ensure!(is_share_path(relative_path), "invalid relative share path");
-        let (client, files) = self.open(share_url).await?;
-        let node = files
-            .get(relative_path)
-            .context("file not found in the share")?;
+        let (client, mut node) = self.open_folder(share_url).await?;
+        for component in relative_path.split('/') {
+            ensure!(
+                node.is_folder(),
+                "a parent of the requested file is not a folder"
+            );
+            let children = client
+                .enumerate_folder_children_node_uids(&node.uid)
+                .await
+                .context("listing the requested file's parent")?;
+            let nodes = client
+                .enumerate_nodes(&children)
+                .await
+                .context("reading details for the requested file's parent")?;
+            let mut matches = nodes
+                .into_iter()
+                .filter(|child| !child.trashed && child.name == component);
+            node = matches.next().context("file not found in the share")?;
+            ensure!(
+                matches.next().is_none(),
+                "ambiguous share path {relative_path:?}"
+            );
+        }
+        ensure!(node.is_file(), "expected a file at {relative_path:?}");
         let mut writer = RateLimitedWriter {
             dest_writer,
             rate_limiter,

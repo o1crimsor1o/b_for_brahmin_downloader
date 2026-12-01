@@ -9,6 +9,19 @@ use brahmin_core::catalog::AdminCatalog;
 use serde::de::DeserializeOwned;
 use tempfile::NamedTempFile;
 
+pub fn private_staging() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("brahmin-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+        .tempdir()
+        .context("creating private staging directory")
+}
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let file = File::open(path).with_context(|| format!("opening {path:?}"))?;
     serde_json::from_reader(BufReader::new(file)).with_context(|| format!("reading {path:?}"))

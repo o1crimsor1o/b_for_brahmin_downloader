@@ -12,7 +12,7 @@ The planned Cargo workspace has three members:
 
 ## Build, Test, and Development Commands
 
-Start with the Proton Drive verification spike described in `plan.md` before scaffolding either interface. Use Rust 1.96 or newer. Run these commands from the repository root:
+Use Rust 1.96 or newer. The Proton Drive verification results are in `docs/qa.md`. Run these commands from the repository root:
 
 - `cargo build --workspace` compiles the workspace on the current platform.
 - `cargo test --workspace` runs the Rust test suite.
@@ -31,4 +31,4 @@ Use Rust's built-in test framework. Put unit tests alongside the code and integr
 
 ## Commit & Pull Request Guidelines
 
-Work on `development` and commit after each completed milestone. Use short, imperative subjects. In pull requests, summarize the behavior changed, list verification commands and results, link relevant issues, and include screenshots for visible UI changes.
+Work on `development` and commit after each completed milestone. Bump `workspace.package.version` in the root `Cargo.toml` for every milestone or patch and update the local package versions in `Cargo.lock`. Use a minor bump for a feature milestone and a patch bump for a fix. Use short, imperative subjects. In pull requests, summarize the behavior changed, list verification commands and results, link relevant issues, and include screenshots for visible UI changes.

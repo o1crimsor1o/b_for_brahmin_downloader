@@ -466,12 +466,13 @@ dependencies = [
 
 [[package]]
 name = "brahmin-admin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "brahmin-core",
  "crossterm",
  "eframe",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
@@ -481,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "directories",
