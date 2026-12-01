@@ -94,6 +94,25 @@ impl CliBackend {
         Ok(verified)
     }
 
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn check_cli() -> Result<()> {
+        let status = Self::command()
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .context("Launch proton-drive from PATH")?;
+        ensure!(status.success(), "proton-drive --help exited with {status}");
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn check_account() -> Result<()> {
+        Self::filesystem("list", &["/my-files".as_ref()]).await?;
+        Ok(())
+    }
+
     async fn destination_for_upload(&self, path: &str) -> Result<String> {
         let Some(root) = &self.publication else {
             return Ok(path.to_owned());
@@ -210,14 +229,21 @@ impl CliBackend {
             .context("reading Proton Drive node metadata")
     }
 
-    async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value> {
-        let output = Command::new("proton-drive")
-            .args(["filesystem", command])
-            .args(args)
-            .arg("--json")
+    fn command() -> Command {
+        let mut command = Command::new("proton-drive");
+        command
             .env_remove("BRAHMIN_SHARE_URL")
             .env_remove("BRAHMIN_SHARE_PASSWORD")
             .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value> {
+        let output = Self::command()
+            .args(["filesystem", command])
+            .args(args)
+            .arg("--json")
             .output()
             .await
             .context("running proton-drive")?;

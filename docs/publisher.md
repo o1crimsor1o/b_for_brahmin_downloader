@@ -52,9 +52,15 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 4. Choose **Apply**. In the TUI, use **Tab** or the arrow keys to select a
    field, **Ctrl+U** to clear it, **Enter** to apply, or **Esc** to cancel.
 
-The TUI opens Settings if no Viewer link is configured and highlights
-**Viewer link**. Use your terminal's Paste command as soon as you see
+Both interfaces open Settings if no Viewer link is configured. The TUI
+highlights **Viewer link**. Use your terminal's Paste command as soon as you see
 **Editing → Viewer link**. The link is visible so you can verify what was pasted.
+
+Applying settings runs three read-only checks. The upload list shows whether
+the CLI can launch, whether it can access **My files**, and whether the Viewer
+link resolves to the configured folder. Choose **Check Proton Drive** or press
+**C** in the TUI to rerun the checks after signing in or changing the folder
+share. The publisher checks the destination again when you publish.
 
 Settings changes are held in memory for the current session. To prefill
 settings at startup, set `BRAHMIN_SHARE_URL`, optionally

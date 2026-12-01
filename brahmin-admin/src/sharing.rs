@@ -25,7 +25,7 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::{extra, publish, selection, store};
+use crate::{extra, publish, selection, setup, store};
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -38,7 +38,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Sign in to upload",
-        "In a separate terminal, run proton-drive auth login. This signs in the publisher. The Viewer link lets people download and lets the publisher check that it is uploading to the right folder.",
+        "In a separate terminal, run proton-drive auth login. Then choose Check Proton Drive (C) from the upload list to verify account access and the Viewer link.",
     ),
     (
         "Decide what to publish",
@@ -59,7 +59,13 @@ struct Sharing {
     access: ShareAccess,
     errors: ErrorLog,
     status: String,
-    task: Option<(&'static str, mpsc::Receiver<Result<String>>)>,
+    setup_results: Option<[String; 3]>,
+    task: Option<(&'static str, mpsc::Receiver<Result<TaskOutput>>)>,
+}
+
+enum TaskOutput {
+    Status(String),
+    Setup([setup::Check; 3]),
 }
 
 enum Choice {
@@ -139,6 +145,7 @@ impl Sharing {
                 .trim()
                 .to_owned(),
             status: String::new(),
+            setup_results: None,
             task: None,
         })
     }
@@ -258,7 +265,7 @@ impl Sharing {
         }
         self.drive = form.directory.trim().to_owned();
         self.access = form.access.clone();
-        self.status = "Settings applied. The publisher is ready to check your destination.".into();
+        self.check_setup();
         true
     }
 
@@ -310,7 +317,7 @@ impl Sharing {
         let (catalog, root) = (self.catalog.clone(), self.root.clone());
         self.start("Generate JSON", "Generating public JSON…", move || {
             let output = selection::export_manifest(&catalog, &root)?;
-            Ok(format!("Saved {}", output.display()))
+            Ok(TaskOutput::Status(format!("Saved {}", output.display())))
         });
     }
 
@@ -331,7 +338,27 @@ impl Sharing {
                     .build()
                     .context("starting publisher runtime")?;
                 runtime.block_on(publish::selected(&catalog, &root, &drive, &access))?;
-                Ok("Upload verified and public JSON published".into())
+                Ok(TaskOutput::Status(
+                    "Upload verified and public JSON published".into(),
+                ))
+            },
+        );
+    }
+
+    fn check_setup(&mut self) {
+        let (drive, access) = (self.drive.clone(), self.access.clone());
+        self.setup_results = None;
+        self.start(
+            "Check Proton Drive",
+            "Checking Proton Drive setup…",
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("starting publisher runtime")?;
+                Ok(TaskOutput::Setup(
+                    runtime.block_on(setup::run(&drive, &access)),
+                ))
             },
         );
     }
@@ -340,7 +367,7 @@ impl Sharing {
         &mut self,
         operation: &'static str,
         status: &str,
-        work: impl FnOnce() -> Result<String> + Send + 'static,
+        work: impl FnOnce() -> Result<TaskOutput> + Send + 'static,
     ) {
         if self.task.is_some() {
             return;
@@ -365,7 +392,29 @@ impl Sharing {
         };
         let operation = *operation;
         let status = match task.try_recv() {
-            Ok(Ok(status)) => status,
+            Ok(Ok(TaskOutput::Status(status))) => status,
+            Ok(Ok(TaskOutput::Setup(checks))) => {
+                let mut labels = setup::LABELS.into_iter();
+                let mut passed = true;
+                self.setup_results = Some(checks.map(|check| {
+                    let label = labels.next().expect("one label per setup check");
+                    let outcome = match check {
+                        setup::Check::Passed(message) => message,
+                        setup::Check::Failed(message, error) => {
+                            passed = false;
+                            self.errors.record(label, &error, &self.access);
+                            message
+                        }
+                        setup::Check::Skipped => "Skipped",
+                    };
+                    format!("{label} · {outcome}")
+                }));
+                if passed {
+                    "Proton Drive setup verified".into()
+                } else {
+                    "Proton Drive setup needs attention. See Error log for details.".into()
+                }
+            }
             Ok(Err(error)) => self.errors.record(operation, &error, &self.access),
             Err(mpsc::TryRecvError::Disconnected) => self.errors.record(
                 operation,
@@ -474,6 +523,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('e') => app.show_picker(false),
                     KeyCode::Char('b') => app.show_picker(true),
                     KeyCode::Char('g') => app.generate(),
+                    KeyCode::Char('c' | 'C') => app.check_setup(),
                     KeyCode::Char('u') if app.rows().next().is_some() => {
                         upload_confirmed = app.prepare_upload(&mut screen);
                     }
@@ -593,6 +643,17 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         );
         return;
     }
+    let list = if let Some(results) = &app.setup_results {
+        let [checks, list] =
+            Layout::vertical([Constraint::Length(5), Constraint::Min(1)]).areas(list);
+        frame.render_widget(
+            Paragraph::new(results.join("\n")).block(Block::bordered().title("Proton Drive setup")),
+            checks,
+        );
+        list
+    } else {
+        list
+    };
     let block = Block::bordered().title("Upload list");
     if app.rows().next().is_none() {
         frame.render_widget(
@@ -609,7 +670,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     let keys = if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "E Select    B New bundle    G Generate JSON    U Upload & publish\nS Settings    H Help    L Error log    V About    Q Quit"
+        "E Select    B New bundle    G Generate JSON    U Upload & publish\nC Check Proton Drive    S Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -667,10 +728,15 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
             visuals.hyperlink_color = egui::Color32::from_rgb(r, g, b);
             context.egui_ctx.set_visuals(visuals);
+            let screen = if app.access.link.is_empty() {
+                app.settings()
+            } else {
+                Screen::Main
+            };
             Ok(Box::new(Desktop {
                 app,
                 confirm: false,
-                screen: Screen::Main,
+                screen,
                 herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
                     "brahmin-logo",
@@ -822,6 +888,10 @@ impl eframe::App for Desktop {
             ui.horizontal(|ui| {
                 ui.label("Public Drive folder");
                 ui.label(&app.drive);
+                if ui.button("Check Proton Drive").clicked() {
+                    *confirm = false;
+                    app.check_setup();
+                }
                 if ui
                     .add_enabled(
                         app.rows().next().is_some(),
@@ -845,6 +915,11 @@ impl eframe::App for Desktop {
                 });
             }
         });
+        if let Some(results) = &app.setup_results {
+            for result in results {
+                ui.label(result);
+            }
+        }
         ui.separator();
         ui.heading("Upload list");
         if app.rows().next().is_none() {

@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.7.4**. Linux has separate publisher and downloader
+The workspace is at **0.8.0**. Linux has separate publisher and downloader
 GUI and TUI executables. Windows has separate downloader GUI and TUI
 executables. Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).
@@ -19,18 +19,16 @@ executables. Each variant also exposes CLI commands. See the
 | Area | Available now | Open work |
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, native upload list and bundle creation, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore | In-app setup checks and publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
+| Linux publisher | CLI catalog import and planning, native upload list and bundle creation, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks | Publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
 | Linux and Windows downloader | Library detection and destination override, public catalog browsing, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog | Transfer progress and cancellation, recovery after interrupted transfers or partial installs, installed-version tracking, cached catalog, app downloads and updates |
 | Release verification | Workspace tests, formatting, Clippy, staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and earlier Wine coverage of the CLI | Current interactive Linux GUI and native Windows QA, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
 
-1. **First-run setup.** Add a publisher check for whether the Proton Drive
-   CLI can be launched, whether it is signed in, and whether the authenticated
-   path and Viewer link refer to the same folder. Show a separate result for
-   each check before the user attempts an upload. Remember ordinary settings
-   across launches and store share credentials through the OS credential store
-   if persistence is enabled.
+1. **First-run setup.** The publisher checks CLI availability, account access,
+   and whether the Viewer link matches the authenticated folder. Remaining work
+   is to remember ordinary settings across launches and use the OS credential
+   store for persisted share credentials.
 2. **Catalog maintenance.** Show a dry-run summary before public writes.
    Design replacement and unpublishing around versioned remote paths so the
    active manifest can keep pointing at verified files during publication.

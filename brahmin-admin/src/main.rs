@@ -5,6 +5,8 @@ mod plan;
 mod publish;
 mod selection;
 #[cfg(any(feature = "tui", feature = "gui"))]
+mod setup;
+#[cfg(any(feature = "tui", feature = "gui"))]
 mod sharing;
 mod snapshot;
 mod store;

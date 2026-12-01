@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.7.4**.
+Current workspace version **0.8.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -21,7 +21,9 @@ The downloader also shows live status and errors below its catalog.
 Open **Settings** in either app (**S** in the terminal) and paste the full
 Proton Drive folder **Viewer link**, including the part after `#`. Enter a
 share password only if you set one separately in Proton Drive. The publisher
-also needs the authenticated path to that same folder. Use **Error log**
+also needs the authenticated path to that same folder. Applying publisher
+settings runs the Proton Drive setup checks. Use **Check Proton Drive**
+(**C** in the terminal) to rerun them. Use **Error log**
 (**L** in the terminal) for the cause of a failed upload or download.
 Settings changes and error history apply to the current session.
 The TUI opens Settings automatically if no Viewer link is configured.
