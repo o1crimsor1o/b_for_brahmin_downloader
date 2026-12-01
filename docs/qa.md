@@ -100,3 +100,10 @@ Windows downloader. Under Wine, the Windows executable reported its version,
 listed the QA Viewer catalog, and installed `qa-test` into a scratch folder.
 The downloaded file matched the local fixture byte for byte. Native Windows
 desktop and packaging QA remain pending.
+
+For 0.4.0, `make all` built both Linux GUI and TUI variants and the Windows
+client. A staged `make install` placed both combined Linux binaries in
+`usr/local/bin/` under the staging root. The Linux TUI listed the live
+Viewer catalog and downloaded a byte-identical QA fixture. The Windows
+GUI-enabled build reported version 0.4.0 under Wine using its CLI.
+Interactive GUI verification is pending.

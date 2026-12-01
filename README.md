@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.3.0**.
+Current workspace version **0.4.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -8,9 +8,9 @@ a shared Rust library for manifest validation, streaming checksums, catalog
 import previews, downloader state, directory detection, and startup assets.
 The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
 catalog import, extra-file selection and sharing, initial publishing, and private
-backup and restore. The Linux and Windows downloader has a working CLI for
-listing the public catalog and downloading verified mod bundles. The desktop
-client is planned.
+backup and restore. The Linux downloader has a CLI, TUI, and GUI. The Windows
+downloader has a GUI and CLI. Both download verified mod bundles from the public
+catalog.
 
 ## Build with Make
 
@@ -18,17 +18,33 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 
 | Command | Build | Output |
 | --- | --- | --- |
-| `make linux` | Linux admin with CLI, TUI, and GUI, plus the Linux client | `target/release/` |
-| `make linux-tui` | Linux admin with CLI and TUI | `target/linux-tui/release/brahmin-admin` |
-| `make linux-gui` | Linux admin with CLI and GUI | `target/linux-gui/release/brahmin-admin` |
-| `make windows` | Windows client | `target/x86_64-pc-windows-msvc/release/brahmin-client.exe` |
-| `make all` | Linux admin and Linux and Windows clients | The platform output directories above |
+| `make linux` | Both Linux variants of the admin and client | The Linux output directories below |
+| `make linux-tui` | Admin and client with terminal UI and CLI | `target/linux-tui/release/` |
+| `make linux-gui` | Admin and client with desktop GUI and CLI | `target/linux-gui/release/` |
+| `make windows` | Windows client with GUI and CLI | `target/x86_64-pc-windows-msvc/release/brahmin-client.exe` |
+| `make all` | Both Linux variants and the Windows client | The platform output directories above |
+| `make install` | Build and install the Linux admin and client with both interfaces | `/usr/local/bin/brahmin-admin`, `/usr/local/bin/brahmin-client` |
 
 The Windows target uses `cargo xwin` from Linux and defaults to
 `x86_64-pc-windows-msvc`. On a Windows host with the MSVC toolchain, use
 `make windows WINDOWS_CARGO=cargo` in a POSIX-compatible Make environment.
 The administrator is a Linux application. Set `TARGET_DIR` to change the
 artifact directory.
+
+## Install on Linux
+
+`make install` installs both binaries to `/usr/local/bin` by default. Use the
+`tui` or `gui` subcommand to pick an interface. Override `PREFIX` for a
+user-local install, or use `DESTDIR` to stage a package.
+
+```sh
+make install PREFIX="$HOME/.local"
+make install DESTDIR=/path/to/package-root
+```
+
+`BINDIR` overrides the complete binary directory. For a system-wide install,
+run the install target with permissions to write to `/usr/local/bin` and with
+Cargo available in the command's environment.
 
 ## Local development
 

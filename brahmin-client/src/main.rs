@@ -1,4 +1,6 @@
 mod download;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod interface;
 
 use std::{env, path::PathBuf};
 
@@ -6,6 +8,8 @@ use anyhow::{Context, Result, bail};
 use brahmin_core::{backend::PublicLinkBackend, detection::detect_mod_directory};
 
 const HELP: &str = "Usage:
+  brahmin-client gui [--mods-dir <directory>]
+  brahmin-client tui [--mods-dir <directory>]
   brahmin-client list
   brahmin-client download <mod-id> [--mods-dir <directory>]
   brahmin-client --version
@@ -17,6 +21,25 @@ Without --mods-dir, the client uses the existing B-for-Brahmin library.";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(windows, feature = "gui"))]
+    if args.is_empty() {
+        return interface::gui(detect_mod_directory()?);
+    }
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    if let Some(command @ ("gui" | "tui")) = args.first().and_then(|arg| arg.to_str()) {
+        let root = match &args[1..] {
+            [] => detect_mod_directory()?,
+            [flag, directory] if flag == "--mods-dir" => Some(PathBuf::from(directory)),
+            _ => bail!("{HELP}"),
+        };
+        return match command {
+            #[cfg(feature = "gui")]
+            "gui" => interface::gui(root),
+            #[cfg(feature = "tui")]
+            "tui" => interface::tui(root),
+            _ => bail!("this build does not include the {command}"),
+        };
+    }
     let download = match args.as_slice() {
         [] => {
             println!("{HELP}");

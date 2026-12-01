@@ -1,0 +1,81 @@
+use std::{path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::{
+    layout::{Constraint, Layout},
+    style::Style,
+    widgets::{Block, List, ListState, Paragraph, Wrap},
+};
+
+use super::{Browser, Connection};
+
+pub fn run(root: Option<PathBuf>) -> Result<()> {
+    let root = root.context("B-for-Brahmin library was not detected; pass --mods-dir")?;
+    let mut browser = Browser::new();
+    let connection = Connection {
+        link: std::env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?,
+        password: std::env::var("BRAHMIN_SHARE_PASSWORD").ok(),
+    };
+    browser.load(connection.clone());
+    let mut list = ListState::default();
+    ratatui::run(|terminal| -> Result<()> {
+        loop {
+            browser.poll();
+            list.select(browser.selected_mod().map(|_| browser.selected));
+            terminal.draw(|frame| {
+                let [files, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(5)])
+                    .areas(frame.area());
+                let items = browser
+                    .catalog
+                    .iter()
+                    .flat_map(|catalog| &catalog.mods)
+                    .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
+                frame.render_stateful_widget(
+                    List::new(items)
+                        .highlight_style(Style::new().reversed())
+                        .block(Block::bordered().title("Mod catalog")),
+                    files,
+                    &mut list,
+                );
+                let requirements = browser
+                    .selected_mod()
+                    .filter(|entry| !entry.requires.is_empty())
+                    .map(|entry| format!("Prerequisites: {:?}\n", entry.requires))
+                    .unwrap_or_default();
+                let status_text = format!(
+                    "{}\n{}\n{}Enter Download    R Reload    Q Quit",
+                    root.display(),
+                    browser.status,
+                    requirements
+                );
+                frame.render_widget(
+                    Paragraph::new(status_text).wrap(Wrap { trim: true }),
+                    status,
+                );
+            })?;
+            if !event::poll(Duration::from_millis(100))? {
+                continue;
+            }
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            if key.kind != KeyEventKind::Press || browser.busy() {
+                continue;
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
+                KeyCode::Char('r') => browser.load(connection.clone()),
+                KeyCode::Enter => browser.install(root.clone()),
+                KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
+                KeyCode::Down => {
+                    if let Some(catalog) = &browser.catalog {
+                        browser.selected =
+                            (browser.selected + 1).min(catalog.mods.len().saturating_sub(1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+}

@@ -1,10 +1,9 @@
 # Windows and Linux downloader
 
-Version 0.3.0 provides a command-line downloader. On Windows, run
-`brahmin-client.exe` in PowerShell. The downloader reads a Proton Drive Viewer
-link without an account and uses the existing B-for-Brahmin mod library when
-it finds one. Pass `--mods-dir` with an existing directory to choose the
-destination explicitly.
+The downloader reads a Proton Drive Viewer link without an account. It uses
+the existing B-for-Brahmin mod library when it finds one. Pass `--mods-dir`
+with an existing directory to choose the destination explicitly, or enter
+the path in the desktop interface.
 
 ## Build and run on Windows
 
@@ -12,7 +11,9 @@ From the repository root on Linux, run `make windows` with stable Rust,
 `cargo-xwin`, LLVM, and the `x86_64-pc-windows-msvc` Rust target installed.
 Copy `target/x86_64-pc-windows-msvc/release/brahmin-client.exe` to the Windows
 machine. On a Windows development host, build it with
-`cargo build --locked --release -p brahmin-client` using the MSVC toolchain.
+`cargo build --locked --release -p brahmin-client --no-default-features --features gui`
+using the MSVC toolchain. Open the executable to launch its GUI. Enter the
+Viewer link and mods directory, load the catalog, and choose a mod.
 
 From PowerShell in the directory containing the executable:
 
@@ -30,8 +31,18 @@ is transfer test data and should stay out of a game installation.
 
 ## Build and run on Linux
 
-Run `make linux-client` from the repository root. Use the same commands with
-`target/release/brahmin-client` and a Linux mods directory.
+Run `make linux` for both Linux variants. The client is in
+`target/linux-gui/release/` or `target/linux-tui/release/`. Run
+`make install` to put the client and admin in `/usr/local/bin` with both
+interfaces. The CLI commands are available in either build.
+
+```sh
+brahmin-client gui --mods-dir /path/to/mods
+brahmin-client tui --mods-dir /path/to/mods
+```
+
+In the TUI, set `BRAHMIN_SHARE_URL` before starting, then use the arrow keys
+to choose a mod and press Enter to download.
 
 ## Download behavior
 
@@ -43,5 +54,6 @@ installation once every required file has verified. Files marked
 committed separately, so an I/O failure during installation can leave the
 bundle partly installed. Rerun the command after clearing the error.
 
-The desktop app, application downloads, persistent queue, and self-update
-are still planned. The Windows executable is the downloader only.
+The GUI and TUI cover catalog browsing and single-bundle downloads. The
+Tauri desktop workflow, application downloads, persistent queue, and
+self-update are still planned. The Windows executable is the downloader only.

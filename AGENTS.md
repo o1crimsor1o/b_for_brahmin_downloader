@@ -7,7 +7,7 @@ The root Cargo workspace contains `brahmin-core`, its Phase 0 CLI at `brahmin-co
 The Cargo workspace has three members:
 
 - `brahmin-core` owns shared JSON schemas, streaming SHA-256 verification, filename collision checks, catalog imports, and the `ProtonBackend` trait.
-- `brahmin-client` is the Linux and Windows downloader. Its CLI is available and the Tauri interface is planned. It reads the public Proton Drive share and bundles the reused B-for-Brahmin themes and Brahmin artwork.
+- `brahmin-client` is the Linux and Windows downloader. Its CLI, Linux TUI, and initial Linux/Windows GUI are available. The Tauri workflow is planned. It reads the public Proton Drive share and bundles the reused B-for-Brahmin themes and Brahmin artwork.
 - `brahmin-admin` is the Linux publisher. It manages the private catalog and uses the authenticated Proton Drive CLI for uploads and moves.
 
 ## Build, Test, and Development Commands
@@ -19,7 +19,9 @@ Use Rust 1.96 or newer. The Proton Drive verification results are in `docs/qa.md
 - `cargo fmt --all -- --check` checks formatting. Run `cargo fmt --all` to apply it.
 - `cargo clippy --workspace --all-targets` lints workspace targets.
 
-Run `cargo run -p brahmin-core --bin proton-spike -- --help` for the Phase 0 CLI.
+Run `make linux` for both Linux interface builds, `make windows` for the
+Windows client, and `make install` for the combined Linux binaries. Run
+`cargo run -p brahmin-core --bin proton-spike -- --help` for the Phase 0 CLI.
 
 ## Coding Style & Naming Conventions
 

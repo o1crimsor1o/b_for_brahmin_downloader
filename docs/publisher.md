@@ -1,5 +1,10 @@
 # Linux publisher
 
+Run `make linux-gui` for the graphical publisher or `make linux-tui` for the
+terminal publisher. Each target also builds the matching downloader.
+`make install` installs both Linux applications with both interfaces under
+`/usr/local/bin` by default.
+
 ## Proton Drive folders
 
 Create these siblings under **My files**. Share only `Fallout76_Public` using
