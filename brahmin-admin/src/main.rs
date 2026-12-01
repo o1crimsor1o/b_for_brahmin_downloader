@@ -44,6 +44,9 @@ GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
 
+In the GUI, choose Edit mod from the upload list. In the TUI, highlight
+a mod and press I or Enter. Save mod updates the private catalog.
+
 Search Nexus Mods works without a key. To use a personal Nexus Mods key,
 export NEXUS_MODS_API_KEY before launching the publisher.
 Search in browser opens DuckDuckGo.

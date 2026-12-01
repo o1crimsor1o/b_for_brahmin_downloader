@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.16.0**.
+Current workspace version **0.16.1**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -35,8 +35,9 @@ publishing or downloading, and troubleshooting.
 ## Publish and browse presets
 
 Keep each mod's metadata in the master list in `admin_catalog.json`.
-In the publisher, use **Add mod** or choose **Edit mod** directly from
-the upload list to manage metadata and attached files. **Select upload files** shows mod rows with expandable
+In the publisher, use **Add mod** to create a record. To reopen it, choose
+**Edit mod** from the upload list or highlight it and press **I** or
+**Enter** in the TUI. [Edit an uploaded or queued mod](docs/publisher.md#edit-a-mod-from-the-upload-list) **Select upload files** shows mod rows with expandable
 file lists and a checkbox for the whole mod.
 Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
 deletions, and membership edits. **Upload & publish** can publish only

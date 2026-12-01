@@ -42,7 +42,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Decide what to publish",
-        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Use Edit mod next to a mod on the upload list to change details or attach files. In the terminal, highlight the mod and press I. Standalone files are shared separately.",
+        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Standalone files are shared separately.",
+    ),
+    (
+        "Edit a mod from the upload list",
+        "Choose Edit mod next to the mod. In the terminal, highlight it with Up or Down and press I or Enter. Change its name, version, Nexus Mods URL, or files, then choose Save mod. The mod keeps its ID and preset memberships. Use Upload & publish to send the changes live.",
     ),
     (
         "Find a Nexus Mods link",

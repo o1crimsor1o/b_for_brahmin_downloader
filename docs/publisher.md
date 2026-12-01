@@ -242,6 +242,18 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
 
+### Edit a mod from the upload list
+
+Each mod row shows the number of files selected for upload. In the GUI,
+expand the row to see those paths or choose **Edit mod** to reopen the
+editor. In the TUI, use **Up** and **Down** to highlight the mod, then press
+**I** or **Enter**. Standalone files appear under `extra/`. Use
+**Select upload files** to change their selection.
+
+Choose **Save mod** to update the private catalog and return to the list.
+The mod ID and preset memberships stay the same when you rename a mod.
+Use **Upload & publish** to publish the changes.
+
 The upload command can add mods and attachments to a previously published manifest.
 Previously published entries are preserved. Clearing a selection affects
 the local list and generated JSON. Existing remote removals and replacements
