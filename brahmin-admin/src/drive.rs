@@ -1,0 +1,371 @@
+use std::{collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex};
+
+use anyhow::{Context, Result, bail, ensure};
+use brahmin_core::backend::{
+    ConflictStrategy, ProtonBackend, PublicLinkBackend, RateLimiter, RemoteEntry,
+};
+use serde::Deserialize;
+use tokio::process::Command;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DriveNode {
+    uid: String,
+    #[serde(rename = "type")]
+    kind: String,
+    name: NodeName,
+    direct_role: String,
+    is_shared: bool,
+    is_shared_by_url: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct NodeName {
+    ok: bool,
+    value: Option<String>,
+}
+
+impl DriveNode {
+    fn ensure_owned_private(&self, path: &str) -> Result<()> {
+        ensure!(
+            self.direct_role == "admin" && !self.is_shared && self.is_shared_by_url == Some(false),
+            "Proton Drive reports shared access or insufficient ownership for {path:?}"
+        );
+        Ok(())
+    }
+}
+
+fn pinned_path(path: &str, uid: &str) -> Result<String> {
+    ensure!(
+        !uid.is_empty()
+            && uid.contains('~')
+            && uid
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_~=".contains(&byte)),
+        "invalid node ID from Proton Drive"
+    );
+    let (parent, _) = path
+        .rsplit_once('/')
+        .context("expected a Proton Drive path")?;
+    Ok(format!("{parent}/{uid}"))
+}
+
+pub struct CliBackend {
+    public: PublicLinkBackend,
+    publication: Option<String>,
+    publish_directories: Mutex<BTreeMap<String, String>>,
+}
+
+impl CliBackend {
+    pub fn new(password: Option<String>) -> Self {
+        Self {
+            public: PublicLinkBackend::new(password),
+            publication: None,
+            publish_directories: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub async fn download_private_file(remote_path: &str, directory: &Path) -> Result<()> {
+        Self::filesystem("download", &[remote_path.as_ref(), directory.as_os_str()]).await?;
+        Ok(())
+    }
+
+    pub async fn verify_publish_destination(
+        &mut self,
+        path: &str,
+        share_url: &str,
+    ) -> Result<String> {
+        let node = Self::node_info(path).await?;
+        ensure!(
+            node.kind == "folder" && node.is_shared_by_url == Some(true),
+            "authenticated publish destination must be a folder with a public link"
+        );
+        let public_id = self.public.shared_folder_id(share_url).await?;
+        ensure!(
+            node.uid == public_id,
+            "the authenticated folder and Viewer link point to different folders"
+        );
+        let verified = pinned_path(path, &node.uid)?;
+        self.publication = Some(verified.clone());
+        self.publish_directories
+            .get_mut()
+            .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+            .clear();
+        Ok(verified)
+    }
+
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn check_cli() -> Result<()> {
+        let status = Self::command()
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .context("Launch proton-drive from PATH")?;
+        ensure!(status.success(), "proton-drive --help exited with {status}");
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn check_account() -> Result<()> {
+        Self::filesystem("list", &["/my-files".as_ref()]).await?;
+        Ok(())
+    }
+
+    /// Moves each `(path, uid)` to Trash after checking that both the Viewer
+    /// link and the authenticated folder still resolve it to that node.
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    pub async fn trash_public_files(
+        &mut self,
+        root: &str,
+        link: &str,
+        files: &[(&str, &str)],
+    ) -> Result<()> {
+        let root = self.verify_publish_destination(root, link).await?;
+        for &(path, uid) in files {
+            ensure!(
+                self.public.shared_file_id(link, path).await? == uid,
+                "The remote file {path:?} changed. Refresh the inventory before trying again."
+            );
+            let path = format!("{root}/{path}");
+            let node = Self::node_info(&path).await?;
+            ensure!(
+                node.kind == "file" && node.uid == uid,
+                "The authenticated file does not match the selected public file."
+            );
+            let pinned = pinned_path(&path, uid)?;
+            Self::filesystem("trash", &[pinned.as_ref()]).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_private_files(path: &str) -> Result<Vec<String>> {
+        let items: Vec<DriveNode> =
+            serde_json::from_value(Self::filesystem("list", &[path.as_ref()]).await?)
+                .context("reading private folder entries")?;
+        Ok(items
+            .into_iter()
+            .filter(|item| item.kind == "file" && item.name.ok)
+            .filter_map(|item| item.name.value)
+            .collect())
+    }
+
+    async fn destination_for_upload(&self, path: &str) -> Result<String> {
+        let Some(root) = &self.publication else {
+            return Ok(path.to_owned());
+        };
+        if path == root {
+            return Ok(path.to_owned());
+        }
+        let relative = path
+            .strip_prefix(root)
+            .and_then(|suffix| suffix.strip_prefix('/'))
+            .context("upload destination is outside the verified share")?;
+        ensure!(
+            brahmin_core::manifest::is_relative_path(relative),
+            "invalid upload destination"
+        );
+        ensure!(
+            !relative
+                .split('/')
+                .any(|component| component.starts_with('-')),
+            "public folder names cannot start with '-': {relative:?}"
+        );
+        let mut named = root.clone();
+        let mut pinned = root.clone();
+        for component in relative.split('/') {
+            named.push('/');
+            named.push_str(component);
+            let cached = self
+                .publish_directories
+                .lock()
+                .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+                .get(&named)
+                .cloned();
+            if let Some(cached) = cached {
+                pinned = cached;
+                continue;
+            }
+            let children: Vec<DriveNode> =
+                serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
+                    .context("reading public Drive folder entries")?;
+            let mut matching = children.iter().filter(|child| {
+                child.name.ok
+                    && child
+                        .name
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(component))
+            });
+            let created;
+            let child = if let Some(child) = matching.next() {
+                ensure!(
+                    matching.next().is_none() && child.name.value.as_deref() == Some(component),
+                    "ambiguous public folder {component:?}"
+                );
+                child
+            } else {
+                Self::filesystem("create-folder", &[pinned.as_ref(), component.as_ref()])
+                    .await
+                    .with_context(|| format!("creating public folder {component:?}"))?;
+                created = Self::node_info(&format!("{pinned}/{component}")).await?;
+                &created
+            };
+            ensure!(
+                child.kind == "folder",
+                "public path component {component:?} is not a folder"
+            );
+            pinned = pinned_path(&format!("{pinned}/{component}"), &child.uid)?;
+            self.publish_directories
+                .lock()
+                .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+                .insert(named.clone(), pinned.clone());
+        }
+        Ok(pinned)
+    }
+
+    pub async fn verify_private_backup_directory(path: &str, filename: &str) -> Result<String> {
+        let subpath = path
+            .strip_prefix("/my-files/")
+            .context("private backups require a folder under /my-files")?;
+        // /my-files itself is the account's implicit owner share. Inspect each actual
+        // folder below it to catch access inherited from a shared ancestor.
+        let mut pinned = "/my-files".to_owned();
+        for component in subpath.split('/') {
+            let candidate = format!("{pinned}/{component}");
+            let node = Self::node_info(&candidate)
+                .await
+                .context("checking private backup folder ancestry")?;
+            ensure!(
+                node.kind == "folder",
+                "backup path component must be a folder"
+            );
+            node.ensure_owned_private(path)?;
+            pinned = pinned_path(&candidate, &node.uid)?;
+        }
+
+        let items: Vec<DriveNode> =
+            serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
+                .context("reading private backup folder entries")?;
+        let mut found = false;
+        for item in items {
+            let name = item
+                .name
+                .value
+                .as_deref()
+                .filter(|_| item.name.ok)
+                .context("cannot verify the backup destination against an unreadable node name")?;
+            if name.eq_ignore_ascii_case(filename) {
+                ensure!(
+                    !found && name == filename && item.kind == "file",
+                    "ambiguous catalog backup filename"
+                );
+                item.ensure_owned_private(path)?;
+                found = true;
+            }
+        }
+        Ok(pinned)
+    }
+
+    async fn node_info(path: &str) -> Result<DriveNode> {
+        serde_json::from_value(Self::filesystem("info", &[path.as_ref()]).await?)
+            .context("reading Proton Drive node metadata")
+    }
+
+    fn command() -> Command {
+        let mut command = Command::new("proton-drive");
+        command
+            .env_remove("BRAHMIN_SHARE_URL")
+            .env_remove("BRAHMIN_SHARE_PASSWORD")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value> {
+        let output = Self::command()
+            .args(["filesystem", command])
+            .args(args)
+            .arg("--json")
+            .output()
+            .await
+            .context("running proton-drive")?;
+        ensure!(
+            output.status.success(),
+            "proton-drive filesystem {command} failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let response: serde_json::Value =
+            serde_json::from_slice(&output.stdout).context("reading Proton Drive CLI JSON")?;
+        if response.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+            bail!("proton-drive filesystem {command} reported failure: {response}");
+        }
+        Ok(response)
+    }
+}
+
+impl ProtonBackend for CliBackend {
+    async fn list_shared_folder(&self, share_url: &str) -> Result<Vec<RemoteEntry>> {
+        self.public.list_shared_folder(share_url).await
+    }
+
+    async fn download_file_stream(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        dest_writer: &mut dyn Write,
+        rate_limiter: Option<&mut RateLimiter<'_>>,
+    ) -> Result<()> {
+        self.public
+            .download_file_stream(share_url, relative_path, dest_writer, rate_limiter)
+            .await
+    }
+
+    async fn upload_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        conflict_strategy: ConflictStrategy,
+    ) -> Result<()> {
+        let ConflictStrategy::Replace = conflict_strategy;
+        let local_path = std::path::absolute(local_path).context("resolving upload source")?;
+        ensure!(local_path.is_file(), "upload source must be a regular file");
+        let remote_path = self.destination_for_upload(remote_path).await?;
+        Self::filesystem(
+            "upload",
+            &[
+                local_path.as_os_str(),
+                remote_path.as_ref(),
+                "--folder-conflict-strategy".as_ref(),
+                "merge".as_ref(),
+                "--file-conflict-strategy".as_ref(),
+                "replace".as_ref(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn move_file(&self, remote_src: &str, remote_dst: &str) -> Result<()> {
+        Self::filesystem("move", &[remote_src.as_ref(), remote_dst.as_ref()]).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_folder_names_that_look_like_cli_options() {
+        let mut backend = CliBackend::new(None);
+        backend.publication = Some("/my-files/Public".to_owned());
+        let error = backend
+            .destination_for_upload("/my-files/Public/mods/--help")
+            .await
+            .expect_err("a leading dash must be rejected before running the CLI");
+        assert!(error.to_string().contains("cannot start with '-'"));
+    }
+}

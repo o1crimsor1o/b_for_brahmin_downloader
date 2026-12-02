@@ -1,0 +1,1050 @@
+use std::{
+    collections::HashMap,
+    fmt,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, BufReader, BufWriter, ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use brahmin_core::{
+    backend::ProtonBackend,
+    client_state::{DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, QueuedFile, QueuedMod},
+    integrity::{HashingWriter, hash_reader, is_sha256},
+    manifest::{
+        MANIFEST_FILENAME, Manifest, ManifestFile, Mod, UpdatePolicy, validate_destinations,
+    },
+    size::format_bytes,
+};
+use tempfile::{NamedTempFile, PathPersistError, TempPath};
+
+const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const DISK_RESERVE: u64 = 512 * 1024 * 1024;
+const ATTEMPTS: usize = 3;
+#[cfg(not(test))]
+const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::from_secs(2), Duration::from_secs(5)];
+#[cfg(test)]
+const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::ZERO; ATTEMPTS - 1];
+
+pub async fn load_manifest(backend: &impl ProtonBackend, link: &str) -> Result<Manifest> {
+    let mut bytes = Vec::new();
+    let mut writer = LimitedWriter::new(&mut bytes, MANIFEST_BYTES);
+    backend
+        .download_file_stream(link, MANIFEST_FILENAME, &mut writer, None)
+        .await
+        .context("downloading the public mod catalog")?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).context("parsing the public mod catalog")?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+/// Returned when the user cancels. Verified staged files stay for the next attempt.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl fmt::Display for Cancelled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "Download cancelled. Verified files are kept and reused by the next download.",
+        )
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Shared between the download worker and the interface that displays it.
+#[derive(Default)]
+pub struct Progress {
+    total: AtomicU64,
+    done: AtomicU64,
+    transferred: AtomicU64,
+    cancelled: AtomicBool,
+    detail: Mutex<String>,
+    first_byte: Mutex<Option<Instant>>,
+}
+
+impl Progress {
+    #[cfg(any(feature = "gui", feature = "tui", test))]
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn set_detail(&self, detail: String) {
+        *self.detail.lock().unwrap_or_else(PoisonError::into_inner) = detail;
+    }
+
+    fn add_reused(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn add_transferred(&self, bytes: u64) {
+        self.first_byte
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(Instant::now);
+        self.done.fetch_add(bytes, Ordering::Relaxed);
+        self.transferred.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Discards the bytes of a failed attempt from the completed total.
+    fn retract(&self, bytes: u64) {
+        self.done.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    pub fn summary(&self) -> String {
+        let detail = self
+            .detail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let total = self.total.load(Ordering::Relaxed);
+        let mut summary = if total == 0 {
+            detail
+        } else {
+            format!(
+                "{detail} · {} of {}",
+                format_bytes(self.done.load(Ordering::Relaxed).min(total)),
+                format_bytes(total)
+            )
+        };
+        let elapsed = self
+            .first_byte
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|start| start.elapsed().as_secs_f64())
+            .filter(|seconds| *seconds >= 1.0);
+        if let Some(seconds) = elapsed {
+            let rate = self.transferred.load(Ordering::Relaxed) as f64 / seconds;
+            summary.push_str(&format!(" · {}/s", format_bytes(rate as u64)));
+        }
+        if self.is_cancelled() {
+            summary.push_str(" · cancelling");
+        }
+        summary
+    }
+}
+
+#[derive(Default)]
+pub struct InstallResult {
+    pub installed: usize,
+    pub preserved: usize,
+    pub unchanged: usize,
+    pub recovered: Option<String>,
+}
+
+impl fmt::Display for InstallResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(recovered) = &self.recovered {
+            write!(formatter, "{recovered}. ")?;
+        }
+        write!(
+            formatter,
+            "Installed {} files, preserved {} existing files, {} already up to date",
+            self.installed, self.preserved, self.unchanged
+        )
+    }
+}
+
+/// Names the mods whose install was interrupted before every file was placed.
+#[cfg(any(feature = "gui", feature = "tui", test))]
+pub fn interrupted_install(root: &Path) -> Result<Option<String>> {
+    let journal = root.join(".staging").join(DOWNLOAD_QUEUE_FILENAME);
+    let Some(queue) = read_journal(&journal)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        queue
+            .mods
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    ))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptDownloads {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl fmt::Display for KeptDownloads {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} kept downloads ({})",
+            self.files,
+            format_bytes(self.bytes)
+        )
+    }
+}
+
+/// Counts the verified copies kept for later downloads without changing them.
+#[cfg(any(feature = "gui", feature = "tui", test))]
+pub fn kept_downloads(root: &Path) -> Result<KeptDownloads> {
+    let mut kept = KeptDownloads::default();
+    for (_, size) in verified_files(&root.join(".staging").join("verified"))? {
+        kept.files += 1;
+        kept.bytes = kept.bytes.saturating_add(size);
+    }
+    Ok(kept)
+}
+
+/// Deletes the verified copies kept for later downloads. Refuses while an
+/// interrupted install still needs them.
+pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
+    let root = root.canonicalize().context("opening the mods directory")?;
+    if metadata(&root.join(".staging"))?.is_none() {
+        return Ok(KeptDownloads::default());
+    }
+    let (staging, _lock) = Staging::open(&root)?;
+    ensure!(
+        read_journal(&staging.journal)?.is_none(),
+        "An interrupted install still needs the kept downloads. Download any mod to finish it, then clear kept downloads."
+    );
+    let mut cleared = KeptDownloads::default();
+    for (path, size) in verified_files(&staging.verified)? {
+        fs::remove_file(&path).with_context(|| format!("removing {path:?}"))?;
+        cleared.files += 1;
+        cleared.bytes = cleared.bytes.saturating_add(size);
+    }
+    Ok(cleared)
+}
+
+fn verified_files(directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("reading {directory:?}")),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {directory:?}"))?;
+        if entry.file_type()?.is_file() {
+            files.push((entry.path(), entry.metadata()?.len()));
+        }
+    }
+    Ok(files)
+}
+
+pub async fn install(
+    backend: &impl ProtonBackend,
+    link: &str,
+    entry: &Mod,
+    root: &Path,
+    progress: &Progress,
+) -> Result<InstallResult> {
+    validate_destinations(
+        entry
+            .files
+            .iter()
+            .map(|file| (entry.id.as_str(), file.filename.as_str())),
+    )?;
+    let root = root.canonicalize().context("opening the mods directory")?;
+    ensure!(
+        root.is_dir(),
+        "mods directory must be an existing directory"
+    );
+    let (staging, _lock) = Staging::open(&root)?;
+    let mut result = InstallResult {
+        recovered: staging.recover(&root, progress)?,
+        ..InstallResult::default()
+    };
+
+    progress.set_detail(format!("Checking installed files for {}", entry.name));
+    let mut total = 0_u64;
+    let mut pending = Vec::new();
+    for file in &entry.files {
+        let path = destination(&root, &file.filename, false)?;
+        if existing_regular_file(&path)? {
+            if file.update_policy == UpdatePolicy::InstallIfMissing {
+                result.preserved += 1;
+                continue;
+            }
+            if matches_file(&path, file)? {
+                result.unchanged += 1;
+                continue;
+            }
+        }
+        total = total
+            .checked_add(file.size_bytes)
+            .context("bundle size overflow")?;
+        pending.push(file.clone());
+    }
+    if pending.is_empty() {
+        return Ok(result);
+    }
+    progress.total.store(total, Ordering::Relaxed);
+
+    let mut needed = DISK_RESERVE;
+    for file in &pending {
+        if !staging.has_candidate(file)? {
+            needed = needed
+                .checked_add(file.size_bytes)
+                .context("disk space requirement overflow")?;
+        }
+    }
+    let available =
+        fs2::available_space(&staging.partial).context("checking available disk space")?;
+    ensure!(
+        available >= needed,
+        "bundle requires {needed} bytes of free space; {available} bytes are available"
+    );
+
+    for (index, file) in pending.iter().enumerate() {
+        let position = format!("({}/{})", index + 1, pending.len());
+        staging
+            .fetch(backend, link, file, progress, &position)
+            .await?;
+    }
+
+    // Resolve every destination again before the first live write.
+    for file in &pending {
+        existing_regular_file(&destination(&root, &file.filename, true)?)?;
+    }
+    staging.write_journal(entry, &pending)?;
+    progress.set_detail(format!("Installing {}", entry.name));
+    let (installed, preserved) = place(&root, &staging, &pending)?;
+    staging.clear_journal()?;
+    result.installed += installed;
+    result.preserved += preserved;
+    Ok(result)
+}
+
+/// `.staging` keeps verified downloads under their SHA-256 so a cancelled or
+/// interrupted install resumes without downloading them again.
+struct Staging {
+    verified: PathBuf,
+    partial: PathBuf,
+    journal: PathBuf,
+}
+
+impl Staging {
+    fn open(root: &Path) -> Result<(Self, File)> {
+        let base = root.join(".staging");
+        ensure_directory(&base, true)?;
+        let lock_path = base.join("client.lock");
+        existing_regular_file(&lock_path)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .context("opening the mods directory lock")?;
+        lock.try_lock()
+            .context("another downloader is using this mods directory")?;
+
+        let staging = Self {
+            verified: base.join("verified"),
+            partial: base.join("partial"),
+            journal: base.join(DOWNLOAD_QUEUE_FILENAME),
+        };
+        ensure_directory(&staging.verified, true)?;
+        ensure_directory(&staging.partial, true)?;
+        for item in fs::read_dir(&staging.partial).context("reading partial downloads")? {
+            let item = item?;
+            if item.file_type()?.is_file() {
+                fs::remove_file(item.path())
+                    .with_context(|| format!("removing partial download {:?}", item.path()))?;
+            }
+        }
+        Ok((staging, lock))
+    }
+
+    fn verified_path(&self, file: &ManifestFile) -> Result<PathBuf> {
+        ensure!(
+            is_sha256(&file.sha256),
+            "invalid SHA-256 for {:?}",
+            file.filename
+        );
+        Ok(self.verified.join(file.sha256.to_ascii_lowercase()))
+    }
+
+    fn has_candidate(&self, file: &ManifestFile) -> Result<bool> {
+        let path = self.verified_path(file)?;
+        Ok(existing_regular_file(&path)? && fs::symlink_metadata(&path)?.len() == file.size_bytes)
+    }
+
+    async fn fetch(
+        &self,
+        backend: &impl ProtonBackend,
+        link: &str,
+        file: &ManifestFile,
+        progress: &Progress,
+        position: &str,
+    ) -> Result<()> {
+        let name = &file.filename;
+        let staged = self.verified_path(file)?;
+        if existing_regular_file(&staged)? {
+            progress.set_detail(format!("Checking the saved copy of {name} {position}"));
+            if matches_file(&staged, file)? {
+                progress.add_reused(file.size_bytes);
+                return Ok(());
+            }
+            fs::remove_file(&staged).with_context(|| format!("removing {staged:?}"))?;
+        }
+        for attempt in 1..=ATTEMPTS {
+            if progress.is_cancelled() {
+                return Err(Cancelled.into());
+            }
+            progress.set_detail(if attempt == 1 {
+                format!("Downloading {name} {position}")
+            } else {
+                format!("Downloading {name} {position} · attempt {attempt}/{ATTEMPTS}")
+            });
+            match self.download_once(backend, link, file, progress).await {
+                Ok(temporary) => {
+                    temporary
+                        .persist(&staged)
+                        .with_context(|| format!("saving the verified copy of {name:?}"))?;
+                    return Ok(());
+                }
+                Err(_) if progress.is_cancelled() => return Err(Cancelled.into()),
+                Err(error) if attempt == ATTEMPTS => {
+                    return Err(error.context(format!(
+                        "downloading {name:?} failed after {ATTEMPTS} attempts"
+                    )));
+                }
+                Err(_) => {
+                    let delay = RETRY_DELAYS[attempt - 1];
+                    progress.set_detail(format!(
+                        "Retrying {name} {position} in {} s · attempt {}/{ATTEMPTS} next",
+                        delay.as_secs(),
+                        attempt + 1
+                    ));
+                    wait_unless_cancelled(delay, progress).await?;
+                }
+            }
+        }
+        unreachable!("the final attempt returns")
+    }
+
+    async fn download_once(
+        &self,
+        backend: &impl ProtonBackend,
+        link: &str,
+        file: &ManifestFile,
+        progress: &Progress,
+    ) -> Result<NamedTempFile> {
+        let mut staged = NamedTempFile::new_in(&self.partial).context("creating a staged file")?;
+        let (outcome, written, remaining, sha256) = {
+            let mut hash = HashingWriter::new(staged.as_file_mut());
+            let mut limited = LimitedWriter::new(&mut hash, file.size_bytes);
+            let mut counted = ProgressWriter {
+                inner: &mut limited,
+                progress,
+                written: 0,
+            };
+            let outcome = backend
+                .download_file_stream(link, &file.path, &mut counted, None)
+                .await
+                .and_then(|()| Ok(counted.flush()?));
+            let written = counted.written;
+            let remaining = limited.remaining;
+            (outcome, written, remaining, hash.finish())
+        };
+        let checked = outcome
+            .with_context(|| format!("downloading {:?}", file.filename))
+            .and_then(|()| {
+                ensure!(remaining == 0, "incorrect size for {:?}", file.filename);
+                ensure!(
+                    sha256.eq_ignore_ascii_case(&file.sha256),
+                    "SHA-256 mismatch for {:?}",
+                    file.filename
+                );
+                staged
+                    .as_file()
+                    .sync_all()
+                    .with_context(|| format!("syncing {:?}", file.filename))
+            });
+        if let Err(error) = checked {
+            progress.retract(written);
+            return Err(error);
+        }
+        Ok(staged)
+    }
+
+    fn write_journal(&self, entry: &Mod, files: &[ManifestFile]) -> Result<()> {
+        let queue = DownloadQueue {
+            schema_version: 1,
+            mods: vec![QueuedMod {
+                id: entry.id.clone(),
+                version: entry.version.clone(),
+                files: files
+                    .iter()
+                    .map(|file| QueuedFile {
+                        file: file.clone(),
+                        status: DownloadStatus::Verified,
+                    })
+                    .collect(),
+            }],
+        };
+        let directory = self
+            .journal
+            .parent()
+            .context("expected a staging directory")?;
+        let mut temporary =
+            NamedTempFile::new_in(directory).context("creating the install record")?;
+        {
+            let mut writer = BufWriter::new(temporary.as_file_mut());
+            serde_json::to_writer(&mut writer, &queue)?;
+            writer.flush()?;
+        }
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&self.journal)
+            .context("saving the install record")?;
+        Ok(())
+    }
+
+    fn clear_journal(&self) -> Result<()> {
+        fs::remove_file(&self.journal).context("removing the install record")
+    }
+
+    /// Places the remaining verified files of an install that stopped part way.
+    fn recover(&self, root: &Path, progress: &Progress) -> Result<Option<String>> {
+        let Some(queue) = read_journal(&self.journal)? else {
+            return Ok(None);
+        };
+        let mut finished = Vec::new();
+        for entry in &queue.mods {
+            progress.set_detail(format!("Finishing the interrupted install of {}", entry.id));
+            let files: Vec<_> = entry
+                .files
+                .iter()
+                .map(|queued| queued.file.clone())
+                .collect();
+            validate_destinations(
+                files
+                    .iter()
+                    .map(|file| (entry.id.as_str(), file.filename.as_str())),
+            )?;
+            place(root, self, &files).with_context(|| {
+                format!(
+                    "finishing the interrupted install of {:?}; fix the problem and download again",
+                    entry.id
+                )
+            })?;
+            finished.push(format!("{} {}", entry.id, entry.version));
+        }
+        self.clear_journal()?;
+        Ok(Some(format!(
+            "Finished the interrupted install of {}",
+            finished.join(", ")
+        )))
+    }
+}
+
+fn read_journal(path: &Path) -> Result<Option<DownloadQueue>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("opening {path:?}")),
+    };
+    let queue: DownloadQueue = serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("reading the install record {path:?}"))?;
+    ensure!(
+        queue.schema_version == 1,
+        "unsupported install record schema version {}",
+        queue.schema_version
+    );
+    Ok(Some(queue))
+}
+
+/// Moves each verified file into place. A staged file is removed by its last
+/// use, so after an interruption a missing staged file was already placed.
+fn place(root: &Path, staging: &Staging, files: &[ManifestFile]) -> Result<(usize, usize)> {
+    let mut uses: HashMap<String, usize> = HashMap::new();
+    for file in files {
+        *uses.entry(file.sha256.to_ascii_lowercase()).or_default() += 1;
+    }
+    let (mut installed, mut preserved) = (0, 0);
+    for file in files {
+        let staged = staging.verified_path(file)?;
+        let remaining = uses
+            .get_mut(&file.sha256.to_ascii_lowercase())
+            .context("missing staged file count")?;
+        *remaining -= 1;
+        let last_use = *remaining == 0;
+        if !existing_regular_file(&staged)? {
+            installed += 1;
+            continue;
+        }
+        let path = destination(root, &file.filename, true)?;
+        let keep_existing = file.update_policy == UpdatePolicy::InstallIfMissing;
+        if keep_existing && existing_regular_file(&path)? {
+            preserved += 1;
+            if last_use {
+                fs::remove_file(&staged).with_context(|| format!("removing {staged:?}"))?;
+            }
+            continue;
+        }
+        let source = if last_use {
+            TempPath::try_from_path(&staged)?
+        } else {
+            let mut copy =
+                NamedTempFile::new_in(&staging.partial).context("creating a staged copy")?;
+            io::copy(&mut File::open(&staged)?, copy.as_file_mut())
+                .with_context(|| format!("copying {staged:?}"))?;
+            copy.as_file().sync_all()?;
+            copy.into_temp_path()
+        };
+        let outcome = if keep_existing {
+            source.persist_noclobber(&path)
+        } else {
+            source.persist(&path)
+        };
+        match outcome {
+            Ok(()) => installed += 1,
+            Err(PathPersistError { error, path: temp })
+                if keep_existing
+                    && error.kind() == ErrorKind::AlreadyExists
+                    && existing_regular_file(&path)? =>
+            {
+                temp.close().context("removing the unused staged copy")?;
+                preserved += 1;
+            }
+            Err(PathPersistError { error, path: temp }) => {
+                if last_use {
+                    temp.keep()
+                        .context("keeping the verified copy for the next attempt")?;
+                }
+                return Err(error).with_context(|| format!("installing {path:?}"));
+            }
+        }
+    }
+    Ok((installed, preserved))
+}
+
+fn matches_file(path: &Path, file: &ManifestFile) -> Result<bool> {
+    if fs::symlink_metadata(path)?.len() != file.size_bytes {
+        return Ok(false);
+    }
+    let (sha256, size) =
+        hash_reader(File::open(path).with_context(|| format!("opening {path:?}"))?)
+            .with_context(|| format!("hashing {path:?}"))?;
+    Ok(size == file.size_bytes && sha256.eq_ignore_ascii_case(&file.sha256))
+}
+
+async fn wait_unless_cancelled(delay: Duration, progress: &Progress) -> Result<()> {
+    let deadline = Instant::now() + delay;
+    loop {
+        if progress.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        tokio::time::sleep(left.min(Duration::from_millis(200))).await;
+    }
+}
+
+struct ProgressWriter<'a, W> {
+    inner: W,
+    progress: &'a Progress,
+    written: u64,
+}
+
+impl<W: Write> Write for ProgressWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.progress.is_cancelled() {
+            return Err(io::Error::other("download cancelled"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.written += written as u64;
+        self.progress.add_transferred(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn destination(root: &Path, filename: &str, create: bool) -> Result<PathBuf> {
+    let mut components = filename.split('/').peekable();
+    let mut path = root.to_owned();
+    while let Some(component) = components.next() {
+        path.push(component);
+        if components.peek().is_some() {
+            ensure_directory(&path, create)?;
+        }
+    }
+    Ok(path)
+}
+
+fn ensure_directory(path: &Path, create: bool) -> Result<()> {
+    let mut metadata = metadata(path)?;
+    if metadata.is_none() && create {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).with_context(|| format!("creating {path:?}")),
+        }
+        metadata = Some(fs::symlink_metadata(path)?);
+    }
+    if let Some(metadata) = metadata {
+        ensure!(
+            metadata.is_dir() && !is_redirect(&metadata),
+            "unsafe destination directory {path:?}"
+        );
+    }
+    Ok(())
+}
+
+fn existing_regular_file(path: &Path) -> Result<bool> {
+    if let Some(metadata) = metadata(path)? {
+        ensure!(
+            metadata.is_file() && !is_redirect(&metadata),
+            "unsafe destination file {path:?}"
+        );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn metadata(path: &Path) -> Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("checking {path:?}")),
+    }
+}
+
+fn is_redirect(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+struct LimitedWriter<W> {
+    inner: W,
+    remaining: u64,
+}
+
+impl<W> LimitedWriter<W> {
+    fn new(inner: W, remaining: u64) -> Self {
+        Self { inner, remaining }
+    }
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "download exceeded its size limit",
+            ));
+        }
+        let written = self.inner.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+    use anyhow::bail;
+    use brahmin_core::{
+        backend::{RateLimiter, RemoteEntry},
+        integrity::hash_reader,
+        manifest::ManifestFile,
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeDrive {
+        files: BTreeMap<String, Vec<u8>>,
+        failures: RefCell<BTreeMap<String, usize>>,
+        downloads: RefCell<Vec<String>>,
+        cancel_on: Option<(String, Arc<Progress>)>,
+    }
+
+    impl ProtonBackend for FakeDrive {
+        async fn list_shared_folder(&self, _: &str) -> Result<Vec<RemoteEntry>> {
+            Ok(Vec::new())
+        }
+
+        async fn download_file_stream(
+            &self,
+            _: &str,
+            path: &str,
+            writer: &mut dyn Write,
+            _: Option<&mut RateLimiter<'_>>,
+        ) -> Result<()> {
+            self.downloads.borrow_mut().push(path.to_owned());
+            if let Some((target, progress)) = &self.cancel_on
+                && target == path
+            {
+                progress.cancel();
+            }
+            let bytes = self.files.get(path).context("missing test file")?;
+            if let Some(remaining) = self.failures.borrow_mut().get_mut(path)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                writer.write_all(&bytes[..bytes.len() / 2])?;
+                bail!("simulated network failure");
+            }
+            writer.write_all(bytes)?;
+            Ok(())
+        }
+    }
+
+    fn bundle_of(contents: &[(&str, &[u8], UpdatePolicy)]) -> Result<(Mod, FakeDrive)> {
+        let mut drive = FakeDrive::default();
+        let mut files = Vec::new();
+        for &(filename, payload, update_policy) in contents {
+            let path = format!("mods/{filename}");
+            let (sha256, size_bytes) = hash_reader(payload)?;
+            drive.files.insert(path.clone(), payload.to_vec());
+            files.push(ManifestFile {
+                filename: filename.to_owned(),
+                path,
+                sha256,
+                size_bytes,
+                update_policy,
+            });
+        }
+        Ok((
+            Mod {
+                id: "sample".to_owned(),
+                name: "Sample".to_owned(),
+                version: "1".to_owned(),
+                nexus_url: None,
+                nsfw: false,
+                presets: Vec::new(),
+                requires: Vec::new(),
+                files,
+            },
+            drive,
+        ))
+    }
+
+    fn bundle() -> Result<(Mod, FakeDrive)> {
+        bundle_of(&[
+            ("sample.ba2", b"archive", UpdatePolicy::Overwrite),
+            (
+                "Configs/sample.ini",
+                b"[sample]",
+                UpdatePolicy::InstallIfMissing,
+            ),
+        ])
+    }
+
+    fn staged_count(root: &Path) -> Result<usize> {
+        Ok(fs::read_dir(root.join(".staging/verified"))?.count())
+    }
+
+    #[tokio::test]
+    async fn a_bad_file_leaves_the_entire_bundle_uninstalled() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("sample.ba2"), b"old archive")?;
+        let (entry, mut drive) = bundle()?;
+        drive
+            .files
+            .insert("mods/Configs/sample.ini".to_owned(), b"[broken]".to_vec());
+        let error = install(&drive, "viewer", &entry, root.path(), &Progress::default())
+            .await
+            .err()
+            .context("expected an invalid bundle")?;
+        assert!(format!("{error:#}").contains("SHA-256 mismatch"));
+        assert_eq!(drive.downloads.borrow().len(), 1 + ATTEMPTS);
+        assert_eq!(fs::read(root.path().join("sample.ba2"))?, b"old archive");
+        assert!(!root.path().join("Configs").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installs_nested_files_and_preserves_user_edits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        let first = install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert_eq!(first.installed, 2);
+        fs::write(root.path().join("Configs/sample.ini"), b"[edited]")?;
+        let result = install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert_eq!(result.installed, 0);
+        assert_eq!(result.unchanged, 1);
+        assert_eq!(result.preserved, 1);
+        assert_eq!(drive.downloads.borrow().len(), 2);
+        assert_eq!(fs::read(root.path().join("sample.ba2"))?, b"archive");
+        assert_eq!(
+            fs::read(root.path().join("Configs/sample.ini"))?,
+            b"[edited]"
+        );
+        assert_eq!(staged_count(root.path())?, 0);
+        assert!(
+            !root
+                .path()
+                .join(".staging")
+                .join(DOWNLOAD_QUEUE_FILENAME)
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_a_failed_transfer_and_counts_only_kept_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        drive
+            .failures
+            .borrow_mut()
+            .insert("mods/sample.ba2".into(), ATTEMPTS - 1);
+        let progress = Progress::default();
+        let result = install(&drive, "viewer", &entry, root.path(), &progress).await?;
+        assert_eq!(result.installed, 2);
+        assert_eq!(drive.downloads.borrow().len(), ATTEMPTS + 1);
+        let total = progress.total.load(Ordering::Relaxed);
+        assert_eq!(total, (b"archive".len() + b"[sample]".len()) as u64);
+        assert_eq!(progress.done.load(Ordering::Relaxed), total);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_keeps_verified_files_for_the_next_download() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("sample.ba2"), b"old archive")?;
+        let (entry, mut drive) = bundle()?;
+        let progress = Arc::new(Progress::default());
+        drive.cancel_on = Some(("mods/Configs/sample.ini".into(), Arc::clone(&progress)));
+        let error = install(&drive, "viewer", &entry, root.path(), &progress)
+            .await
+            .err()
+            .context("expected a cancelled download")?;
+        assert!(error.downcast_ref::<Cancelled>().is_some());
+        assert_eq!(fs::read(root.path().join("sample.ba2"))?, b"old archive");
+        assert_eq!(staged_count(root.path())?, 1);
+
+        drive.cancel_on = None;
+        drive.downloads.borrow_mut().clear();
+        let progress = Progress::default();
+        let result = install(&drive, "viewer", &entry, root.path(), &progress).await?;
+        assert_eq!(result.installed, 2);
+        assert_eq!(*drive.downloads.borrow(), ["mods/Configs/sample.ini"]);
+        assert_eq!(fs::read(root.path().join("sample.ba2"))?, b"archive");
+        assert_eq!(staged_count(root.path())?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn finishes_an_interrupted_install_without_downloading() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        let canonical = root.path().canonicalize()?;
+        {
+            let (staging, _lock) = Staging::open(&canonical)?;
+            staging.write_journal(&entry, &entry.files)?;
+            fs::write(canonical.join("sample.ba2"), b"archive")?;
+            fs::write(staging.verified_path(&entry.files[1])?, b"[sample]")?;
+        }
+        assert_eq!(interrupted_install(&canonical)?.as_deref(), Some("sample"));
+        let empty = FakeDrive::default();
+        let result = install(&empty, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert!(result.recovered.is_some());
+        assert_eq!(result.unchanged, 1);
+        assert_eq!(result.preserved, 1);
+        assert!(empty.downloads.borrow().is_empty());
+        assert_eq!(fs::read(canonical.join("Configs/sample.ini"))?, b"[sample]");
+        assert_eq!(interrupted_install(&canonical)?, None);
+        assert_eq!(staged_count(&canonical)?, 0);
+        drop(drive);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installs_identical_files_at_several_destinations() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle_of(&[
+            ("first.ini", b"[same]", UpdatePolicy::Overwrite),
+            ("Nested/second.ini", b"[same]", UpdatePolicy::Overwrite),
+        ])?;
+        let result = install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert_eq!(result.installed, 2);
+        assert_eq!(fs::read(root.path().join("first.ini"))?, b"[same]");
+        assert_eq!(fs::read(root.path().join("Nested/second.ini"))?, b"[same]");
+        assert_eq!(staged_count(root.path())?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clears_kept_downloads_unless_an_install_needs_them() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert_eq!(kept_downloads(root.path())?, KeptDownloads::default());
+        assert_eq!(clear_kept_downloads(root.path())?, KeptDownloads::default());
+        assert!(!root.path().join(".staging").exists());
+
+        let (entry, mut drive) = bundle()?;
+        let progress = Arc::new(Progress::default());
+        drive.cancel_on = Some(("mods/Configs/sample.ini".into(), Arc::clone(&progress)));
+        assert!(
+            install(&drive, "viewer", &entry, root.path(), &progress)
+                .await
+                .is_err()
+        );
+        let kept = KeptDownloads {
+            files: 1,
+            bytes: b"archive".len() as u64,
+        };
+        assert_eq!(kept_downloads(root.path())?, kept);
+
+        let canonical = root.path().canonicalize()?;
+        {
+            let (staging, _lock) = Staging::open(&canonical)?;
+            staging.write_journal(&entry, &entry.files)?;
+        }
+        let error = clear_kept_downloads(root.path())
+            .err()
+            .context("expected the install record to block clearing")?;
+        assert!(error.to_string().contains("interrupted install"));
+        assert_eq!(kept_downloads(root.path())?, kept);
+
+        fs::remove_file(canonical.join(".staging").join(DOWNLOAD_QUEUE_FILENAME))?;
+        assert_eq!(clear_kept_downloads(root.path())?, kept);
+        assert_eq!(kept_downloads(root.path())?, KeptDownloads::default());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_redirected_destination_directories() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        std::os::unix::fs::symlink(outside.path(), root.path().join("Configs"))?;
+        assert!(
+            install(&drive, "viewer", &entry, root.path(), &Progress::default())
+                .await
+                .is_err()
+        );
+        assert!(!outside.path().join("sample.ini").exists());
+        assert!(!root.path().join("sample.ba2").exists());
+        Ok(())
+    }
+}

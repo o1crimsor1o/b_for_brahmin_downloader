@@ -1,0 +1,210 @@
+use std::{path::PathBuf, time::Duration};
+
+use anyhow::Result;
+use brahmin_core::{
+    presentation::{self, Herd, Screen},
+    startup,
+};
+use eframe::egui;
+
+use super::{Browser, HELP};
+
+pub fn run(root: Option<PathBuf>) -> Result<()> {
+    let icon = egui::IconData {
+        rgba: startup::LOGO_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    };
+    eframe::run_native(
+        "B-for-Brahmin Downloader",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([780.0, 560.0])
+                .with_icon(icon),
+            ..Default::default()
+        },
+        Box::new(move |context| {
+            presentation::gui_style(&context.egui_ctx);
+            let logo = context.egui_ctx.load_texture(
+                "brahmin-logo",
+                egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
+                egui::TextureOptions::NEAREST,
+            );
+            let application = Application {
+                browser: Browser::new(root),
+                logo,
+                screen: Screen::Main,
+                herd: Herd::new(),
+            };
+            Ok(Box::new(application))
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("opening the downloader window: {error}"))
+}
+
+struct Application {
+    browser: Browser,
+    logo: egui::TextureHandle,
+    screen: Screen,
+    herd: Herd,
+}
+
+impl eframe::App for Application {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        presentation::gui_clear_color()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.browser.poll();
+        let split_y = ui.available_rect_before_wrap().center().y;
+        let status = &self.browser.status;
+        presentation::gui_status(
+            ui,
+            &mut self.herd,
+            if status.is_empty() { "Ready" } else { status },
+        );
+
+        if self.browser.busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            if ui.ctx().input(|input| input.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+
+        presentation::gui_brand(ui, &self.logo, "Downloader");
+        presentation::gui_navigation(
+            ui,
+            &mut self.screen,
+            "Catalog",
+            !self.browser.busy(),
+            || self.browser.settings(),
+        );
+        match &mut self.screen {
+            Screen::Settings(form) => {
+                if form.gui(ui) && self.browser.apply_settings(form) {
+                    self.screen = Screen::Main;
+                }
+                return;
+            }
+            Screen::Errors => {
+                self.browser.errors.gui(ui);
+                return;
+            }
+            Screen::Help(_) => {
+                presentation::gui_help(ui, HELP);
+                return;
+            }
+            Screen::About(_) => {
+                presentation::gui_about(ui, &self.browser.about_details());
+                return;
+            }
+            Screen::Main => {}
+        }
+        let panel_height = ui.available_rect_before_wrap().bottom() - split_y;
+        if panel_height >= 24.0 {
+            egui::Panel::bottom("live_errors")
+                .resizable(false)
+                .exact_size(panel_height)
+                .show(ui, |ui| {
+                    self.browser.errors.gui_panel(ui, "Status and errors")
+                });
+        }
+        ui.add_enabled_ui(!self.browser.busy(), |ui| {
+            if let Some(catalog) = &self.browser.catalog {
+                let mut preset = self.browser.preset;
+                ui.horizontal(|ui| {
+                    let label = ui.label("Preset");
+                    egui::ComboBox::from_id_salt("catalog_preset")
+                        .selected_text(
+                            self.browser
+                                .active_preset()
+                                .map_or("All mods", |entry| entry.label.as_str()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (index, entry) in catalog.presets.iter().enumerate() {
+                                ui.selectable_value(&mut preset, index, &entry.label);
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.label(format!("{} mods", self.browser.visible.len()));
+                });
+                if preset != self.browser.preset {
+                    self.browser.select_preset(preset);
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Refresh catalog").clicked() && !self.browser.refresh() {
+                    self.screen = self.browser.settings();
+                }
+                if ui
+                    .add_enabled(
+                        self.browser.selected_mod().is_some(),
+                        egui::Button::new("Download selected mod"),
+                    )
+                    .clicked()
+                {
+                    self.browser.install(&mut self.screen);
+                }
+                if ui.button("Clear kept downloads…").clicked() {
+                    self.browser.request_clear_kept(&mut self.screen);
+                }
+            });
+            if let Some(kept) = self.browser.clear_confirm {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Delete {kept}? Mods that use them download again."));
+                    if ui.button("Delete").clicked() {
+                        self.browser.confirm_clear_kept();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.browser.cancel_clear_kept();
+                    }
+                });
+            }
+        });
+        if self.browser.downloading() && ui.button("Cancel download").clicked() {
+            self.browser.cancel_download();
+        }
+        if let Some(entry) = self.browser.selected_mod() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} files", entry.files.len()));
+                if let Some(url) = &entry.nexus_url {
+                    if url.starts_with("https://www.nexusmods.com/")
+                        || url.starts_with("https://nexusmods.com/")
+                    {
+                        ui.hyperlink_to("Nexus Mods", url);
+                    } else {
+                        ui.label(url);
+                    }
+                }
+            });
+            if !entry.requires.is_empty() {
+                ui.label(format!("Prerequisites: {:?}", entry.requires));
+            }
+        }
+        presentation::gui_heading(ui, format!("Mod catalog · {}", self.browser.visible.len()));
+        if !self.browser.busy() && self.browser.catalog.is_none() {
+            ui.label("Add the folder Viewer link in Settings to see the list of mods.");
+        }
+        if self.browser.catalog.is_some() {
+            let mut selected = self.browser.selected;
+            if self.browser.visible.is_empty() {
+                ui.label("No mods in this preset.");
+            }
+            let preset = self.browser.active_preset().map(|preset| &preset.id);
+            egui::ScrollArea::vertical()
+                .id_salt(("preset_mods", preset))
+                .show(ui, |ui| {
+                    for (index, entry) in self.browser.visible_mods().enumerate() {
+                        ui.selectable_value(
+                            &mut selected,
+                            index,
+                            format!("{}  •  {}", entry.name, entry.version),
+                        );
+                    }
+                });
+            self.browser.selected = selected;
+        }
+    }
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "last_updated": "2026-11-30T00:00:00Z",
+  "presets": [
+    {
+      "id": "all",
+      "label": "ALL"
+    }
+  ],
+  "apps": [],
+  "mods": [
+    {
+      "id": "qa-test",
+      "name": "QA transfer fixture",
+      "version": "1.0.0",
+      "nsfw": false,
+      "presets": [
+        "all"
+      ],
+      "requires": [],
+      "files": [
+        {
+          "filename": "test.ba2",
+          "path": "mods/test.ba2",
+          "sha256": "5fc2fb58b70e424cadffcafebf715105bf5e681c743992254a34128364b20896",
+          "size_bytes": 59,
+          "update_policy": "overwrite"
+        }
+      ]
+    }
+  ]
+}

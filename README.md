@@ -1,1 +1,153 @@
-# b_for_brahmin_downloader
+# B-for-Brahmin Downloader
+
+Current workspace version **0.20.0**.
+
+B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
+a Proton Drive share. The current workspace contains the public-share probe and
+a shared Rust library for manifest validation, streaming checksums, catalog
+import previews, downloader state, directory detection, and startup assets.
+The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
+catalog import, an upload list for mods and standalone files, public JSON
+generation, publishing, and private backup and restore. Both platforms offer
+separate GUI and TUI downloader builds with CLI commands. Both download verified mod files from the public catalog.
+The publisher and downloader use the Brahmin look shared by every B for Brahmin
+app: aubergine panels, a pink selection bar, titled and outlined boxes, and
+large, high-contrast text. [Family look](docs/core.md#brahmin-family-look)
+
+Two animated Brahmins walk across the full-width status bar in the desktop
+and terminal interfaces. Open **About** in the desktop interface or press
+**V** in the terminal for build target, profile, Rust compiler, Git revision,
+memory, and catalog information.
+The publisher keeps its error log above the status bar. The downloader shows
+live status and errors below the catalog.
+
+Open **Settings** in either app (**S** in the terminal) and paste the full
+Proton Drive folder **Viewer link**, including the part after `#`. Enter a
+share password only if you set one separately in Proton Drive. The publisher
+also needs the authenticated path to that same folder. Applying publisher
+settings runs the Proton Drive setup checks. Use **Check Proton Drive**
+(**C** in the terminal) to rerun them. Use **Error log**
+(**L** in the terminal) for the cause of a failed upload or download.
+Settings changes and error history apply to the current session.
+The TUI opens Settings automatically if no Viewer link is configured.
+Paste into the highlighted field, press **Tab** to move, and press **Enter**
+to apply or **Esc** to return to the main screen.
+Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
+publishing or downloading, and troubleshooting. Desktop text fields use
+larger type and taller boxes, with extra room for links and paths.
+
+## Publish and browse presets
+
+To publish a saved B-for-Brahmin profile, export it from Profiles in the mod
+manager. In the publisher, choose **Import profile…** (**X** in the TUI) to
+preview the enabled mods in saved order and apply them as a downloader preset.
+[Profile import guide](docs/publisher.md#import-a-saved-profile)
+
+Keep each mod's metadata in the master list in `admin_catalog.json`.
+In the publisher, use **Add mod** to create a record. To reopen it, choose
+**Edit mod** from the upload list or highlight it and press **I** or
+**Enter** in the TUI. [Edit an uploaded or queued mod](docs/publisher.md#edit-a-mod-from-the-upload-list) **Select upload files** shows mod rows with expandable
+file lists and a checkbox for the whole mod.
+Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
+deletions, and membership edits. **Upload & publish** can publish only
+the updated JSON or include selected files. Deleting a preset keeps its
+mods and files. **Show remote** (**R** in the publisher) compares the
+public Drive file list with the published catalog and lets you move a
+selected remote file to Proton Drive Trash.
+[Publisher guide](docs/publisher.md#edit-presets-in-the-publisher)
+
+Choose a preset above the downloader's mod list. Use **Refresh catalog**
+(**R** in the terminal) to check for changes after the publisher updates
+the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
+
+**Upload & publish** shows a preview of every public write before anything
+is uploaded. On the CLI, add `--dry-run` to `publish` to print it and stop.
+The public catalog follows the private catalog. Changed files upload to new
+content-addressed paths, and unshared mods are removed from the catalog. Old
+files stay on Drive until **Show remote** moves them to Trash. Each publish
+first saves the outgoing catalog privately, and **Roll back…** (**B** in the
+terminal) republishes a saved one.
+[Publish preview](docs/publisher.md#select-generate-and-publish) ·
+[Update and remove mods](docs/publisher.md#update-and-remove-published-mods) ·
+[Roll back](docs/publisher.md#roll-back-the-public-catalog)
+
+Downloads show progress and transfer rate, retry failed transfers, and can
+be cancelled with **Cancel download** (**C** in the terminal). Verified files
+are kept for the next attempt, and an install interrupted while moving files
+into place finishes on the next download. **Clear kept downloads** (**K**
+in the terminal) deletes those kept copies to free disk space.
+[Progress and recovery](docs/downloader.md#progress-retries-and-cancellation)
+
+## Search for Nexus Mods links
+
+In the publisher's **Add mod** or **Edit mod** form, enter a mod name and
+choose **Search Nexus Mods** (**S** in the TUI). The app queries Nexus Mods
+directly and shows up to six Fallout 76 results without a key. Choose
+a result to fill the URL or also copy the Nexus name and version, then
+choose **Save mod**. **Search in browser** (**W**
+in the TUI) opens DuckDuckGo. [Optional personal Nexus Mods key](docs/publisher.md#optional-personal-nexus-mods-key)
+
+## Build with Make
+
+Run GNU Make from the repository root with stable Rust 1.96 or newer.
+
+| Command | Build | Output |
+| --- | --- | --- |
+| `make linux` | Both Linux variants of the admin and client | The Linux output directories below |
+| `make linux-tui` | Admin and client with terminal UI and CLI | `target/linux-tui/release/` |
+| `make linux-gui` | Admin and client with desktop GUI and CLI | `target/linux-gui/release/` |
+| `make windows` | Separate Windows GUI and TUI clients | The Windows output directories below |
+| `make windows-gui` | Windows graphical downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
+| `make windows-tui` | Windows terminal downloader | `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe` |
+| `make all` | Both Linux variants and the Windows client | The platform output directories above |
+| `make install` | Install all four Linux variants | `/usr/local/bin/` |
+
+The Windows target uses `cargo xwin` from Linux and defaults to
+`x86_64-pc-windows-msvc`. On a Windows host with the MSVC toolchain, use
+`make windows WINDOWS_CARGO=cargo` in a POSIX-compatible Make environment.
+The administrator is a Linux application. Set `TARGET_DIR` to change the
+artifact directory.
+
+## Install on Linux
+
+`make install` installs `brahmin-admin-gui`, `brahmin-admin-tui`,
+`brahmin-client-gui`, and `brahmin-client-tui` to `/usr/local/bin` by default.
+Run any of these binaries without arguments to open its interface. Override
+`PREFIX` for a user-local install, or use `DESTDIR` to stage a package.
+
+```sh
+make install PREFIX="$HOME/.local"
+make install DESTDIR=/path/to/package-root
+```
+
+`BINDIR` overrides the complete binary directory. For a system-wide install,
+run the install target with permissions to write to `/usr/local/bin` and with
+Cargo available in the command's environment.
+
+## Local development
+
+Install Rust 1.96 or newer with Cargo, rustfmt, and Clippy. From the repository root:
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo audit
+cargo update --dry-run --verbose
+cargo run --locked -p brahmin-core --bin proton-spike -- --help
+```
+
+## Project documentation
+
+- [Windows and Linux downloader](docs/downloader.md) covers presets, manual refresh, and the client interfaces.
+- [Shared core](docs/core.md) describes manifest validation and catalog imports.
+- [Linux publisher](docs/publisher.md) covers Drive setup, the master catalog, presets, publishing, and backups.
+- [Proton Drive QA](docs/qa.md) covers live public downloads, authenticated publisher operations, and recorded QA results.
+- [Code and dependency review](docs/review.md) records publisher risks, RustSec advisories, and upgrade candidates.
+- [Implementation plan](plan.md) defines the data contracts, architecture, and remaining milestones.
+
+Use the `development` branch and commit each completed milestone there. Bump
+the shared workspace version for each milestone or patch. Run
+`brahmin-client-gui --version`, `brahmin-admin-tui --version`, or `proton-spike --version`
+to check a built binary.

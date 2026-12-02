@@ -1,0 +1,355 @@
+mod backup;
+mod drive;
+mod extra;
+mod history;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod nexus_search;
+mod plan;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod presets;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod profile_import;
+mod publish;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod remote;
+mod selection;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod setup;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod sharing;
+mod snapshot;
+mod store;
+
+#[cfg(any(feature = "gui", feature = "tui"))]
+use std::path::PathBuf;
+use std::{env, ffi::OsString, path::Path};
+
+use anyhow::{Context, Result, bail, ensure};
+use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
+
+const HELP: &str = "Usage:
+  brahmin-admin-gui [<catalog.json> <mod-directory>]
+  brahmin-admin-tui [<catalog.json> <mod-directory>]
+  brahmin-admin --version
+  brahmin-admin tui [<catalog.json> <mod-directory>]
+  brahmin-admin gui [<catalog.json> <mod-directory>]
+  brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
+  brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
+  brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--preset] [--apply]
+  brahmin-admin generate-json <catalog.json> <mod-directory>
+  brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root> [--dry-run]
+  brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
+  brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp> [--dry-run]
+  brahmin-admin catalog-history
+  brahmin-admin rollback <catalog.json> <shared-drive-root> <saved-catalog-name> [--dry-run]
+  brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
+  brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
+
+GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
+to the full Proton Drive folder Viewer link, including the # fragment.
+Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
+Publishing prints every planned write first. Add --dry-run to stop there.
+The public catalog follows the private catalog: unshared mods and deselected
+files are removed from it. Their files stay on Drive until moved to Trash.
+Before each publish, the outgoing public catalog is saved to the private
+archive. catalog-history lists saved catalogs and rollback republishes one.
+Set BRAHMIN_PRIVATE_DIR to change the private archive folder.
+
+In the GUI, choose Edit mod from the upload list. In the TUI, highlight
+a mod and press I or Enter. Save mod updates the private catalog.
+
+Search Nexus Mods works without a key. To use a personal Nexus Mods key,
+export NEXUS_MODS_API_KEY before launching the publisher.
+Search in browser opens DuckDuckGo.
+
+Use Import profile (X in the TUI) to preview and apply a saved profile.
+On the CLI, --preset adds or updates a preset in saved load order.
+Import previews changes by default. Add --apply to save.
+Backup and restore use the authenticated Proton Drive CLI.
+The default private archive is /my-files/Fallout76_Private_Archive.";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if (args.is_empty() || args.len() == 2)
+        && let Some(interface) = default_interface()
+    {
+        args.insert(0, interface.into());
+    }
+    let Some((command, args)) = args.split_first() else {
+        println!("{HELP}");
+        return Ok(());
+    };
+    match command.to_str() {
+        Some("--help" | "-h") => println!("{HELP}"),
+        Some("--version" | "-V") => println!("brahmin-admin {}", env!("CARGO_PKG_VERSION")),
+        #[cfg(any(feature = "tui", feature = "gui"))]
+        Some(interface @ ("tui" | "gui")) => {
+            let (catalog, mods): (PathBuf, PathBuf) = match args {
+                [] => (
+                    "admin_catalog.json".into(),
+                    brahmin_core::detection::detect_mod_directory()?.unwrap_or(env::current_dir()?),
+                ),
+                [catalog, mods] => (catalog.into(), mods.into()),
+                _ => bail!("{HELP}"),
+            };
+            match interface {
+                #[cfg(feature = "tui")]
+                "tui" => sharing::tui(&catalog, &mods)?,
+                #[cfg(feature = "gui")]
+                "gui" => sharing::gui(&catalog, &mods)?,
+                _ => bail!("this build does not include the {interface}"),
+            }
+        }
+        Some("extra-set") => {
+            let [catalog, mods, names @ ..] = args else {
+                bail!("{HELP}");
+            };
+            let selected = names
+                .iter()
+                .map(|name| {
+                    name.to_str()
+                        .map(str::to_owned)
+                        .context("extra filename must be Unicode")
+                })
+                .collect::<Result<_>>()?;
+            extra::save_selection(Path::new(catalog), Path::new(mods), &selected)?;
+        }
+        Some("publish-extra") => {
+            let [catalog, mods, shared] = args else {
+                bail!("{HELP}");
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            publish::extras(
+                &catalog,
+                Path::new(mods),
+                shared.to_str().context("shared root must be Unicode")?,
+            )
+            .await?;
+        }
+        Some("import") => import(args)?,
+        Some("generate-json") => {
+            let [catalog, root] = args else {
+                bail!("{HELP}");
+            };
+            let output = selection::export_manifest(Path::new(catalog), Path::new(root))?;
+            println!("Saved {}", output.display());
+        }
+        Some("publish") => {
+            let (args, dry_run) = dry_run_flag(args);
+            let [catalog, root, shared] = args else {
+                bail!("{HELP}");
+            };
+            publish::selected(
+                store::read_json(Path::new(catalog))?,
+                Path::new(root),
+                shared.to_str().context("shared root must be Unicode")?,
+                dry_run,
+            )
+            .await?;
+        }
+        Some("plan") => {
+            let (catalog, root, previous) = match args {
+                [catalog, root] => (catalog, root, None),
+                [catalog, root, previous] => (catalog, root, Some(previous)),
+                _ => bail!("{HELP}"),
+            };
+            let catalog = store::read_json(Path::new(catalog))?;
+            let previous = previous
+                .map(|path| store::read_json(Path::new(path)))
+                .transpose()?;
+            plan::show(&catalog, Path::new(root), previous)?;
+        }
+        Some("publish-initial") => {
+            let (args, dry_run) = dry_run_flag(args);
+            let [catalog, root, shared, timestamp] = args else {
+                bail!("{HELP}");
+            };
+            publish::initial(
+                store::read_json(Path::new(catalog))?,
+                Path::new(root),
+                shared.to_str().context("shared root must be Unicode")?,
+                timestamp.to_str().context("timestamp must be Unicode")?,
+                dry_run,
+            )
+            .await?;
+        }
+        Some("catalog-history") => {
+            let [] = args else {
+                bail!("{HELP}");
+            };
+            let private = history::private_dir();
+            let names = history::list(&private).await?;
+            if names.is_empty() {
+                println!("No saved catalogs in {private}");
+            }
+            for name in names {
+                println!("{name}");
+            }
+        }
+        Some("rollback") => {
+            let (args, dry_run) = dry_run_flag(args);
+            let [catalog, shared, name] = args else {
+                bail!("{HELP}");
+            };
+            publish::rollback(
+                store::read_json(Path::new(catalog))?,
+                shared.to_str().context("shared root must be Unicode")?,
+                name.to_str()
+                    .context("saved catalog name must be Unicode")?,
+                dry_run,
+            )
+            .await?;
+        }
+        Some(command @ ("backup" | "restore")) => {
+            let (catalog, shared, private) = match args {
+                [catalog, shared] => (catalog, shared, history::private_dir()),
+                [catalog, shared, private] => (
+                    catalog,
+                    shared,
+                    private
+                        .to_str()
+                        .context("private directory must be Unicode")?
+                        .to_owned(),
+                ),
+                _ => bail!("{HELP}"),
+            };
+            let catalog = Path::new(catalog);
+            let shared = shared.to_str().context("shared root must be Unicode")?;
+            if command == "backup" {
+                let remote = backup::upload(catalog, shared, &private).await?;
+                println!("Backed up catalog to {remote}");
+            } else {
+                backup::restore(catalog, shared, &private).await?;
+                println!("Restored catalog to {}", catalog.display());
+            }
+        }
+        _ => bail!("{HELP}"),
+    }
+    Ok(())
+}
+
+fn import(args: &[OsString]) -> Result<()> {
+    let [catalog, export, options @ ..] = args else {
+        bail!("{HELP}");
+    };
+    let mut options = options;
+    let mut apply = false;
+    let mut preset = false;
+    let mut root = None;
+    while !options.is_empty() {
+        match options {
+            [flag, rest @ ..] if flag == "--apply" && !apply => {
+                apply = true;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--preset" && !preset => {
+                preset = true;
+                options = rest;
+            }
+            [flag, value, rest @ ..] if flag == "--root" && root.is_none() => {
+                root = Some(Path::new(value));
+                options = rest;
+            }
+            _ => bail!("{HELP}"),
+        }
+    }
+
+    let catalog_path = Path::new(catalog);
+    let _lock = apply
+        .then(|| store::lock_catalog(catalog_path))
+        .transpose()?;
+    let catalog = store::load_or_create_catalog(catalog_path)?;
+    let export: BrahminExport = store::read_json(Path::new(export))?;
+    let mut preview = export.preview_import(&catalog, root)?;
+    if preset {
+        let change = export.stage_profile(&mut preview)?;
+        println!("Preset {:?}", change.name);
+        for (index, id) in change.order.iter().enumerate() {
+            println!("  {}. {}", index + 1, preview.catalog.mods[id].name);
+        }
+        for id in &change.removed {
+            println!("  Removed from preset {id:?}");
+        }
+    }
+    for (source, target) in &preview.matched {
+        println!("  Matched {source:?} to {target:?}");
+    }
+    println!(
+        "{} added, {} updated, {} unchanged, {} missing files",
+        preview.added.len(),
+        preview.updated.len(),
+        preview.unchanged.len(),
+        preview.missing_files.len()
+    );
+    for id in &preview.added {
+        println!("  Added {id:?}");
+    }
+    for id in &preview.updated {
+        println!("  Updated {id:?}");
+    }
+    for (id, file) in &preview.missing_files {
+        println!("  Missing {file:?} in {id:?}");
+    }
+    for (id, file) in &preview.skipped_archives {
+        println!("  Skipped base archive {file:?} in {id:?}");
+    }
+    for (id, matches) in &preview.match_suggestions {
+        println!("  Possible existing matches for {id:?}: {matches:?}");
+    }
+
+    let validation = preview.validate_shared_destinations();
+    if apply {
+        ensure!(
+            preview.match_suggestions.is_empty(),
+            "resolve possible duplicate catalog entries before applying"
+        );
+        ensure!(
+            preview.missing_files.is_empty(),
+            "resolve missing files before applying"
+        );
+        validation?;
+        store::save_catalog(catalog_path, &preview.catalog)?;
+        println!("Saved {}", catalog_path.display());
+    } else if let Err(error) = validation {
+        println!("  Shared file conflict: {error}");
+    }
+    Ok(())
+}
+
+fn dry_run_flag(args: &[OsString]) -> (&[OsString], bool) {
+    match args.split_last() {
+        Some((flag, rest)) if flag == "--dry-run" => (rest, true),
+        _ => (args, false),
+    }
+}
+
+fn drive_path(path: &str) -> Result<String> {
+    let relative = path
+        .strip_prefix('/')
+        .context("expected an absolute Proton Drive path")?;
+    ensure!(
+        is_relative_path(relative),
+        "invalid Proton Drive path {path:?}"
+    );
+    Ok(path.to_lowercase())
+}
+
+fn default_interface() -> Option<&'static str> {
+    match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
+        (true, false) => Some("gui"),
+        (false, true) => Some("tui"),
+        (true, true) => match env::args_os()
+            .next()
+            .as_deref()
+            .map(Path::new)
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+        {
+            Some("brahmin-admin-gui") => Some("gui"),
+            Some("brahmin-admin-tui") => Some("tui"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
