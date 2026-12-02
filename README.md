@@ -1,15 +1,17 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.20.0**.
+Current workspace version **0.21.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
 a shared Rust library for manifest validation, streaming checksums, catalog
 import previews, downloader state, directory detection, and startup assets.
 The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
-catalog import, an upload list for mods and standalone files, public JSON
-generation, publishing, and private backup and restore. Both platforms offer
-separate GUI and TUI downloader builds with CLI commands. Both download verified mod files from the public catalog.
+catalog import, an upload list for mods and standalone files, B-for-Brahmin
+app builds, public JSON generation, publishing, and private backup and
+restore. Both platforms offer separate GUI and TUI downloader builds with CLI
+commands. Both download verified mod files from the public catalog, mark
+installed mods and available updates, and uninstall mods.
 The publisher and downloader use the Brahmin look shared by every B for Brahmin
 app: aubergine panels, a pink selection bar, titled and outlined boxes, and
 large, high-contrast text. [Family look](docs/core.md#brahmin-family-look)
@@ -77,6 +79,19 @@ are kept for the next attempt, and an install interrupted while moving files
 into place finishes on the next download. **Clear kept downloads** (**K**
 in the terminal) deletes those kept copies to free disk space.
 [Progress and recovery](docs/downloader.md#progress-retries-and-cancellation)
+
+The downloader remembers what it installed in each mods directory. The
+catalog marks those mods **Installed** or **Update available**. An update
+removes the files its new version no longer has. **Uninstall selected mod**
+(**U** in the terminal) removes a mod, and **Remove unpublished mods** (**X**)
+removes installed mods the publisher stopped sharing. Files you changed, and
+files another installed mod uses, are always kept.
+[Updates and uninstalling](docs/downloader.md#updates-and-uninstalling)
+
+To share B-for-Brahmin apps, add their Linux and Windows builds with
+`brahmin-admin app-set`, then publish. Changed builds upload to
+`apps/<sha256>/` and appear in the public catalog's `apps` list.
+[Publish apps](docs/publisher.md#publish-b-for-brahmin-apps)
 
 ## Search for Nexus Mods links
 

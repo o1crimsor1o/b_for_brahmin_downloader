@@ -1,3 +1,4 @@
+mod apps;
 mod backup;
 mod drive;
 mod extra;
@@ -44,6 +45,9 @@ const HELP: &str = "Usage:
   brahmin-admin rollback <catalog.json> <shared-drive-root> <saved-catalog-name> [--dry-run]
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
   brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
+  brahmin-admin app-set <catalog.json> <app-id> [--name <name>] [--version <version>]
+                [--url <https-url>] [--linux <build>] [--windows <build>]
+  brahmin-admin app-unshare <catalog.json> <app-id>
 
 GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
@@ -66,6 +70,10 @@ Use Import profile (X in the TUI) to preview and apply a saved profile.
 On the CLI, --preset adds or updates a preset in saved load order.
 Import previews changes by default. Add --apply to save.
 Backup and restore use the authenticated Proton Drive CLI.
+
+app-set adds or updates a B-for-Brahmin family app and hashes its builds.
+The next publish uploads changed builds to apps/<sha256>/ and lists the app
+in the public catalog. app-unshare removes it at the next publish.
 The default private archive is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
@@ -128,6 +136,22 @@ async fn main() -> Result<()> {
             .await?;
         }
         Some("import") => import(args)?,
+        Some("app-set") => {
+            let [catalog, id, options @ ..] = args else {
+                bail!("{HELP}");
+            };
+            let id = id.to_str().context("app ID must be Unicode")?;
+            let app = apps::set(Path::new(catalog), id, app_change(options)?)?;
+            println!("{}", apps::describe(id, &app));
+        }
+        Some("app-unshare") => {
+            let [catalog, id] = args else {
+                bail!("{HELP}");
+            };
+            let id = id.to_str().context("app ID must be Unicode")?;
+            apps::unshare(Path::new(catalog), id)?;
+            println!("{id} is no longer shared. Publish to remove it from the public catalog.");
+        }
         Some("generate-json") => {
             let [catalog, root] = args else {
                 bail!("{HELP}");
@@ -352,4 +376,33 @@ fn default_interface() -> Option<&'static str> {
         },
         _ => None,
     }
+}
+
+fn app_change(options: &[OsString]) -> Result<apps::AppChange> {
+    let mut change = apps::AppChange::default();
+    let mut options = options.iter();
+    while let Some(flag) = options.next() {
+        let value = options
+            .next()
+            .with_context(|| format!("{flag:?} needs a value\n{HELP}"))?;
+        let text = || {
+            value
+                .to_str()
+                .map(str::to_owned)
+                .with_context(|| format!("{flag:?} must be Unicode"))
+        };
+        match flag.to_str() {
+            Some("--name") => change.name = Some(text()?),
+            Some("--version") => change.version = Some(text()?),
+            Some("--url") => change.url = Some(text()?),
+            Some("--linux") => change
+                .files
+                .push((brahmin_core::manifest::Platform::Linux, value.into())),
+            Some("--windows") => change
+                .files
+                .push((brahmin_core::manifest::Platform::Windows, value.into())),
+            _ => bail!("unknown option {flag:?}\n{HELP}"),
+        }
+    }
+    Ok(change)
 }

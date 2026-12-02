@@ -268,7 +268,7 @@ async fn plan_files(
     let mut manifest = plan::prepare(&catalog, previous)?;
     let extras = extra::prepare(&catalog, mods_root)?;
     ensure!(
-        !manifest.mods.is_empty() || !extras.is_empty(),
+        !manifest.mods.is_empty() || !manifest.apps.is_empty() || !extras.is_empty(),
         "catalog contains no selected shared files"
     );
     manifest.last_updated = last_updated.to_owned();
@@ -278,6 +278,7 @@ async fn plan_files(
         .mods
         .iter()
         .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .chain(app_files(&manifest).map(|(_, file)| file.path.as_str()))
         .chain(extras.iter().map(|file| file.remote_path.as_str()))
         .collect();
     if previous.is_some() {
@@ -300,8 +301,14 @@ async fn plan_files(
 
     let published: BTreeSet<&str> = previous
         .iter()
-        .flat_map(|previous| &previous.mods)
-        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .flat_map(|previous| {
+            previous
+                .mods
+                .iter()
+                .flat_map(|entry| entry.files.iter())
+                .chain(app_files(previous).map(|(_, file)| file))
+        })
+        .map(|file| file.path.as_str())
         .collect();
     let mut verify = Vec::new();
     let mut uploads = Vec::new();
@@ -320,6 +327,19 @@ async fn plan_files(
             }
         }
     }
+    for (id, file) in app_files(&manifest) {
+        if published.contains(file.path.as_str()) {
+            continue;
+        }
+        if remote_paths.contains(&file.path) {
+            verify.push(file.clone());
+        } else {
+            uploads.push(PlannedUpload {
+                source: plan::app_source(&catalog, id, &file.filename)?.to_owned(),
+                file: file.clone(),
+            });
+        }
+    }
     let lines = summarize(destination, previous, &manifest, &uploads, &verify, &extras);
     Ok(PublishPlan {
         #[cfg(any(feature = "gui", feature = "tui"))]
@@ -333,6 +353,15 @@ async fn plan_files(
         uploads,
         extras,
         lines,
+    })
+}
+
+/// Every published app file with its app ID.
+fn app_files(manifest: &Manifest) -> impl Iterator<Item = (&str, &ManifestFile)> {
+    manifest.apps.iter().flat_map(|app| {
+        app.files
+            .iter()
+            .map(move |file| (app.id.as_str(), &file.file))
     })
 }
 
@@ -531,7 +560,40 @@ fn summarize(
     mod_lines.sort();
     lines.append(&mut mod_lines);
 
+    let apps_before: HashMap<_, _> = previous
+        .iter()
+        .flat_map(|previous| &previous.apps)
+        .map(|app| (app.id.as_str(), app))
+        .collect();
+    let mut app_lines = Vec::new();
+    for app in &manifest.apps {
+        match apps_before.get(app.id.as_str()) {
+            None => app_lines.push(format!(
+                "  New app {} {} · {} files",
+                app.name,
+                app.version,
+                app.files.len()
+            )),
+            Some(old) if *old == app => {}
+            Some(old) => app_lines.push(format!(
+                "  Update app {} {} → {}",
+                app.name, old.version, app.version
+            )),
+        }
+    }
+    for old in apps_before.values() {
+        if !manifest.apps.iter().any(|app| app.id == old.id) {
+            app_lines.push(format!("  Remove app {} {}", old.name, old.version));
+        }
+    }
+    if !app_lines.is_empty() {
+        lines.push(format!("Apps · {} changed", app_lines.len()));
+        app_lines.sort();
+        lines.append(&mut app_lines);
+    }
+
     let published = previous.map(plan::published_files).unwrap_or_default();
+    let published_apps = previous.map(plan::published_app_files).unwrap_or_default();
     let upload_bytes = uploads.iter().fold(0_u64, |total, upload| {
         total.saturating_add(upload.file.size_bytes)
     });
@@ -552,6 +614,12 @@ fn summarize(
                     .map(|_| file.path.as_str())
             })
         })
+        .chain(app_files(manifest).filter_map(|(id, file)| {
+            published_apps
+                .get(&(id, file.filename.as_str()))
+                .filter(|old| old.path != file.path)
+                .map(|_| file.path.as_str())
+        }))
         .collect();
     lines.extend(uploads.iter().map(|upload| {
         let action = if replaced.contains(upload.file.path.as_str()) {
@@ -569,9 +637,11 @@ fn summarize(
         .mods
         .iter()
         .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .chain(app_files(manifest).map(|(_, file)| file.path.as_str()))
         .collect();
     let retired: BTreeSet<&str> = published
         .values()
+        .chain(published_apps.values())
         .map(|file| file.path.as_str())
         .filter(|path| !kept.contains(path))
         .collect();
@@ -906,6 +976,7 @@ mod tests {
         Ok(AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
+            apps: BTreeMap::new(),
             mod_lists: BTreeMap::from([(
                 "rotation".into(),
                 ModList {
@@ -1085,6 +1156,7 @@ mod tests {
         let mut catalog = AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
+            apps: BTreeMap::new(),
             mod_lists: BTreeMap::from([(
                 "rotation".into(),
                 ModList {
@@ -1142,11 +1214,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publishes_app_builds_and_replaces_a_changed_build() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let builds = tempfile::tempdir()?;
+        let mut catalog = single_mod_catalog(root.path())?;
+        let shared = "/my-files/Test";
+        let drive = FakeDrive::default();
+        publish(
+            &drive,
+            &catalog,
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-01T00:00:00Z",
+            true,
+        )
+        .await?;
+        let linux = builds.path().join("b-for-brahmin");
+        std::fs::write(&linux, b"elf 1")?;
+        crate::apps::set(
+            &root.path().join("admin_catalog.json"),
+            "b-for-brahmin",
+            crate::apps::AppChange {
+                name: Some("B for Brahmin".into()),
+                version: Some("1".into()),
+                files: vec![(brahmin_core::manifest::Platform::Linux, linux.clone())],
+                ..Default::default()
+            },
+        )?;
+        let saved: AdminCatalog = crate::store::read_json(&root.path().join("admin_catalog.json"))?;
+        catalog.apps = saved.apps;
+
+        drive.uploads.borrow_mut().clear();
+        publish(
+            &drive,
+            &catalog,
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-02T00:00:00Z",
+            true,
+        )
+        .await?;
+        let first = published(&drive)?;
+        let app_path = first.apps[0].files[0].file.path.clone();
+        assert!(app_path.starts_with("apps/"));
+        assert_eq!(drive.files.borrow()[&app_path], b"elf 1");
+        assert_eq!(drive.uploads.borrow().len(), 2, "the build and the catalog");
+
+        std::fs::write(&linux, b"elf 2")?;
+        let stale = plan_files(
+            &drive,
+            catalog.clone(),
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-03T00:00:00Z",
+            true,
+        )
+        .await;
+        assert!(
+            stale
+                .err()
+                .is_some_and(|error| error.to_string().contains("set the app again"))
+        );
+        let app = catalog.apps.get_mut("b-for-brahmin").context("app")?;
+        let (sha256, size_bytes) = hash_reader(&b"elf 2"[..])?;
+        app.files[0].sha256 = sha256;
+        app.files[0].size_bytes = size_bytes;
+        app.version = "2".into();
+        let plan = plan_files(
+            &drive,
+            catalog.clone(),
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-03T00:00:00Z",
+            true,
+        )
+        .await?;
+        assert!(
+            plan.lines
+                .iter()
+                .any(|line| line == "  Update app B for Brahmin 1 → 2")
+        );
+        assert!(plan.lines.iter().any(|line| line.contains("Replace apps/")));
+        assert!(
+            plan.lines
+                .iter()
+                .any(|line| line == &format!("  {app_path}"))
+        );
+        apply(&drive, &plan, shared).await?;
+        let second = published(&drive)?;
+        assert_ne!(second.apps[0].files[0].file.path, app_path);
+
+        catalog.apps.get_mut("b-for-brahmin").context("app")?.shared = false;
+        publish(
+            &drive,
+            &catalog,
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-04T00:00:00Z",
+            true,
+        )
+        .await?;
+        assert!(published(&drive)?.apps.is_empty());
+        assert_eq!(published(&drive)?.mods.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn replaces_changed_files_at_new_paths_and_removes_unshared_mods() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut catalog = AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
+            apps: BTreeMap::new(),
             mod_lists: BTreeMap::new(),
             mods: BTreeMap::from([
                 (

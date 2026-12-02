@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex};
+use std::{
+    collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex, time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::backend::{
@@ -6,6 +8,8 @@ use brahmin_core::backend::{
 };
 use serde::Deserialize;
 use tokio::process::Command;
+
+const LINK_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,11 +79,7 @@ impl CliBackend {
         path: &str,
         share_url: &str,
     ) -> Result<String> {
-        let node = Self::node_info(path).await?;
-        ensure!(
-            node.kind == "folder" && node.is_shared_by_url == Some(true),
-            "authenticated publish destination must be a folder with a public link"
-        );
+        let node = Self::shared_folder_info(path).await?;
         let public_id = self.public.shared_folder_id(share_url).await?;
         ensure!(
             node.uid == public_id,
@@ -266,6 +266,28 @@ impl CliBackend {
             }
         }
         Ok(pinned)
+    }
+
+    /// Reads the publish folder's metadata. A link created moments ago can take a few seconds to show on the
+    /// folder, so a folder without one is checked again before giving up.
+    async fn shared_folder_info(path: &str) -> Result<DriveNode> {
+        for delay in LINK_RETRY_DELAYS {
+            let node = Self::node_info(path).await?;
+            ensure!(
+                node.kind == "folder",
+                "authenticated publish destination must be a folder with a public link"
+            );
+            if node.is_shared_by_url == Some(true) {
+                return Ok(node);
+            }
+            tokio::time::sleep(delay).await;
+        }
+        let node = Self::node_info(path).await?;
+        ensure!(
+            node.kind == "folder" && node.is_shared_by_url == Some(true),
+            "authenticated publish destination must be a folder with a public link. If you created the link just now, wait a minute and try again"
+        );
+        Ok(node)
     }
 
     async fn node_info(path: &str) -> Result<DriveNode> {

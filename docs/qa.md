@@ -86,7 +86,7 @@ On 2026-11-30, the Linux publisher used the authenticated Proton Drive CLI
 to a fresh local path. The parsed JSON matched the original. A second restore
 to the same path was rejected and the existing file's SHA-256 stayed the same.
 
-Authenticated replacement, quota, and move checks are pending.
+Authenticated replacement, storage, and move checks passed in 0.20.0 and 0.21.0 (below).
 
 For 0.2.0, the Linux verification matched the authenticated upload folder
 ID against the existing Viewer link and rejected a folder without a public
@@ -210,3 +210,37 @@ the Linux publisher and downloader ran against a new Viewer share,
    and named the three trashed files.
 
 No share token or fragment appeared in any command output.
+
+## 0.21.0 storage, moves, install tracking, and apps
+
+On 2026-12-01 (UTC 2026-12-02), with Proton Drive CLI 0.9.0 and the same
+disposable folders:
+
+1. **Storage after a replace upload.** A 1 MiB file uploaded to a test folder
+   reported 1,048,723 bytes. Uploading a different 1 MiB file with the same
+   name and `-f replace` left one visible file but reported 2,097,446 bytes
+   and two descendants: the old copy moved to Trash and still counts until
+   Trash is emptied. The publisher avoids replace uploads by writing changed
+   files to new `<sha256>` paths; files moved to Trash by **Show remote**
+   count the same way until Trash is emptied.
+2. **Moves.** Moving the file to the private folder removed it from the public
+   listing. Moving it back made it listed again, and the public probe's
+   download matched its SHA-256.
+3. **Install tracking.** QA Alpha 1.1 installed into a fresh folder and
+   `list --mods-dir` marked it installed. After QA Alpha 1.2 renamed its
+   archive, `list` showed **update available**. The update installed the new
+   archive, matched its SHA-256, and removed the old one. QA Beta then installed and showed as installed.
+4. **Unpublished mods.** After its config was edited locally, QA Beta was
+   unshared and published. The downloader TUI listed it as no longer
+   published; **X** and **Y** removed its archive, kept the edited config
+   ("kept 1 you changed"), and dropped it from `installed_mods.json`.
+5. **Apps.** `app-set` added an app with Linux and Windows builds. The preview
+   listed **New app** and two uploads under `apps/<sha256>/`, and both builds
+   downloaded intact through the public link. After `app-unshare` and a
+   publish, the preview listed **Remove app**. **Show remote** then moved five
+   unreferenced mod and app files to Trash and reported "5 files moved".
+
+The publisher's new retry of the public-link check (3 and 10 seconds) was
+not run live, because replacing the QA folder's link was not permitted in
+this session, and it has no automated test. To check it, create a new
+Viewer link and publish a dry run immediately.

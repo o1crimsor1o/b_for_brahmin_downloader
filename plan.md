@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.20.0** on `development`. The
+The workspace is at **0.21.0** on `development`. The
 companion B for Brahmin exporter is at **0.38.0** on its `development` branch. Linux has separate publisher and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 Each variant also exposes CLI commands. See the
@@ -20,9 +20,9 @@ Each variant also exposes CLI commands. See the
 | Area | Available now | Open work |
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings with larger desktop input fields, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI, TUI, and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Backup controls in the UI, app publishing |
-| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, and recovery of interrupted installs | Installed-version tracking, multi-download queue, cached catalog, app downloads and updates |
-| Release verification | 0.17.0 workspace tests, formatting, Clippy, and a Linux TUI profile round trip. Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
+| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, private catalog backup and restore in the CLI, GUI, and TUI, app publishing from the private catalog (`app-set`), in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI, TUI, and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Editing apps in the GUI and TUI |
+| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, recovery of interrupted installs, Installed and Update available marks, removal of files an update drops, and uninstalling single or unpublished mods | Multi-download queue, cached catalog, app downloads and updates |
+| Release verification | 0.21.0 workspace tests, formatting, Clippy (default, TUI-only, GUI-only, and Windows), and live publisher and downloader runs on a disposable share ([QA](docs/qa.md)). Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
 
@@ -42,7 +42,8 @@ Priorities for upcoming releases, in order:
 3. **Long-transfer recovery.** Available in 0.18.0: bytes transferred, rate,
    and retry status; cancellation; verified staged files reused across
    restarts; and an install record that finishes interrupted installs.
-   Remaining work is installed-version tracking and a multi-download queue.
+   Available in 0.21.0: installed-version tracking, update cleanup, and
+   uninstalling. Remaining work is a multi-download queue.
    Transfers restart a file from its first byte because the public-link
    client has no ranged downloads.
 4. **Release readiness.** Verify install, launch, settings, keyboard navigation,
@@ -374,7 +375,7 @@ Both the **Client Downloader App** and the **Publisher / Admin App** must open w
 
 * **Persistent Resumable Queue (`download_queue.json`):** Save the active download queue and per-file completion markers to disk continuously. If the app crashes, the user reboots, or Wi-Fi drops during a multi-hour 65 GB download, relaunching automatically resumes remaining files without redownloading already-verified ones.
 
-* **Local State Tracking & Reference-Counted Orphan Cleanup (`installed_mods.json`):** Maintain a lightweight `installed_mods.json` alongside the client storing installed mod IDs, versions, and exact filenames.
+* **Local State Tracking & Reference-Counted Orphan Cleanup (`installed_mods.json`):** Maintain a lightweight `installed_mods.json` in the mods directory's `.staging/` storing installed mod IDs, versions, and exact filenames with each file's SHA-256 and size. Only remove a file whose contents still match the record, so user edits survive.
 
   * Display **Installed** / **Update Available** badges in the UI (ignoring local edits to `install_if_missing` config files).
 
@@ -563,12 +564,12 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ## 6. Implementation phases
 
-| Phase | Status at 0.20.0 |
+| Phase | Status at 0.21.0 |
 | --- | --- |
-| 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, and rollback passed. Quota and move checks remain open. |
-| 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
-| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, and private backup and restore. App publishing remains open. |
-| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |
+| 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, rollback, replace-upload storage use, and moves between the public and private folders passed. |
+| 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. The downloader uses the installed-state schema; the queue schema backs the interrupted-install record. |
+| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, private backup and restore, and app publishing from the CLI. App editing in the GUI and TUI remains open. |
+| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, restart recovery, installed-state tracking with update cleanup, and uninstalling. App downloads and the planned Tauri workflow remain open. |
 | 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
 
 

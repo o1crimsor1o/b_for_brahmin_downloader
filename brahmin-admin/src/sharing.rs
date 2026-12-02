@@ -80,12 +80,16 @@ const HELP: &[(&str, &str)] = &[
         "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back (B) to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
     ),
     (
+        "Publish B-for-Brahmin apps",
+        "Add or update an app on the command line: brahmin-admin app-set <catalog.json> <app-id> --name <name> --version <version> --linux <build> --windows <build>. It hashes the builds into the private catalog. Then reopen the publisher with that catalog and choose Upload & publish. The preview lists app changes, uploads changed builds to apps/<sha256>/, and keeps the old builds until you move them to Trash. brahmin-admin app-unshare removes an app at the next publish.",
+    ),
+    (
         "Back up and restore the private catalog",
         "Back up catalog (K in the TUI) uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Restore backup (O) downloads the backup to a new admin_catalog.restored-<time>.json beside the open catalog and never replaces it. Open the publisher with that file to use it.",
     ),
     (
         "Inspect the public share",
-        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
+        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod and app files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
     ),
 ];
 
@@ -676,7 +680,9 @@ impl Sharing {
     }
 
     fn has_upload_files(&self) -> bool {
-        self.upload_mods().next().is_some() || !self.state.extra_files.is_empty()
+        self.upload_mods().next().is_some()
+            || !self.state.extra_files.is_empty()
+            || !self.state.apps.is_empty()
     }
 
     fn open_profile_import(&mut self) {
@@ -773,7 +779,7 @@ impl Sharing {
             .map(remote::Inventory::unreferenced)
             .unwrap_or_default();
         if targets.is_empty() {
-            self.status = "No unreferenced mod files on Drive".into();
+            self.status = "No unreferenced mod or app files on Drive".into();
         } else {
             self.bulk_trash = Some(targets);
         }
@@ -787,7 +793,7 @@ impl Sharing {
         let root = self.drive.clone();
         self.start(
             "Move unreferenced files to Trash",
-            "Moving unreferenced mod files to Proton Drive Trash…",
+            "Moving unreferenced files to Proton Drive Trash…",
             move || {
                 let runtime = publisher_runtime()?;
                 runtime.block_on(remote::trash_all(&targets, &root, &access))?;
@@ -1615,7 +1621,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         View::Remote => {
             if let Some(targets) = &app.bulk_trash {
                 let mut text = format!(
-                    "Move {} mod files that the published catalog no longer uses to Proton Drive Trash?\nSaved catalogs that use them can no longer be rolled back to until you restore them from Trash.\n",
+                    "Move {} files that the published catalog no longer uses to Proton Drive Trash?\nSaved catalogs that use them can no longer be rolled back to until you restore them from Trash.\n",
                     targets.len()
                 );
                 for target in targets {
@@ -2153,7 +2159,7 @@ impl eframe::App for Desktop {
                 if let Some(targets) = &app.bulk_trash {
                     presentation::gui_heading(
                         ui,
-                        format!("Move {} unreferenced mod files to Trash?", targets.len()),
+                        format!("Move {} unreferenced files to Trash?", targets.len()),
                     );
                     ui.label("The published catalog no longer uses these files. Saved catalogs that use them can no longer be rolled back to until you restore them from Trash.");
                     let mut confirmed = false;

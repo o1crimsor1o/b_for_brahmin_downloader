@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     integrity::hash_reader,
-    manifest::{UpdatePolicy, is_relative_path, validate_destinations},
+    manifest::{Platform, UpdatePolicy, is_relative_path, validate_destinations},
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -64,6 +64,30 @@ pub struct AdminCatalog {
     pub mod_lists: BTreeMap<String, ModList>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_files: BTreeMap<String, ExtraFile>,
+    /// B-for-Brahmin family apps, keyed by app ID. Once this has an entry, it decides the published `apps`;
+    /// unsharing an app removes it from the public catalog.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, CatalogApp>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CatalogApp {
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub shared: bool,
+    pub files: Vec<CatalogAppFile>,
+}
+
+/// A local app build. `source` is the canonical absolute path it was hashed from.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CatalogAppFile {
+    pub platform: Platform,
+    pub filename: String,
+    pub source: PathBuf,
+    pub sha256: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -542,6 +566,7 @@ mod tests {
             schema_version: 1,
             mods: BTreeMap::new(),
             extra_files: BTreeMap::new(),
+            apps: BTreeMap::new(),
             mod_lists: BTreeMap::new(),
         };
         let initial = export.preview_import(&empty, None)?;

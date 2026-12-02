@@ -34,7 +34,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
-                    Constraint::Length(5),
+                    Constraint::Length(7),
                     Constraint::Length(if matches!(screen, Screen::Main) {
                         (frame.area().height / 3).clamp(4, 10)
                     } else {
@@ -127,7 +127,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     frame.render_widget(Paragraph::new("No mods in this preset.").block(block), files);
                 } else {
                     let items = browser.visible_mods()
-                        .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
+                        .map(|entry| presentation::terminal_text(&browser.mod_label(entry)));
                     frame.render_stateful_widget(
                         List::new(items)
                             .highlight_style(brahmin_core::presentation::tui_selected())
@@ -147,12 +147,21 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     details.push('\n');
                     details
                 });
-                let keys = if browser.clear_confirm.is_some() {
-                    "Y Delete kept downloads    Any other key Cancel\n"
+                let unpublished = browser.unpublished();
+                let details = if unpublished.is_empty() {
+                    details
+                } else {
+                    format!(
+                        "{details}Installed but no longer published: {} · X removes them\n",
+                        presentation::terminal_text(&unpublished.join(", "))
+                    )
+                };
+                let keys = if browser.confirm.is_some() {
+                    "Y Confirm    Any other key Cancel\n"
                 } else if browser.downloading() {
                     "C Cancel download (verified files are kept)\nPgUp/PgDn Scroll status"
                 } else {
-                    "Enter Download    R Refresh catalog    K Clear kept downloads\nS Settings    H Help    L Full error log    V About    Q Quit"
+                    "Enter Download    U Uninstall    X Remove unpublished\nR Refresh catalog    K Clear kept downloads    S Settings\nH Help    L Full error log    V About    Q Quit"
                 };
                 let status_text = format!(
                     "{keys}\n{}{details}",
@@ -201,11 +210,11 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             if key.kind != KeyEventKind::Press || browser.busy() {
                 continue;
             }
-            if browser.clear_confirm.is_some() {
+            if browser.confirm.is_some() {
                 if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-                    browser.confirm_clear_kept();
+                    browser.accept_confirm();
                 } else {
-                    browser.cancel_clear_kept();
+                    browser.cancel_confirm();
                 }
                 continue;
             }
@@ -243,6 +252,8 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 }
                 KeyCode::Enter => browser.install(&mut screen),
                 KeyCode::Char('k' | 'K') => browser.request_clear_kept(&mut screen),
+                KeyCode::Char('u' | 'U') => browser.request_uninstall_selected(&mut screen),
+                KeyCode::Char('x' | 'X') => browser.request_remove_unpublished(&mut screen),
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
                     browser.selected =

@@ -2,6 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 use brahmin_core::{
+    client_state::InstallState,
     presentation::{self, Herd, Screen},
     startup,
 };
@@ -147,18 +148,39 @@ impl eframe::App for Application {
                 {
                     self.browser.install(&mut self.screen);
                 }
+                let installed = self.browser.selected_mod().is_some_and(|entry| {
+                    self.browser.install_state(entry) != InstallState::NotInstalled
+                });
+                if ui
+                    .add_enabled(installed, egui::Button::new("Uninstall selected mod…"))
+                    .clicked()
+                {
+                    self.browser.request_uninstall_selected(&mut self.screen);
+                }
                 if ui.button("Clear kept downloads…").clicked() {
                     self.browser.request_clear_kept(&mut self.screen);
                 }
             });
-            if let Some(kept) = self.browser.clear_confirm {
+            if let Some(question) = self.browser.confirm_question() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Delete {kept}? Mods that use them download again."));
-                    if ui.button("Delete").clicked() {
-                        self.browser.confirm_clear_kept();
+                    ui.label(question);
+                    if ui.button("Confirm").clicked() {
+                        self.browser.accept_confirm();
                     }
                     if ui.button("Cancel").clicked() {
-                        self.browser.cancel_clear_kept();
+                        self.browser.cancel_confirm();
+                    }
+                });
+            }
+            let unpublished = self.browser.unpublished();
+            if !unpublished.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Installed but no longer published: {}",
+                        unpublished.join(", ")
+                    ));
+                    if ui.button("Remove unpublished mods…").clicked() {
+                        self.browser.request_remove_unpublished(&mut self.screen);
                     }
                 });
             }
@@ -197,11 +219,7 @@ impl eframe::App for Application {
                 .id_salt(("preset_mods", preset))
                 .show(ui, |ui| {
                     for (index, entry) in self.browser.visible_mods().enumerate() {
-                        ui.selectable_value(
-                            &mut selected,
-                            index,
-                            format!("{}  •  {}", entry.name, entry.version),
-                        );
+                        ui.selectable_value(&mut selected, index, self.browser.mod_label(entry));
                     }
                 });
             self.browser.selected = selected;

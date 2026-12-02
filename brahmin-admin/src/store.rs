@@ -56,6 +56,7 @@ pub fn load_or_create_catalog(path: &Path) -> Result<AdminCatalog> {
                 mods: Default::default(),
                 extra_files: Default::default(),
                 mod_lists: Default::default(),
+                apps: Default::default(),
             })
         }
         Err(error) => Err(error),

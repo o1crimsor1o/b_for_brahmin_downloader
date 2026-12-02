@@ -8,12 +8,13 @@ use std::{
 use anyhow::{Context, Result};
 use brahmin_core::{
     backend::PublicLinkBackend,
+    client_state::{InstallState, InstalledMods},
     manifest::{Manifest, Mod, Preset},
     presentation::{self, ErrorLog, Screen, SettingsForm},
     share_settings::ShareAccess,
 };
 
-use crate::download::{self, InstallResult, KeptDownloads, Progress};
+use crate::download::{self, InstallResult, KeptDownloads, Progress, Uninstalled};
 
 #[cfg(feature = "gui")]
 mod gui;
@@ -42,6 +43,10 @@ const HELP: &[(&str, &str)] = &[
         "Choose a publisher preset above the catalog (Left or Right in the terminal). Move through its mods with Up or Down, check the listed prerequisites, and choose Download selected mod (Enter). The downloader verifies the selected mod files before installation and keeps existing files marked for preservation.",
     ),
     (
+        "Updates and uninstalling",
+        "Mods this downloader installed show Installed, or Update available when the publisher changed them. Downloading an update also removes the files its new version no longer has. Uninstall selected mod (U) removes a mod's files. Installed mods the publisher no longer shares are listed above the catalog; Remove unpublished mods (X) uninstalls them. Files you changed, and files another installed mod also uses, are always kept. Mods installed by version 0.20 or earlier show as installed after you download them once more.",
+    ),
+    (
         "Check for catalog updates",
         "Choose Refresh catalog (R) to fetch the latest published presets and mods. The status reports whether the catalog changed. If the check fails, you can still browse the last loaded catalog.",
     ),
@@ -66,12 +71,20 @@ pub struct Browser {
     status: String,
     pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
     progress: Option<Arc<Progress>>,
-    clear_confirm: Option<KeptDownloads>,
+    confirm: Option<Confirm>,
+    installed: InstalledMods,
 }
 
 enum Outcome {
     Catalog(Arc<Manifest>),
     Installed(InstallResult),
+    Uninstalled(Uninstalled),
+}
+
+/// An action that waits for the user to confirm it.
+enum Confirm {
+    ClearKept(KeptDownloads),
+    Uninstall(Vec<String>),
 }
 
 impl Browser {
@@ -87,8 +100,10 @@ impl Browser {
             status: "Open Settings to add a Proton Drive Viewer link.".into(),
             pending: None,
             progress: None,
-            clear_confirm: None,
+            confirm: None,
+            installed: InstalledMods::default(),
         };
+        browser.reload_installed();
         if !browser.access.link.is_empty() {
             browser.refresh();
         }
@@ -132,6 +147,7 @@ impl Browser {
             }
         };
         self.root = root;
+        self.reload_installed();
         if self.access != form.access {
             self.catalog = None;
             self.preset = 0;
@@ -160,25 +176,68 @@ impl Browser {
         }
     }
 
+    /// Rereads what this downloader installed into the mods directory.
+    fn reload_installed(&mut self) {
+        let record = match self.root.as_deref().filter(|root| root.is_dir()) {
+            Some(root) => download::installed_mods(root),
+            None => Ok(InstalledMods::default()),
+        };
+        self.installed = record.unwrap_or_else(|error| {
+            self.status = self
+                .errors
+                .record("Read installed mods", &error, &self.access);
+            InstalledMods::default()
+        });
+    }
+
+    fn install_state(&self, entry: &Mod) -> InstallState {
+        self.installed.state(entry)
+    }
+
+    /// The catalog line for a mod, with its install state.
+    fn mod_label(&self, entry: &Mod) -> String {
+        let state = match self.install_state(entry) {
+            InstallState::NotInstalled => "",
+            InstallState::Installed => "  ·  Installed",
+            InstallState::UpdateAvailable => "  ·  Update available",
+        };
+        format!("{}  •  {}{state}", entry.name, entry.version)
+    }
+
+    /// Mods this downloader installed that the loaded catalog no longer lists.
+    fn unpublished(&self) -> Vec<String> {
+        let Some(catalog) = &self.catalog else {
+            return Vec::new();
+        };
+        self.installed
+            .mods
+            .keys()
+            .filter(|id| catalog.mods.iter().all(|entry| &entry.id != *id))
+            .cloned()
+            .collect()
+    }
+
+    fn existing_root(&mut self, operation: &str, screen: &mut Screen) -> Option<PathBuf> {
+        let root = self.root.clone().filter(|path| path.is_dir());
+        if root.is_none() {
+            let error =
+                anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
+            self.status = self.errors.record(operation, &error, &self.access);
+            *screen = self.settings();
+        }
+        root
+    }
+
     fn request_clear_kept(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
         }
-        let Some(root) = self.root.clone().filter(|path| path.is_dir()) else {
-            let error =
-                anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
-            self.status = self
-                .errors
-                .record("Clear kept downloads", &error, &self.access);
-            *screen = self.settings();
+        let Some(root) = self.existing_root("Clear kept downloads", screen) else {
             return;
         };
         match download::kept_downloads(&root) {
             Ok(kept) if kept.files == 0 => self.status = "No kept downloads to clear".into(),
-            Ok(kept) => {
-                self.status = format!("Delete {kept}? Mods that use them download again.");
-                self.clear_confirm = Some(kept);
-            }
+            Ok(kept) => self.ask(Confirm::ClearKept(kept)),
             Err(error) => {
                 self.status = self
                     .errors
@@ -187,24 +246,79 @@ impl Browser {
         }
     }
 
-    fn confirm_clear_kept(&mut self) {
-        if self.clear_confirm.take().is_none() {
+    fn request_uninstall_selected(&mut self, screen: &mut Screen) {
+        let Some(id) = self
+            .selected_mod()
+            .filter(|entry| self.install_state(entry) != InstallState::NotInstalled)
+            .map(|entry| entry.id.clone())
+        else {
+            self.status = "The selected mod was not installed by this downloader".into();
             return;
+        };
+        if !self.busy() && self.existing_root("Uninstall", screen).is_some() {
+            self.ask(Confirm::Uninstall(vec![id]));
         }
-        let Some(root) = &self.root else {
-            return;
-        };
-        self.status = match download::clear_kept_downloads(root) {
-            Ok(cleared) => format!("Deleted {cleared}"),
-            Err(error) => self
-                .errors
-                .record("Clear kept downloads", &error, &self.access),
-        };
     }
 
-    fn cancel_clear_kept(&mut self) {
-        if self.clear_confirm.take().is_some() {
-            self.status = "Kept downloads were not changed".into();
+    fn request_remove_unpublished(&mut self, screen: &mut Screen) {
+        let ids = self.unpublished();
+        if ids.is_empty() {
+            self.status = "Every installed mod is still in the catalog".into();
+            return;
+        }
+        if !self.busy() && self.existing_root("Uninstall", screen).is_some() {
+            self.ask(Confirm::Uninstall(ids));
+        }
+    }
+
+    fn ask(&mut self, confirm: Confirm) {
+        self.confirm = Some(confirm);
+        if let Some(question) = self.confirm_question() {
+            self.status = question;
+        }
+    }
+
+    /// The question for the pending confirmation.
+    fn confirm_question(&self) -> Option<String> {
+        Some(match self.confirm.as_ref()? {
+            Confirm::ClearKept(kept) => {
+                format!("Delete {kept}? Mods that use them download again.")
+            }
+            Confirm::Uninstall(ids) => format!(
+                "Uninstall {}? Their files are deleted, except files you changed or another mod uses.",
+                ids.join(", ")
+            ),
+        })
+    }
+
+    fn accept_confirm(&mut self) {
+        let (Some(confirm), Some(root)) = (self.confirm.take(), self.root.clone()) else {
+            return;
+        };
+        match confirm {
+            Confirm::ClearKept(_) => {
+                self.status = match download::clear_kept_downloads(&root) {
+                    Ok(cleared) => format!("Deleted {cleared}"),
+                    Err(error) => self
+                        .errors
+                        .record("Clear kept downloads", &error, &self.access),
+                };
+            }
+            Confirm::Uninstall(ids) => {
+                self.start("Uninstall", "Removing mod files…", move || {
+                    Ok(Outcome::Uninstalled(download::uninstall(&root, &ids)?))
+                });
+            }
+        }
+    }
+
+    fn cancel_confirm(&mut self) {
+        if let Some(confirm) = self.confirm.take() {
+            self.status = match confirm {
+                Confirm::ClearKept(_) => "Kept downloads were not changed",
+                Confirm::Uninstall(_) => "Nothing was uninstalled",
+            }
+            .into();
         }
     }
 
@@ -251,11 +365,7 @@ impl Browser {
         let Some(&selected) = self.visible.get(self.selected) else {
             return;
         };
-        let Some(root) = self.root.clone().filter(|path| path.is_dir()) else {
-            let error =
-                anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
-            self.status = self.errors.record("Download", &error, &self.access);
-            *screen = self.settings();
+        let Some(root) = self.existing_root("Download", screen) else {
             return;
         };
         let access = self.access.clone();
@@ -325,11 +435,23 @@ impl Browser {
                 let status = self.update_catalog(catalog);
                 self.with_interrupted_install_notice(status)
             }
-            Ok(Outcome::Installed(result)) => result.to_string(),
+            Ok(Outcome::Installed(result)) => {
+                self.reload_installed();
+                result.to_string()
+            }
+            Ok(Outcome::Uninstalled(result)) => {
+                self.reload_installed();
+                result.to_string()
+            }
             Err(error) if error.downcast_ref::<download::Cancelled>().is_some() => {
                 error.to_string()
             }
-            Err(error) => self.errors.record(operation, &error, &self.access),
+            Err(error) => {
+                if operation == "Uninstall" {
+                    self.reload_installed();
+                }
+                self.errors.record(operation, &error, &self.access)
+            }
         };
     }
 
@@ -454,7 +576,8 @@ mod tests {
             status: String::new(),
             pending: None,
             progress: None,
-            clear_confirm: None,
+            confirm: None,
+            installed: InstalledMods::default(),
         };
         let mut catalog: Manifest = serde_json::from_value(serde_json::json!({
             "schema_version": 1,

@@ -8,7 +8,10 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     catalog::AdminCatalog,
     integrity::hash_reader,
-    manifest::{Manifest, ManifestFile, Mod, Preset, is_relative_path, validate_destinations},
+    manifest::{
+        App, AppFile, Manifest, ManifestFile, Mod, Preset, UpdatePolicy, is_relative_path,
+        validate_destinations,
+    },
 };
 
 use crate::extra;
@@ -92,10 +95,92 @@ pub fn published_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestF
         .collect()
 }
 
+/// Published app files keyed by app ID and filename.
+pub fn published_app_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestFile> {
+    manifest
+        .apps
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .files
+                .iter()
+                .map(move |file| ((entry.id.as_str(), file.file.filename.as_str()), &file.file))
+        })
+        .collect()
+}
+
 /// New and changed files get a path named by their SHA-256, so an upload never
 /// overwrites a file that the live catalog references.
 pub fn remote_path(sha256: &str, filename: &str) -> String {
     format!("mods/{}/{filename}", sha256.to_ascii_lowercase())
+}
+
+/// Like [`remote_path`], for app builds.
+pub fn app_remote_path(sha256: &str, filename: &str) -> String {
+    format!("apps/{}/{filename}", sha256.to_ascii_lowercase())
+}
+
+/// Builds the published `apps` from the catalog's shared apps. A catalog without apps keeps the previously
+/// published ones, so publishing mods never drops apps an earlier publisher version published.
+fn prepare_apps(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Vec<App>> {
+    if catalog.apps.is_empty() {
+        return Ok(previous
+            .map(|previous| previous.apps.clone())
+            .unwrap_or_default());
+    }
+    let published = previous.map(published_app_files).unwrap_or_default();
+    let mut apps = Vec::new();
+    for (id, app) in catalog.apps.iter().filter(|(_, app)| app.shared) {
+        ensure!(
+            !app.version.trim().is_empty(),
+            "shared app {id:?} needs a version"
+        );
+        ensure!(!app.files.is_empty(), "shared app {id:?} has no files");
+        let files = app
+            .files
+            .iter()
+            .map(|file| {
+                let path = published
+                    .get(&(id.as_str(), file.filename.as_str()))
+                    .filter(|old| {
+                        old.size_bytes == file.size_bytes
+                            && old.sha256.eq_ignore_ascii_case(&file.sha256)
+                    })
+                    .map_or_else(
+                        || app_remote_path(&file.sha256, &file.filename),
+                        |old| old.path.clone(),
+                    );
+                AppFile {
+                    platform: file.platform,
+                    file: ManifestFile {
+                        filename: file.filename.clone(),
+                        path,
+                        sha256: file.sha256.clone(),
+                        size_bytes: file.size_bytes,
+                        update_policy: UpdatePolicy::Overwrite,
+                    },
+                }
+            })
+            .collect();
+        apps.push(App {
+            id: id.clone(),
+            name: app.name.clone(),
+            version: app.version.clone(),
+            url: app.url.clone(),
+            files,
+        });
+    }
+    Ok(apps)
+}
+
+/// The local build behind a published app file.
+pub fn app_source<'a>(catalog: &'a AdminCatalog, id: &str, filename: &str) -> Result<&'a Path> {
+    catalog
+        .apps
+        .get(id)
+        .and_then(|app| app.files.iter().find(|file| file.filename == filename))
+        .map(|file| file.source.as_path())
+        .with_context(|| format!("Missing local build for app {id:?}/{filename}"))
 }
 
 pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -> Result<&'a str> {
@@ -131,6 +216,29 @@ pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path
             ensure!(
                 sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
                 "source {path:?} changed since import; re-import the catalog before planning"
+            );
+        }
+    }
+    for app in &manifest.apps {
+        for file in &app.files {
+            let path = app_source(catalog, &app.id, &file.file.filename)?;
+            ensure!(
+                path.canonicalize()
+                    .with_context(|| format!("resolving app build {path:?}"))?
+                    == path,
+                "app build {path:?} moved or is now reached through a symbolic link; set the app again"
+            );
+            ensure!(
+                path.metadata()?.is_file(),
+                "app build {path:?} must be a regular file"
+            );
+            let (sha256, size) = hash_reader(
+                File::open(path).with_context(|| format!("opening app build {path:?}"))?,
+            )
+            .with_context(|| format!("hashing app build {path:?}"))?;
+            ensure!(
+                sha256.eq_ignore_ascii_case(&file.file.sha256) && size == file.file.size_bytes,
+                "app build {path:?} changed since it was set; set the app again to publish the new build"
             );
         }
     }
@@ -201,9 +309,7 @@ pub fn prepare(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Ma
     let candidate = Manifest {
         schema_version: 1,
         last_updated: String::new(),
-        apps: previous
-            .map(|previous| previous.apps.clone())
-            .unwrap_or_default(),
+        apps: prepare_apps(catalog, previous)?,
         presets,
         mods,
     };

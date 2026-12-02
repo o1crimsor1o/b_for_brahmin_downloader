@@ -114,6 +114,36 @@ verified. Files marked `install_if_missing` keep their existing local copies.
 Installed files that already match the catalog are skipped and reported as
 up to date.
 
+### Updates and uninstalling
+
+The downloader records each mod it installs in `.staging/installed_mods.json`:
+the version and every file's name, SHA-256, and size. The catalog marks those
+mods **Installed** or **Update available**. A mod shows an update when its
+version, file list, or the contents of a file it overwrites changed. A changed
+`install_if_missing` config doesn't count, because your copy is kept anyway.
+`brahmin-client list [--mods-dir <directory>]` shows the same marks.
+
+Downloading an update removes the files the earlier version installed that
+the new version no longer has. Choose **Uninstall selected mod…** in the GUI
+or press **U** in the TUI to remove a mod's files. When the publisher stops
+sharing a mod you installed, the downloader lists it above the catalog.
+**Remove unpublished mods…** (**X**) uninstalls them. On the CLI, run
+`brahmin-client uninstall <mod-id> [<mod-id> ...] [--mods-dir <directory>]`,
+which works without the network.
+
+Removal is cautious:
+
+- Only files the record lists are removed.
+- A file another installed mod also lists (ignoring letter case) stays.
+- A file whose contents no longer match the record stays and is reported as
+  kept, so your edits survive. A config the downloader preserved keeps the
+  contents it was installed with in the record.
+- Uninstalling waits until an interrupted install has finished.
+
+Mods installed by version 0.20 or earlier aren't in the record. They show no
+mark until you download them again; the downloader then records them without
+removing anything.
+
 ### Progress, retries, and cancellation
 
 While a download runs, the status line shows the current file, its position
@@ -137,6 +167,7 @@ directory:
 | `verified/` | Downloads that passed their size and SHA-256 check, named by SHA-256 |
 | `partial/` | Transfers in progress, cleared at the start of each download |
 | `download_queue.json` | Record of an install that is moving files into place |
+| `installed_mods.json` | Mods this downloader installed, with each file's SHA-256 |
 | `client.lock` | Lock that allows one downloader per mods directory |
 
 Before moving files into the mods directory, the downloader records the
@@ -154,6 +185,6 @@ Clearing is refused while `download_queue.json` records an interrupted
 install, because that install still needs the files. Mods that used the
 deleted copies download them again.
 
-The GUI and TUI cover catalog browsing and single-bundle downloads. The
-Tauri desktop workflow, application downloads, persistent queue, and
-self-update are still planned. The Windows executable is the downloader only.
+The GUI and TUI cover catalog browsing, single-bundle downloads, updates, and
+uninstalling. The Tauri desktop workflow, application downloads, persistent
+queue, and self-update are still planned. The Windows executable is the downloader only.

@@ -19,7 +19,7 @@ pub struct Row {
     pub path: String,
     pub detail: String,
     pub target: Option<TrashTarget>,
-    /// A mod file the published catalog no longer references.
+    /// A mod or app file the published catalog no longer references.
     pub unreferenced: bool,
 }
 
@@ -140,8 +140,9 @@ pub(crate) async fn inspect_backend(
     let has_catalog = paths.contains_key(MANIFEST_FILENAME) && manifest_error.is_none();
     let mut rows = BTreeMap::new();
     for (path, uid) in paths {
-        let unreferenced =
-            has_catalog && path.starts_with("mods/") && !configured.contains_key(&path);
+        let unreferenced = has_catalog
+            && (path.starts_with("mods/") || path.starts_with("apps/"))
+            && !configured.contains_key(&path);
         let (detail, impact) = if path == MANIFEST_FILENAME {
             (
                 "Published catalog JSON".into(),

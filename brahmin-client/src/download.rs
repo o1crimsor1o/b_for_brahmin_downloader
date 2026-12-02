@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, BufReader, BufWriter, ErrorKind, Write},
@@ -14,7 +14,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     backend::ProtonBackend,
-    client_state::{DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, QueuedFile, QueuedMod},
+    client_state::{
+        DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, INSTALLED_MODS_FILENAME,
+        InstalledFile, InstalledMod, InstalledMods, QueuedFile, QueuedMod,
+    },
     integrity::{HashingWriter, hash_reader, is_sha256},
     manifest::{
         MANIFEST_FILENAME, Manifest, ManifestFile, Mod, UpdatePolicy, validate_destinations,
@@ -139,7 +142,50 @@ pub struct InstallResult {
     pub installed: usize,
     pub preserved: usize,
     pub unchanged: usize,
+    pub removed: Removal,
     pub recovered: Option<String>,
+}
+
+/// Old files of a mod: deleted, or kept because the user changed them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Removal {
+    pub deleted: usize,
+    pub kept: usize,
+}
+
+impl Removal {
+    fn add(&mut self, other: Self) {
+        self.deleted += other.deleted;
+        self.kept += other.kept;
+    }
+}
+
+impl fmt::Display for Removal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "removed {} files", self.deleted)?;
+        if self.kept > 0 {
+            write!(formatter, ", kept {} you changed", self.kept)?;
+        }
+        Ok(())
+    }
+}
+
+/// The result of uninstalling one or more mods.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Uninstalled {
+    pub mods: Vec<String>,
+    pub removed: Removal,
+}
+
+impl fmt::Display for Uninstalled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Uninstalled {} · {}",
+            self.mods.join(", "),
+            self.removed
+        )
+    }
 }
 
 impl fmt::Display for InstallResult {
@@ -151,7 +197,15 @@ impl fmt::Display for InstallResult {
             formatter,
             "Installed {} files, preserved {} existing files, {} already up to date",
             self.installed, self.preserved, self.unchanged
-        )
+        )?;
+        if self.removed != Removal::default() {
+            write!(
+                formatter,
+                ", {} the new version no longer has",
+                self.removed
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -221,6 +275,97 @@ pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
     Ok(cleared)
 }
 
+/// Reads what the downloader installed into `root`. An empty record when nothing was installed yet.
+pub fn installed_mods(root: &Path) -> Result<InstalledMods> {
+    read_installed(&root.join(".staging").join(INSTALLED_MODS_FILENAME))
+}
+
+/// Removes the files the downloader installed for each mod and forgets the mods. Files that another installed mod
+/// also uses, or that the user changed, stay.
+pub fn uninstall(root: &Path, ids: &[String]) -> Result<Uninstalled> {
+    let root = root.canonicalize().context("opening the mods directory")?;
+    let (staging, _lock) = Staging::open(&root)?;
+    ensure!(
+        read_journal(&staging.journal)?.is_none(),
+        "An interrupted install must finish first. Download any mod to finish it, then uninstall."
+    );
+    let mut record = read_installed(&staging.record)?;
+    let mut result = Uninstalled::default();
+    for id in ids {
+        let entry = record
+            .mods
+            .get(id)
+            .with_context(|| format!("{id:?} was not installed by the downloader"))?
+            .clone();
+        result.removed.add(remove_unused(
+            &root,
+            &record,
+            id,
+            &entry.files,
+            &HashSet::new(),
+        )?);
+        record.mods.remove(id);
+        write_json(
+            &staging.record,
+            &serde_json::to_vec_pretty(&record)?,
+            "saving the installed mods record",
+        )?;
+        result.mods.push(id.clone());
+    }
+    Ok(result)
+}
+
+fn read_installed(path: &Path) -> Result<InstalledMods> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(InstalledMods {
+                schema_version: InstalledMods::SCHEMA_VERSION,
+                ..InstalledMods::default()
+            });
+        }
+        Err(error) => return Err(error).with_context(|| format!("opening {path:?}")),
+    };
+    let record: InstalledMods = serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("reading the installed mods record {path:?}"))?;
+    ensure!(
+        record.schema_version == InstalledMods::SCHEMA_VERSION,
+        "unsupported installed mods record schema version {}",
+        record.schema_version
+    );
+    Ok(record)
+}
+
+/// Deletes each recorded file that `keep` (lowercase names) doesn't list and no other installed mod uses, if it
+/// still has the recorded contents.
+fn remove_unused(
+    root: &Path,
+    record: &InstalledMods,
+    mod_id: &str,
+    files: &[InstalledFile],
+    keep: &HashSet<String>,
+) -> Result<Removal> {
+    let mut removal = Removal::default();
+    for file in files {
+        if keep.contains(&file.filename.to_lowercase())
+            || record.referenced_by_other_mod(mod_id, &file.filename)
+        {
+            continue;
+        }
+        let path = destination(root, &file.filename, false)?;
+        if !existing_regular_file(&path)? {
+            continue;
+        }
+        if matches_contents(&path, &file.sha256, file.size_bytes)? {
+            fs::remove_file(&path).with_context(|| format!("removing {path:?}"))?;
+            removal.deleted += 1;
+        } else {
+            removal.kept += 1;
+        }
+    }
+    Ok(removal)
+}
+
 fn verified_files(directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -264,11 +409,13 @@ pub async fn install(
     progress.set_detail(format!("Checking installed files for {}", entry.name));
     let mut total = 0_u64;
     let mut pending = Vec::new();
+    let mut kept_configs = HashSet::new();
     for file in &entry.files {
         let path = destination(&root, &file.filename, false)?;
         if existing_regular_file(&path)? {
             if file.update_policy == UpdatePolicy::InstallIfMissing {
                 result.preserved += 1;
+                kept_configs.insert(file.filename.to_lowercase());
                 continue;
             }
             if matches_file(&path, file)? {
@@ -281,13 +428,33 @@ pub async fn install(
             .context("bundle size overflow")?;
         pending.push(file.clone());
     }
-    if pending.is_empty() {
-        return Ok(result);
+    if !pending.is_empty() {
+        progress.total.store(total, Ordering::Relaxed);
+        let (installed, preserved) =
+            download_and_place(backend, link, entry, &root, &staging, &pending, progress).await?;
+        result.installed += installed;
+        result.preserved += preserved;
     }
-    progress.total.store(total, Ordering::Relaxed);
+    result.removed = staging.record_install(&root, entry, &kept_configs)?;
+    if !pending.is_empty() {
+        staging.clear_journal()?;
+    }
+    Ok(result)
+}
 
+/// Downloads and verifies every pending file, then places them and leaves the install record for
+/// [`Staging::clear_journal`].
+async fn download_and_place(
+    backend: &impl ProtonBackend,
+    link: &str,
+    entry: &Mod,
+    root: &Path,
+    staging: &Staging,
+    pending: &[ManifestFile],
+    progress: &Progress,
+) -> Result<(usize, usize)> {
     let mut needed = DISK_RESERVE;
-    for file in &pending {
+    for file in pending {
         if !staging.has_candidate(file)? {
             needed = needed
                 .checked_add(file.size_bytes)
@@ -309,16 +476,12 @@ pub async fn install(
     }
 
     // Resolve every destination again before the first live write.
-    for file in &pending {
-        existing_regular_file(&destination(&root, &file.filename, true)?)?;
+    for file in pending {
+        existing_regular_file(&destination(root, &file.filename, true)?)?;
     }
-    staging.write_journal(entry, &pending)?;
+    staging.write_journal(entry, pending)?;
     progress.set_detail(format!("Installing {}", entry.name));
-    let (installed, preserved) = place(&root, &staging, &pending)?;
-    staging.clear_journal()?;
-    result.installed += installed;
-    result.preserved += preserved;
-    Ok(result)
+    place(root, staging, pending)
 }
 
 /// `.staging` keeps verified downloads under their SHA-256 so a cancelled or
@@ -327,6 +490,7 @@ struct Staging {
     verified: PathBuf,
     partial: PathBuf,
     journal: PathBuf,
+    record: PathBuf,
 }
 
 impl Staging {
@@ -349,6 +513,7 @@ impl Staging {
             verified: base.join("verified"),
             partial: base.join("partial"),
             journal: base.join(DOWNLOAD_QUEUE_FILENAME),
+            record: base.join(INSTALLED_MODS_FILENAME),
         };
         ensure_directory(&staging.verified, true)?;
         ensure_directory(&staging.partial, true)?;
@@ -490,22 +655,71 @@ impl Staging {
                     .collect(),
             }],
         };
-        let directory = self
-            .journal
-            .parent()
-            .context("expected a staging directory")?;
-        let mut temporary =
-            NamedTempFile::new_in(directory).context("creating the install record")?;
-        {
-            let mut writer = BufWriter::new(temporary.as_file_mut());
-            serde_json::to_writer(&mut writer, &queue)?;
-            writer.flush()?;
-        }
-        temporary.as_file().sync_all()?;
-        temporary
-            .persist(&self.journal)
-            .context("saving the install record")?;
-        Ok(())
+        write_json(
+            &self.journal,
+            &serde_json::to_vec(&queue)?,
+            "saving the install record",
+        )
+    }
+
+    /// Deletes the files an earlier version of `entry` installed that this version no longer has, then records
+    /// this version. A config the user kept (`kept_configs`) keeps its earlier recorded contents, so an uninstall
+    /// still removes it only if the downloader installed it and nobody changed it.
+    fn record_install(
+        &self,
+        root: &Path,
+        entry: &Mod,
+        kept_configs: &HashSet<String>,
+    ) -> Result<Removal> {
+        let mut record = read_installed(&self.record)?;
+        let previous = record.mods.get(&entry.id).cloned();
+        let current: HashSet<String> = entry
+            .files
+            .iter()
+            .map(|file| file.filename.to_lowercase())
+            .collect();
+        let removal = match &previous {
+            Some(previous) => remove_unused(root, &record, &entry.id, &previous.files, &current)?,
+            None => Removal::default(),
+        };
+        let files = entry
+            .files
+            .iter()
+            .map(|file| {
+                let key = file.filename.to_lowercase();
+                let earlier = previous.as_ref().and_then(|previous| {
+                    previous
+                        .files
+                        .iter()
+                        .find(|installed| installed.filename.to_lowercase() == key)
+                });
+                match earlier {
+                    Some(earlier) if kept_configs.contains(&key) => InstalledFile {
+                        filename: file.filename.clone(),
+                        ..earlier.clone()
+                    },
+                    _ => InstalledFile {
+                        filename: file.filename.clone(),
+                        sha256: file.sha256.to_ascii_lowercase(),
+                        size_bytes: file.size_bytes,
+                        update_policy: file.update_policy,
+                    },
+                }
+            })
+            .collect();
+        record.mods.insert(
+            entry.id.clone(),
+            InstalledMod {
+                version: entry.version.clone(),
+                files,
+            },
+        );
+        write_json(
+            &self.record,
+            &serde_json::to_vec_pretty(&record)?,
+            "saving the installed mods record",
+        )?;
+        Ok(removal)
     }
 
     fn clear_journal(&self) -> Result<()> {
@@ -544,6 +758,20 @@ impl Staging {
             finished.join(", ")
         )))
     }
+}
+
+/// Replaces `path` with `value` so a crash leaves either the old or the new file.
+fn write_json(path: &Path, json: &[u8], action: &str) -> Result<()> {
+    let directory = path.parent().context("expected a staging directory")?;
+    let mut temporary = NamedTempFile::new_in(directory).with_context(|| action.to_owned())?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        writer.write_all(json)?;
+        writer.flush()?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).with_context(|| action.to_owned())?;
+    Ok(())
 }
 
 fn read_journal(path: &Path) -> Result<Option<DownloadQueue>> {
@@ -628,13 +856,17 @@ fn place(root: &Path, staging: &Staging, files: &[ManifestFile]) -> Result<(usiz
 }
 
 fn matches_file(path: &Path, file: &ManifestFile) -> Result<bool> {
-    if fs::symlink_metadata(path)?.len() != file.size_bytes {
+    matches_contents(path, &file.sha256, file.size_bytes)
+}
+
+fn matches_contents(path: &Path, expected_sha256: &str, expected_size: u64) -> Result<bool> {
+    if fs::symlink_metadata(path)?.len() != expected_size {
         return Ok(false);
     }
     let (sha256, size) =
         hash_reader(File::open(path).with_context(|| format!("opening {path:?}"))?)
             .with_context(|| format!("hashing {path:?}"))?;
-    Ok(size == file.size_bytes && sha256.eq_ignore_ascii_case(&file.sha256))
+    Ok(size == expected_size && sha256.eq_ignore_ascii_case(expected_sha256))
 }
 
 async fn wait_unless_cancelled(delay: Duration, progress: &Progress) -> Result<()> {
@@ -772,6 +1004,7 @@ mod tests {
     use anyhow::bail;
     use brahmin_core::{
         backend::{RateLimiter, RemoteEntry},
+        client_state::InstallState,
         integrity::hash_reader,
         manifest::ManifestFile,
     };
@@ -1028,6 +1261,128 @@ mod tests {
         fs::remove_file(canonical.join(".staging").join(DOWNLOAD_QUEUE_FILENAME))?;
         assert_eq!(clear_kept_downloads(root.path())?, kept);
         assert_eq!(kept_downloads(root.path())?, KeptDownloads::default());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_update_removes_dropped_files_unless_changed_or_shared() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut entry, mut drive) = bundle_of(&[
+            ("old.ba2", b"old", UpdatePolicy::Overwrite),
+            ("edited.ba2", b"edited", UpdatePolicy::Overwrite),
+            ("shared.ba2", b"shared", UpdatePolicy::Overwrite),
+            ("Keep.ba2", b"keep", UpdatePolicy::Overwrite),
+        ])?;
+        install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        let canonical = root.path().canonicalize()?;
+        let mut record = installed_mods(&canonical)?;
+        assert_eq!(record.mods["sample"].files.len(), 4);
+        let mut other = record.mods["sample"].clone();
+        other.files.retain(|file| file.filename == "shared.ba2");
+        record.mods.insert("other".into(), other);
+        fs::write(
+            canonical.join(".staging").join(INSTALLED_MODS_FILENAME),
+            serde_json::to_vec(&record)?,
+        )?;
+        fs::write(canonical.join("edited.ba2"), b"changed by the user")?;
+
+        let (sha256, size_bytes) = hash_reader(&b"new"[..])?;
+        drive.files.insert("mods/new.ba2".into(), b"new".to_vec());
+        entry.version = "2".into();
+        entry.files.retain(|file| file.filename == "Keep.ba2");
+        entry.files.push(ManifestFile {
+            filename: "new.ba2".into(),
+            path: "mods/new.ba2".into(),
+            sha256,
+            size_bytes,
+            update_policy: UpdatePolicy::Overwrite,
+        });
+        let result = install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert_eq!(result.installed, 1);
+        assert_eq!(
+            result.removed,
+            Removal {
+                deleted: 1,
+                kept: 1
+            }
+        );
+        assert!(!canonical.join("old.ba2").exists());
+        assert_eq!(
+            fs::read(canonical.join("edited.ba2"))?,
+            b"changed by the user"
+        );
+        assert_eq!(fs::read(canonical.join("shared.ba2"))?, b"shared");
+        assert!(canonical.join("Keep.ba2").exists());
+        let record = installed_mods(&canonical)?;
+        assert_eq!(record.mods["sample"].version, "2");
+        assert_eq!(record.state(&entry), InstallState::Installed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_keeps_changed_configs_and_forgets_the_mod() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        fs::write(root.path().join("Configs/sample.ini"), b"[edited]")?;
+        let result = uninstall(root.path(), &["sample".into()])?;
+        assert_eq!(
+            result.removed,
+            Removal {
+                deleted: 1,
+                kept: 1
+            }
+        );
+        assert!(!root.path().join("sample.ba2").exists());
+        assert_eq!(
+            fs::read(root.path().join("Configs/sample.ini"))?,
+            b"[edited]"
+        );
+        assert!(installed_mods(root.path())?.mods.is_empty());
+        assert!(uninstall(root.path(), &["sample".into()]).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_kept_config_keeps_its_installed_contents_in_the_record() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut entry, mut drive) = bundle()?;
+        install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        let (sha256, size_bytes) = hash_reader(&b"[stock 2]"[..])?;
+        drive
+            .files
+            .insert("mods/Configs/sample.ini".into(), b"[stock 2]".to_vec());
+        entry.files[1].sha256 = sha256;
+        entry.files[1].size_bytes = size_bytes;
+        let result = install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        assert_eq!(result.preserved, 1);
+        let removed = uninstall(root.path(), &["sample".into()])?;
+        assert_eq!(
+            removed.removed,
+            Removal {
+                deleted: 2,
+                kept: 0
+            }
+        );
+        assert!(!root.path().join("Configs/sample.ini").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_waits_for_an_interrupted_install() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (entry, drive) = bundle()?;
+        install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        let canonical = root.path().canonicalize()?;
+        {
+            let (staging, _lock) = Staging::open(&canonical)?;
+            staging.write_journal(&entry, &entry.files)?;
+        }
+        let error = uninstall(root.path(), &["sample".into()])
+            .err()
+            .context("expected the install record to block uninstalling")?;
+        assert!(error.to_string().contains("interrupted install"));
+        assert!(canonical.join("sample.ba2").exists());
         Ok(())
     }
 

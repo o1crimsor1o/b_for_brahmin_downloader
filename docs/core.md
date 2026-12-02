@@ -62,11 +62,19 @@ authenticated CLI implementation belongs to the publisher milestone.
 
 `client_state` defines the versioned `installed_mods.json` and
 `download_queue.json` formats. Installed entries record the mod version and
-destination filenames. Before deleting a file, use
-`InstalledMods::referenced_by_other_mod` to check case-insensitive ownership.
-Queue entries record the file metadata and distinguish pending, verified
-staging files, and preserved local configs. The downloader will own atomic
-state writes and verify staging files before resuming.
+each installed file's name, SHA-256, size, and update policy.
+`InstalledMods::state` compares an entry with the published mod (Installed or
+Update available, ignoring changed `install_if_missing` configs). Before
+deleting a file, use `InstalledMods::referenced_by_other_mod` to check
+case-insensitive ownership. Queue entries record the file metadata and
+distinguish pending, verified staging files, and preserved local configs. The
+downloader writes both files atomically in `.staging/`.
+
+The private catalog's `apps` map holds B-for-Brahmin family apps: name,
+version, optional `https` URL, whether it is shared, and one build per
+platform with its canonical local path, SHA-256, and size. Once it has an
+entry, it decides the published `apps`; a catalog without apps keeps the
+previously published list.
 
 `detection::detect_mod_directory` uses the same platform data directory as
 B-for-Brahmin. It reads `state.json` for the configured `library_dir` and
