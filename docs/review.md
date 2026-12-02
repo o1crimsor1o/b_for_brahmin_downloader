@@ -63,9 +63,10 @@ private catalog permissions, and terminal text sanitization held up.
    arguments.** A catalog filename with a folder starting with `-` could be
    parsed as a CLI option. The publisher now rejects such public folder names
    before running the CLI.
-3. **Low · Open · Redaction matches only the literal link, token, fragment,
-   and password.** Percent-encoded or partial copies in upstream error text
-   would remain visible in the Error log.
+3. **Low · Fixed in 0.20.0 · Redaction matched only the literal link, token,
+   fragment, and password.** The Error log now also hides percent-encoded
+   copies, any run of 8 or more characters copied from the token, fragment, or
+   password, and the path after `/urls/` in any Proton Drive link.
 4. **Resolved in 0.18.0 · Bundle installs were not recoverable.** If a rename
    failed after earlier files were installed, the bundle was left partly
    updated. The downloader now records the install before moving files and

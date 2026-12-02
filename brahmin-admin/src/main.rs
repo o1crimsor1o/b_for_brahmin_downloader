@@ -217,9 +217,11 @@ async fn main() -> Result<()> {
             let catalog = Path::new(catalog);
             let shared = shared.to_str().context("shared root must be Unicode")?;
             if command == "backup" {
-                backup::upload(catalog, shared, &private).await?;
+                let remote = backup::upload(catalog, shared, &private).await?;
+                println!("Backed up catalog to {remote}");
             } else {
                 backup::restore(catalog, shared, &private).await?;
+                println!("Restored catalog to {}", catalog.display());
             }
         }
         _ => bail!("{HELP}"),

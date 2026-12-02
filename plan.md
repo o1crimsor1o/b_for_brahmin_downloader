@@ -11,9 +11,8 @@
 
 ## Current status
 
-The workspace is at **0.19.0** on `development`. The
-companion B for Brahmin exporter is at **0.37.0** (commit `af9f9fe` on its
-`development` branch). Linux has separate publisher and downloader GUI and
+The workspace is at **0.20.0** on `development`. The
+companion B for Brahmin exporter is at **0.38.0** on its `development` branch. Linux has separate publisher and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).
@@ -564,11 +563,11 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ## 6. Implementation phases
 
-| Phase | Status at 0.19.0 |
+| Phase | Status at 0.20.0 |
 | --- | --- |
 | 0. Proton Drive spike | Probe implemented. Live anonymous listing and verified downloads passed. Authenticated replacement, quota, and move checks remain open. |
 | 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
-| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, and rollback. GUI backup controls and app publishing remain open. |
+| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, and private backup and restore. App publishing remains open. |
 | 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |
 | 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
 

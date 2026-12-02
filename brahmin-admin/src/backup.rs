@@ -13,7 +13,8 @@ use crate::{drive::CliBackend, drive_path, store};
 pub const DEFAULT_PRIVATE_DIR: &str = "/my-files/Fallout76_Private_Archive";
 const CATALOG_FILENAME: &str = "admin_catalog.json";
 
-pub async fn upload(catalog: &Path, shared: &str, private: &str) -> Result<()> {
+/// Uploads the private catalog to the private archive and returns its Drive path.
+pub async fn upload(catalog: &Path, shared: &str, private: &str) -> Result<String> {
     let remote = private_catalog_path(shared, private)?;
     let catalog: AdminCatalog = store::read_json(catalog)?;
     validate_catalog(&catalog)?;
@@ -24,8 +25,7 @@ pub async fn upload(catalog: &Path, shared: &str, private: &str) -> Result<()> {
     CliBackend::new(None)
         .upload_file(&staged_catalog, &verified, ConflictStrategy::Replace)
         .await?;
-    println!("Backed up catalog to {remote}");
-    Ok(())
+    Ok(remote)
 }
 
 pub async fn restore(destination: &Path, shared: &str, private: &str) -> Result<()> {
@@ -45,7 +45,6 @@ pub async fn restore(destination: &Path, shared: &str, private: &str) -> Result<
     let catalog: AdminCatalog = store::read_json(&staged_catalog)?;
     validate_catalog(&catalog)?;
     store::save_new_catalog(destination, &catalog)?;
-    println!("Restored catalog to {}", destination.display());
     Ok(())
 }
 

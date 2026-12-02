@@ -26,7 +26,8 @@ use ratatui::{
 };
 
 use crate::{
-    extra, history, nexus_search, presets, profile_import, publish, remote, selection, setup, store,
+    backup, extra, history, nexus_search, presets, profile_import, publish, remote, selection,
+    setup, store,
 };
 
 const HELP: &[(&str, &str)] = &[
@@ -77,6 +78,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "Roll back",
         "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back (B) to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
+    ),
+    (
+        "Back up and restore the private catalog",
+        "Back up catalog (K in the TUI) uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Restore backup (O) downloads the backup to a new admin_catalog.restored-<time>.json beside the open catalog and never replaces it. Open the publisher with that file to use it.",
     ),
     (
         "Inspect the public share",
@@ -967,6 +972,58 @@ impl Sharing {
         );
     }
 
+    /// Uploads the saved private catalog to the private archive. Unpublished preset changes are not saved yet, so they
+    /// are not in the backup.
+    fn backup_catalog(&mut self) {
+        let (path, drive) = (self.catalog.clone(), self.drive.trim().to_owned());
+        let pending = self.presets.pending().is_some();
+        self.start(
+            "Back up catalog",
+            "Backing up the private catalog to the private archive…",
+            move || {
+                let private = history::private_dir();
+                let remote =
+                    publisher_runtime()?.block_on(backup::upload(&path, &drive, &private))?;
+                let note = if pending {
+                    " Pending preset changes are not saved yet, so they are not in the backup."
+                } else {
+                    ""
+                };
+                Ok(TaskOutput::Status(format!(
+                    "Backed up the private catalog to {remote}.{note}"
+                )))
+            },
+        );
+    }
+
+    /// Downloads the private archive's catalog backup to a new file beside the open catalog. The open catalog is
+    /// never replaced.
+    fn restore_catalog(&mut self) {
+        let drive = self.drive.trim().to_owned();
+        let folder = self
+            .catalog
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        self.start(
+            "Restore catalog backup",
+            "Downloading the catalog backup from the private archive…",
+            move || {
+                let stamp = selection::timestamp()?.replace(':', "-");
+                let destination = folder.join(format!("admin_catalog.restored-{stamp}.json"));
+                publisher_runtime()?.block_on(backup::restore(
+                    &destination,
+                    &drive,
+                    &history::private_dir(),
+                ))?;
+                Ok(TaskOutput::Status(format!(
+                    "Restored the catalog backup to {}. The open catalog is unchanged. To use the backup, close the publisher and open it with that file.",
+                    destination.display()
+                )))
+            },
+        );
+    }
+
     fn start(
         &mut self,
         operation: &'static str,
@@ -1384,6 +1441,8 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('x' | 'X') => app.open_profile_import(),
                     KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
                     KeyCode::Char('b' | 'B') => app.open_rollback(&mut screen),
+                    KeyCode::Char('k' | 'K') => app.backup_catalog(),
+                    KeyCode::Char('o' | 'O') => app.restore_catalog(),
                     KeyCode::Char('u' | 'U') if app.can_publish() => {
                         upload_confirmed = app.prepare_upload(&mut screen);
                     }
@@ -1396,6 +1455,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 
 #[cfg(feature = "tui")]
 fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Screen, herd: &Herd) {
+    presentation::tui_background(frame);
     let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
     let expanded_errors = matches!(screen, Screen::Errors);
     let [banner, list, footer, errors, status_bar] = Layout::vertical([
@@ -1825,7 +1885,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "P Presets    X Import profile    R Show remote    U Upload & publish    B Roll back    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
+        "P Presets    X Import profile    R Show remote    U Upload & publish    B Roll back    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    K Back up catalog    O Restore backup\nS Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -2395,6 +2455,20 @@ impl eframe::App for Desktop {
                 if ui.button("Check Proton Drive").clicked() {
                     *confirm = false;
                     app.check_setup();
+                }
+                if ui
+                    .add_enabled(app.task.is_none(), egui::Button::new("Back up catalog"))
+                    .clicked()
+                {
+                    *confirm = false;
+                    app.backup_catalog();
+                }
+                if ui
+                    .add_enabled(app.task.is_none(), egui::Button::new("Restore backup"))
+                    .clicked()
+                {
+                    *confirm = false;
+                    app.restore_catalog();
                 }
                 if ui
                     .add_enabled(app.can_publish(), egui::Button::new("Upload & publish"))

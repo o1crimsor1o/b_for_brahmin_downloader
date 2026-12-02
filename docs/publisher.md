@@ -396,7 +396,17 @@ brahmin-admin-tui rollback admin_catalog.json /my-files/Fallout76_Public \
 ## Back up and restore the private catalog
 
 Install and authenticate the Proton Drive CLI as described in the
-[QA runbook](qa.md). Pass the actual public root and the unshared backup
+[QA runbook](qa.md).
+
+In the GUI, choose **Back up catalog** or **Restore backup** on the upload
+list. In the TUI, press **K** or **O**. Both use the configured public folder
+and the private archive (`BRAHMIN_PRIVATE_DIR`, default
+`/my-files/Fallout76_Private_Archive`). Back up uploads the saved catalog, so
+publish or discard pending preset changes first. Restore downloads the backup
+to a new `admin_catalog.restored-<time>.json` beside the open catalog and
+never replaces the open one. To use it, open the publisher with that file.
+
+On the CLI, pass the actual public root and the unshared backup
 directory. Back up to a sibling under `/my-files/`. Before upload the
 publisher checks the folder, its ancestors, and any existing backup file
 for shared access. Keep folder sharing unchanged during backup.
@@ -414,6 +424,6 @@ cargo run --locked -p brahmin-admin -- restore restored_admin_catalog.json \
   /my-files/Fallout76_Public /my-files/Fallout76_Private_Archive
 ```
 
-The publisher currently supports import preview, catalog writes, sync planning,
-initial and additive publishing, and private backup and restore. Remote
-removals and replacements remain pending.
+The publisher supports import preview, catalog writes, sync planning,
+publishing with replacement and removal, rollback, and private backup and
+restore.

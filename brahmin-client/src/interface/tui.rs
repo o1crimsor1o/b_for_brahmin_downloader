@@ -30,6 +30,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             browser.poll();
             list.select(browser.selected_mod().map(|_| browser.selected));
             terminal.draw(|frame| {
+                brahmin_core::presentation::tui_background(frame);
                 let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),

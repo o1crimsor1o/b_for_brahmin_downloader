@@ -320,6 +320,15 @@ pub fn tui_box<'a>() -> ratatui::widgets::Block<'a> {
         )
 }
 
+/// Paints the Brahmin background and text color behind the whole frame.
+#[cfg(feature = "tui")]
+pub fn tui_background(frame: &mut ratatui::Frame<'_>) {
+    let style = ratatui::style::Style::new()
+        .fg(tui_color(palette::TEXT))
+        .bg(tui_color(palette::BACKGROUND));
+    frame.render_widget(ratatui::widgets::Block::new().style(style), frame.area());
+}
+
 /// The selection bar: ink text on the accent color.
 #[cfg(feature = "tui")]
 pub fn tui_selected() -> ratatui::style::Style {

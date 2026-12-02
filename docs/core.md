@@ -107,7 +107,9 @@ uses them as the default `brahmin` theme. The rules:
   text is 17 px. `presentation::gui_style` applies the palette, outlines, and
   text sizes, and `gui_brand` draws the title band.
 
-The palette's unit test enforces the contrast ratios.
+The palette's unit test enforces the contrast ratios. The bot's `tools/check.py` runs `tools/family_palette.py`, which fails when
+this copy, `themes.css`, or another app's copy drifts from `theme.py`. Change
+the palette there first.
 
 ## Native status bar and About
 
