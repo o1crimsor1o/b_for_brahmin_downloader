@@ -16,7 +16,8 @@ use brahmin_core::{
     backend::ProtonBackend,
     client_state::{
         DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, INSTALLED_MODS_FILENAME,
-        InstalledFile, InstalledMod, InstalledMods, QueuedFile, QueuedMod,
+        InstalledFile, InstalledMod, InstalledMods, QUEUED_MODS_FILENAME, QueuedFile, QueuedMod,
+        QueuedMods,
     },
     integrity::{HashingWriter, hash_reader, is_sha256},
     manifest::{
@@ -27,7 +28,7 @@ use brahmin_core::{
 use tempfile::{NamedTempFile, PathPersistError, TempPath};
 
 const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-const DISK_RESERVE: u64 = 512 * 1024 * 1024;
+pub(crate) const DISK_RESERVE: u64 = 512 * 1024 * 1024;
 const ATTEMPTS: usize = 3;
 #[cfg(not(test))]
 const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::from_secs(2), Duration::from_secs(5)];
@@ -69,6 +70,7 @@ pub struct Progress {
     transferred: AtomicU64,
     cancelled: AtomicBool,
     detail: Mutex<String>,
+    step: Mutex<String>,
     first_byte: Mutex<Option<Instant>>,
 }
 
@@ -82,8 +84,20 @@ impl Progress {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    fn set_detail(&self, detail: String) {
+    pub(crate) fn set_detail(&self, detail: String) {
         *self.detail.lock().unwrap_or_else(PoisonError::into_inner) = detail;
+    }
+
+    /// Names the current item of a longer job, such as "Mod 2 of 5", ahead of the detail.
+    #[cfg(any(feature = "gui", feature = "tui", test))]
+    pub fn set_step(&self, step: String) {
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = step;
+    }
+
+    /// Starts counting a new set of files. The transfer rate keeps counting across sets.
+    pub(crate) fn start_total(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
     }
 
     fn add_reused(&self, bytes: u64) {
@@ -105,11 +119,21 @@ impl Progress {
     }
 
     pub fn summary(&self) -> String {
+        let step = self
+            .step
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let detail = self
             .detail
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let detail = if step.is_empty() {
+            detail
+        } else {
+            format!("{step} · {detail}")
+        };
         let total = self.total.load(Ordering::Relaxed);
         let mut summary = if total == 0 {
             detail
@@ -275,6 +299,50 @@ pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
     Ok(cleared)
 }
 
+/// The mods queued for download in `root`, in order. Empty when nothing is queued.
+#[cfg(any(feature = "gui", feature = "tui", test))]
+pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
+    let path = root.join(".staging").join(QUEUED_MODS_FILENAME);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("opening {path:?}")),
+    };
+    let queue: QueuedMods = serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("reading the download queue {path:?}"))?;
+    ensure!(
+        queue.schema_version == QueuedMods::SCHEMA_VERSION,
+        "unsupported download queue schema version {}",
+        queue.schema_version
+    );
+    Ok(queue.mods)
+}
+
+/// Saves the download queue for `root`, or removes the file when the queue is empty.
+#[cfg(any(feature = "gui", feature = "tui", test))]
+pub fn save_queued_mods(root: &Path, ids: &[String]) -> Result<()> {
+    let base = root.join(".staging");
+    let path = base.join(QUEUED_MODS_FILENAME);
+    if ids.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(error).with_context(|| format!("removing {path:?}"))
+            }
+            _ => Ok(()),
+        };
+    }
+    ensure_directory(&base, true)?;
+    let queue = QueuedMods {
+        schema_version: QueuedMods::SCHEMA_VERSION,
+        mods: ids.to_vec(),
+    };
+    write_json(
+        &path,
+        &serde_json::to_vec_pretty(&queue)?,
+        "saving the download queue",
+    )
+}
+
 /// Reads what the downloader installed into `root`. An empty record when nothing was installed yet.
 pub fn installed_mods(root: &Path) -> Result<InstalledMods> {
     read_installed(&root.join(".staging").join(INSTALLED_MODS_FILENAME))
@@ -429,7 +497,7 @@ pub async fn install(
         pending.push(file.clone());
     }
     if !pending.is_empty() {
-        progress.total.store(total, Ordering::Relaxed);
+        progress.start_total(total);
         let (installed, preserved) =
             download_and_place(backend, link, entry, &root, &staging, &pending, progress).await?;
         result.installed += installed;
@@ -559,85 +627,11 @@ impl Staging {
             }
             fs::remove_file(&staged).with_context(|| format!("removing {staged:?}"))?;
         }
-        for attempt in 1..=ATTEMPTS {
-            if progress.is_cancelled() {
-                return Err(Cancelled.into());
-            }
-            progress.set_detail(if attempt == 1 {
-                format!("Downloading {name} {position}")
-            } else {
-                format!("Downloading {name} {position} · attempt {attempt}/{ATTEMPTS}")
-            });
-            match self.download_once(backend, link, file, progress).await {
-                Ok(temporary) => {
-                    temporary
-                        .persist(&staged)
-                        .with_context(|| format!("saving the verified copy of {name:?}"))?;
-                    return Ok(());
-                }
-                Err(_) if progress.is_cancelled() => return Err(Cancelled.into()),
-                Err(error) if attempt == ATTEMPTS => {
-                    return Err(error.context(format!(
-                        "downloading {name:?} failed after {ATTEMPTS} attempts"
-                    )));
-                }
-                Err(_) => {
-                    let delay = RETRY_DELAYS[attempt - 1];
-                    progress.set_detail(format!(
-                        "Retrying {name} {position} in {} s · attempt {}/{ATTEMPTS} next",
-                        delay.as_secs(),
-                        attempt + 1
-                    ));
-                    wait_unless_cancelled(delay, progress).await?;
-                }
-            }
-        }
-        unreachable!("the final attempt returns")
-    }
-
-    async fn download_once(
-        &self,
-        backend: &impl ProtonBackend,
-        link: &str,
-        file: &ManifestFile,
-        progress: &Progress,
-    ) -> Result<NamedTempFile> {
-        let mut staged = NamedTempFile::new_in(&self.partial).context("creating a staged file")?;
-        let (outcome, written, remaining, sha256) = {
-            let mut hash = HashingWriter::new(staged.as_file_mut());
-            let mut limited = LimitedWriter::new(&mut hash, file.size_bytes);
-            let mut counted = ProgressWriter {
-                inner: &mut limited,
-                progress,
-                written: 0,
-            };
-            let outcome = backend
-                .download_file_stream(link, &file.path, &mut counted, None)
-                .await
-                .and_then(|()| Ok(counted.flush()?));
-            let written = counted.written;
-            let remaining = limited.remaining;
-            (outcome, written, remaining, hash.finish())
-        };
-        let checked = outcome
-            .with_context(|| format!("downloading {:?}", file.filename))
-            .and_then(|()| {
-                ensure!(remaining == 0, "incorrect size for {:?}", file.filename);
-                ensure!(
-                    sha256.eq_ignore_ascii_case(&file.sha256),
-                    "SHA-256 mismatch for {:?}",
-                    file.filename
-                );
-                staged
-                    .as_file()
-                    .sync_all()
-                    .with_context(|| format!("syncing {:?}", file.filename))
-            });
-        if let Err(error) = checked {
-            progress.retract(written);
-            return Err(error);
-        }
-        Ok(staged)
+        fetch_verified(backend, link, file, progress, &self.partial, position)
+            .await?
+            .persist(&staged)
+            .with_context(|| format!("saving the verified copy of {name:?}"))?;
+        Ok(())
     }
 
     fn write_journal(&self, entry: &Mod, files: &[ManifestFile]) -> Result<()> {
@@ -760,8 +754,94 @@ impl Staging {
     }
 }
 
+/// Downloads `file` into a temporary file in `directory`, checking its size and SHA-256, with retries.
+pub(crate) async fn fetch_verified(
+    backend: &impl ProtonBackend,
+    link: &str,
+    file: &ManifestFile,
+    progress: &Progress,
+    directory: &Path,
+    position: &str,
+) -> Result<NamedTempFile> {
+    let name = &file.filename;
+    for attempt in 1..=ATTEMPTS {
+        if progress.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        progress.set_detail(if attempt == 1 {
+            format!("Downloading {name} {position}")
+        } else {
+            format!("Downloading {name} {position} · attempt {attempt}/{ATTEMPTS}")
+        });
+        match download_once(backend, link, file, progress, directory).await {
+            Ok(temporary) => return Ok(temporary),
+            Err(_) if progress.is_cancelled() => return Err(Cancelled.into()),
+            Err(error) if attempt == ATTEMPTS => {
+                return Err(error.context(format!(
+                    "downloading {name:?} failed after {ATTEMPTS} attempts"
+                )));
+            }
+            Err(_) => {
+                let delay = RETRY_DELAYS[attempt - 1];
+                progress.set_detail(format!(
+                    "Retrying {name} {position} in {} s · attempt {}/{ATTEMPTS} next",
+                    delay.as_secs(),
+                    attempt + 1
+                ));
+                wait_unless_cancelled(delay, progress).await?;
+            }
+        }
+    }
+    unreachable!("the final attempt returns")
+}
+
+async fn download_once(
+    backend: &impl ProtonBackend,
+    link: &str,
+    file: &ManifestFile,
+    progress: &Progress,
+    directory: &Path,
+) -> Result<NamedTempFile> {
+    let mut staged = NamedTempFile::new_in(directory).context("creating a staged file")?;
+    let (outcome, written, remaining, sha256) = {
+        let mut hash = HashingWriter::new(staged.as_file_mut());
+        let mut limited = LimitedWriter::new(&mut hash, file.size_bytes);
+        let mut counted = ProgressWriter {
+            inner: &mut limited,
+            progress,
+            written: 0,
+        };
+        let outcome = backend
+            .download_file_stream(link, &file.path, &mut counted, None)
+            .await
+            .and_then(|()| Ok(counted.flush()?));
+        let written = counted.written;
+        let remaining = limited.remaining;
+        (outcome, written, remaining, hash.finish())
+    };
+    let checked = outcome
+        .with_context(|| format!("downloading {:?}", file.filename))
+        .and_then(|()| {
+            ensure!(remaining == 0, "incorrect size for {:?}", file.filename);
+            ensure!(
+                sha256.eq_ignore_ascii_case(&file.sha256),
+                "SHA-256 mismatch for {:?}",
+                file.filename
+            );
+            staged
+                .as_file()
+                .sync_all()
+                .with_context(|| format!("syncing {:?}", file.filename))
+        });
+    if let Err(error) = checked {
+        progress.retract(written);
+        return Err(error);
+    }
+    Ok(staged)
+}
+
 /// Replaces `path` with `value` so a crash leaves either the old or the new file.
-fn write_json(path: &Path, json: &[u8], action: &str) -> Result<()> {
+pub(crate) fn write_json(path: &Path, json: &[u8], action: &str) -> Result<()> {
     let directory = path.parent().context("expected a staging directory")?;
     let mut temporary = NamedTempFile::new_in(directory).with_context(|| action.to_owned())?;
     {
@@ -855,11 +935,15 @@ fn place(root: &Path, staging: &Staging, files: &[ManifestFile]) -> Result<(usiz
     Ok((installed, preserved))
 }
 
-fn matches_file(path: &Path, file: &ManifestFile) -> Result<bool> {
+pub(crate) fn matches_file(path: &Path, file: &ManifestFile) -> Result<bool> {
     matches_contents(path, &file.sha256, file.size_bytes)
 }
 
-fn matches_contents(path: &Path, expected_sha256: &str, expected_size: u64) -> Result<bool> {
+pub(crate) fn matches_contents(
+    path: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> Result<bool> {
     if fs::symlink_metadata(path)?.len() != expected_size {
         return Ok(false);
     }
@@ -936,7 +1020,7 @@ fn ensure_directory(path: &Path, create: bool) -> Result<()> {
     Ok(())
 }
 
-fn existing_regular_file(path: &Path) -> Result<bool> {
+pub(crate) fn existing_regular_file(path: &Path) -> Result<bool> {
     if let Some(metadata) = metadata(path)? {
         ensure!(
             metadata.is_file() && !is_redirect(&metadata),

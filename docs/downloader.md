@@ -140,6 +140,38 @@ Removal is cautious:
   contents it was installed with in the record.
 - Uninstalling waits until an interrupted install has finished.
 
+### Download queue
+
+**Add to queue** (**Space** in the TUI) queues the selected mod; **Queue
+missing and outdated** (**A**) queues every mod in the preset that isn't
+installed or has an update. **Download queue** (**D**) installs them one at a
+time; the status names the mod in progress. Each mod leaves the queue once it
+is installed. A failed mod stays queued while the rest continue, and its error
+goes to the Error log. **Cancel** stops the queue and keeps the remaining mods
+queued. **Empty queue** (**E**) clears it. The queue is saved in
+`.staging/queued_mods.json`, so it survives a restart; it doesn't start by
+itself. Each mod still gets its own disk-space check.
+
+### Apps
+
+The **Apps** tab (**Tab** in the TUI) lists the B-for-Brahmin apps the
+publisher shares. **Save selected app** (**Enter**) downloads this platform's
+build, verifies its SHA-256, makes it executable on Linux, and saves it in the
+apps folder: `--apps-dir`, else `BRAHMIN_APPS_DIR`, else `B-for-Brahmin apps`
+in Downloads. `.brahmin-apps.json` there records each saved build, so apps
+show **Saved** or **Update available**. An update replaces the earlier build
+and removes it if its name changed. A same-named file the downloader didn't
+save is never replaced. On Windows, close the app before saving its update.
+On the CLI, `brahmin-client app <app-id> [--apps-dir <directory>]` saves an
+app and `list` shows the apps.
+
+### Saved catalog
+
+The downloader keeps the last catalog loaded from each link in its cache
+folder, named by the link's SHA-256 so the link isn't stored. At startup it
+shows that catalog while it checks for updates. If the share can't be
+reached, the GUI and TUI keep showing it, and `list` prints it with a note.
+
 Mods installed by version 0.20 or earlier aren't in the record. They show no
 mark until you download them again; the downloader then records them without
 removing anything.
@@ -168,6 +200,7 @@ directory:
 | `partial/` | Transfers in progress, cleared at the start of each download |
 | `download_queue.json` | Record of an install that is moving files into place |
 | `installed_mods.json` | Mods this downloader installed, with each file's SHA-256 |
+| `queued_mods.json` | Mods waiting in the download queue, in order |
 | `client.lock` | Lock that allows one downloader per mods directory |
 
 Before moving files into the mods directory, the downloader records the
@@ -186,5 +219,6 @@ install, because that install still needs the files. Mods that used the
 deleted copies download them again.
 
 The GUI and TUI cover catalog browsing, single-bundle downloads, updates, and
-uninstalling. The Tauri desktop workflow, application downloads, persistent
-queue, and self-update are still planned. The Windows executable is the downloader only.
+uninstalling, a saved download queue, and app downloads. The Tauri desktop
+workflow, concurrent downloads, speed limits, and self-update are still
+planned. The Windows executable is the downloader only.

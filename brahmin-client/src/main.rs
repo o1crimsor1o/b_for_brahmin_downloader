@@ -1,3 +1,5 @@
+mod apps;
+mod cache;
 mod download;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod interface;
@@ -12,18 +14,20 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{
     backend::PublicLinkBackend,
-    client_state::{InstallState, InstalledMods},
-    detection::detect_mod_directory,
+    client_state::{InstallState, InstalledApps, InstalledMods},
+    detection::{default_apps_directory, detect_mod_directory},
+    manifest::Platform,
     share_settings::ShareAccess,
 };
 
 const HELP: &str = "Usage:
-  brahmin-client-gui [--mods-dir <directory>]
-  brahmin-client-tui [--mods-dir <directory>]
-  brahmin-client gui [--mods-dir <directory>]
-  brahmin-client tui [--mods-dir <directory>]
-  brahmin-client list [--mods-dir <directory>]
+  brahmin-client-gui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client-tui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client gui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client tui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client list [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client download <mod-id> [--mods-dir <directory>]
+  brahmin-client app <app-id> [--apps-dir <directory>]
   brahmin-client uninstall <mod-id> [<mod-id> ...] [--mods-dir <directory>]
   brahmin-client clear-kept [--mods-dir <directory>]
   brahmin-client --version
@@ -34,11 +38,15 @@ Without --mods-dir, the client uses the existing B-for-Brahmin library.
 list marks mods this downloader installed there and those with updates.
 Updating a mod removes the files its new version no longer has.
 uninstall removes a mod's files. Files you changed, and files another
-installed mod also uses, are kept. Uninstall works offline.";
+installed mod also uses, are kept. Uninstall works offline.
+app saves this platform's build of a B-for-Brahmin app in the apps folder:
+--apps-dir, else BRAHMIN_APPS_DIR, else \"B-for-Brahmin apps\" in Downloads.
+When the share can't be reached, list shows the last catalog it loaded.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let apps_dir = take_flag(&mut args, "--apps-dir")?;
     if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
         && let Some(interface) = default_interface()
     {
@@ -51,11 +59,12 @@ async fn main() -> Result<()> {
             [flag, directory] if flag == "--mods-dir" => Some(PathBuf::from(directory)),
             _ => bail!("{HELP}"),
         };
+        let apps_dir = apps_dir.or_else(default_apps_directory);
         return match command {
             #[cfg(feature = "gui")]
-            "gui" => interface::gui(root),
+            "gui" => interface::gui(root, apps_dir),
             #[cfg(feature = "tui")]
-            "tui" => interface::tui(root),
+            "tui" => interface::tui(root, apps_dir),
             _ => bail!("this build does not include the {command}"),
         };
     }
@@ -102,13 +111,59 @@ async fn main() -> Result<()> {
         [command, id, flag, root] if command == "download" && flag == "--mods-dir" => {
             Some((id, Some(PathBuf::from(root))))
         }
+        [command, _] if command == "app" => None,
         _ => bail!("{HELP}"),
     };
     let access = ShareAccess::from_env();
     access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI or TUI.")?;
     let link = access.link.as_str();
     let backend = PublicLinkBackend::new(access.password());
-    let manifest = download::load_manifest(&backend, link).await?;
+    let listing = args.first().is_some_and(|command| command == "list");
+    let manifest = match download::load_manifest(&backend, link).await {
+        Ok(manifest) => {
+            if let Err(error) = cache::save(link, &manifest) {
+                eprintln!("Could not save the catalog for offline use: {error:#}");
+            }
+            manifest
+        }
+        Err(error) if listing => {
+            let saved = cache::load(link)
+                .ok()
+                .flatten()
+                .ok_or(error)
+                .context("loading the catalog")?;
+            eprintln!(
+                "The share could not be reached. Showing the catalog saved from {}.",
+                saved.last_updated
+            );
+            saved
+        }
+        Err(error) => return Err(error),
+    };
+    let apps_dir = apps_dir
+        .or_else(default_apps_directory)
+        .context("the apps folder could not be determined; pass --apps-dir")?;
+    if let [command, id] = args.as_slice()
+        && command == "app"
+    {
+        let id = id.to_str().context("app ID must be Unicode")?;
+        let app = manifest
+            .apps
+            .iter()
+            .find(|app| app.id == id)
+            .context("app ID not found in the catalog")?;
+        let progress = download::Progress::default();
+        let install = apps::install_app(&backend, link, app, &apps_dir, &progress);
+        tokio::pin!(install);
+        let result = loop {
+            tokio::select! {
+                result = &mut install => break result?,
+                () = tokio::time::sleep(Duration::from_secs(2)) => eprintln!("{}", progress.summary()),
+            }
+        };
+        println!("{result}");
+        return Ok(());
+    }
     if let Some((id, root)) = download {
         let id = id.to_str().context("mod ID must be Unicode")?;
         let entry = manifest
@@ -164,8 +219,37 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        if !manifest.apps.is_empty() {
+            let saved = if apps_dir.is_dir() {
+                apps::installed_apps(&apps_dir)?
+            } else {
+                InstalledApps::default()
+            };
+            println!("Apps (saved in {})", apps_dir.display());
+            let platform = Platform::current();
+            for app in &manifest.apps {
+                let state = match app.build(platform).map(|_| saved.state(app, platform)) {
+                    None => format!("  no {} build", platform.label()),
+                    Some(InstallState::NotInstalled) => String::new(),
+                    Some(InstallState::Installed) => "  saved".into(),
+                    Some(InstallState::UpdateAvailable) => "  update available".into(),
+                };
+                println!("{:?}  {:?}  {:?}{state}", app.id, app.name, app.version);
+            }
+        }
     }
     Ok(())
+}
+
+/// Removes `flag <value>` from anywhere in `args` and returns the value.
+fn take_flag(args: &mut Vec<OsString>, flag: &str) -> Result<Option<PathBuf>> {
+    let Some(index) = args.iter().position(|arg| arg == flag) else {
+        return Ok(None);
+    };
+    ensure!(index + 1 < args.len(), "{flag} needs a directory");
+    let value = args.remove(index + 1);
+    args.remove(index);
+    Ok(Some(PathBuf::from(value)))
 }
 
 fn detected_root() -> Result<PathBuf> {

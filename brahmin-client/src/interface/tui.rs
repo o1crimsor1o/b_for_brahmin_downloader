@@ -13,10 +13,10 @@ use ratatui::{
     widgets::{List, ListState, Paragraph, Wrap},
 };
 
-use super::{Browser, HELP};
+use super::{Browser, HELP, Tab};
 
-pub fn run(root: Option<PathBuf>) -> Result<()> {
-    let mut browser = Browser::new(root);
+pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
+    let mut browser = Browser::new(root, apps_dir);
     let mut list = ListState::default();
     let mut screen = if browser.access.link.is_empty() {
         browser.settings()
@@ -28,13 +28,16 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
         let _paste = presentation::BracketedPaste::enable()?;
         loop {
             browser.poll();
-            list.select(browser.selected_mod().map(|_| browser.selected));
+            match browser.tab {
+                Tab::Mods => list.select(browser.selected_mod().map(|_| browser.selected)),
+                Tab::Apps => list.select(browser.selected_app().map(|_| browser.app_selected)),
+            }
             terminal.draw(|frame| {
                 brahmin_core::presentation::tui_background(frame);
                 let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
-                    Constraint::Length(7),
+                    Constraint::Length(8),
                     Constraint::Length(if matches!(screen, Screen::Main) {
                         (frame.area().height / 3).clamp(4, 10)
                     } else {
@@ -100,7 +103,16 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     browser.errors.tui_panel(errors, "Status and errors · PgUp/PgDn"),
                     errors,
                 );
-                let files = if let Some(catalog) = &browser.catalog {
+                let files = if browser.tab == Tab::Apps {
+                    let [folder, files] =
+                        Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(files);
+                    frame.render_widget(
+                        Paragraph::new(presentation::terminal_text(&browser.apps_folder()))
+                            .block(brahmin_core::presentation::tui_box().title("Apps folder · Tab Mods")),
+                        folder,
+                    );
+                    files
+                } else if let Some(catalog) = &browser.catalog {
                     let [presets, files] =
                         Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(files);
                     let label = browser.active_preset().map_or_else(
@@ -115,13 +127,61 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     frame.render_widget(
                         Paragraph::new(choice)
                             .style(Style::new().fg(accent))
-                            .block(brahmin_core::presentation::tui_box().title("Presets")),
+                            .block(brahmin_core::presentation::tui_box().title("Presets · Tab Apps")),
                         presets,
                     );
                     files
                 } else {
                     files
                 };
+                if browser.tab == Tab::Apps {
+                    let block = brahmin_core::presentation::tui_box()
+                        .title(format!("Apps · {}", browser.apps().len()));
+                    if browser.apps().is_empty() {
+                        let text = if browser.catalog.is_some() {
+                            "The publisher shares no apps yet."
+                        } else {
+                            "Open Settings to add a Proton Drive Viewer link."
+                        };
+                        frame.render_widget(Paragraph::new(text).block(block), files);
+                    } else {
+                        let items = browser
+                            .apps()
+                            .iter()
+                            .map(|app| presentation::terminal_text(&browser.app_label(app)));
+                        frame.render_stateful_widget(
+                            List::new(items)
+                                .highlight_style(brahmin_core::presentation::tui_selected())
+                                .block(block),
+                            files,
+                            &mut list,
+                        );
+                    }
+                    let details = browser.selected_app().map_or_else(String::new, |app| {
+                        let build = app.build(brahmin_core::manifest::Platform::current());
+                        let mut details = build.map_or_else(String::new, |build| {
+                            format!(
+                                "{} · {}",
+                                presentation::terminal_text(&build.filename),
+                                brahmin_core::size::format_bytes(build.size_bytes)
+                            )
+                        });
+                        if let Some(url) = &app.url {
+                            details.push_str(&format!("\n{}", presentation::terminal_text(url)));
+                        }
+                        details
+                    });
+                    let keys = if browser.downloading() {
+                        "C Cancel download\nPgUp/PgDn Scroll status"
+                    } else {
+                        "Enter Save app    Tab Mods    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit"
+                    };
+                    frame.render_widget(
+                        Paragraph::new(format!("{keys}\n{details}")).wrap(Wrap { trim: true }),
+                        controls,
+                    );
+                    return;
+                }
                 let block = brahmin_core::presentation::tui_box().title(format!("Mod catalog · {}", browser.visible.len()));
                 if browser.catalog.is_some() && browser.visible.is_empty() {
                     frame.render_widget(Paragraph::new("No mods in this preset.").block(block), files);
@@ -161,10 +221,11 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 } else if browser.downloading() {
                     "C Cancel download (verified files are kept)\nPgUp/PgDn Scroll status"
                 } else {
-                    "Enter Download    U Uninstall    X Remove unpublished\nR Refresh catalog    K Clear kept downloads    S Settings\nH Help    L Full error log    V About    Q Quit"
+                    "Enter Download    Space Queue    A Queue missing and outdated    D Download queue    E Empty queue\nU Uninstall    X Remove unpublished    Tab Apps    R Refresh catalog    K Clear kept downloads\nS Settings    H Help    L Full error log    V About    Q Quit"
                 };
                 let status_text = format!(
-                    "{keys}\n{}{details}",
+                    "{keys}\n{}\n{}{details}",
+                    browser.queue_summary(),
                     browser.root.as_deref().map_or_else(
                         || "Mods directory is unset. Open Settings to choose a folder.\n".into(),
                         |path| format!("{}\n", presentation::terminal_text(&path.display().to_string())),
@@ -250,7 +311,21 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                         screen = browser.settings();
                     }
                 }
+                KeyCode::Tab | KeyCode::BackTab => browser.switch_tab(),
+                KeyCode::Enter if browser.tab == Tab::Apps => browser.install_app(),
+                KeyCode::Up if browser.tab == Tab::Apps => {
+                    browser.app_selected = browser.app_selected.saturating_sub(1);
+                }
+                KeyCode::Down if browser.tab == Tab::Apps => {
+                    browser.app_selected =
+                        (browser.app_selected + 1).min(browser.apps().len().saturating_sub(1));
+                }
+                _ if browser.tab == Tab::Apps => {}
                 KeyCode::Enter => browser.install(&mut screen),
+                KeyCode::Char(' ') => browser.toggle_queued(&mut screen),
+                KeyCode::Char('a' | 'A') => browser.queue_preset(&mut screen),
+                KeyCode::Char('d' | 'D') => browser.download_queue(&mut screen),
+                KeyCode::Char('e' | 'E') => browser.empty_queue(&mut screen),
                 KeyCode::Char('k' | 'K') => browser.request_clear_kept(&mut screen),
                 KeyCode::Char('u' | 'U') => browser.request_uninstall_selected(&mut screen),
                 KeyCode::Char('x' | 'X') => browser.request_remove_unpublished(&mut screen),

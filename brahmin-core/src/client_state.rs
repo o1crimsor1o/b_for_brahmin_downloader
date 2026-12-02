@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{ManifestFile, Mod, UpdatePolicy};
+use crate::manifest::{App, ManifestFile, Mod, Platform, UpdatePolicy};
 
 pub const INSTALLED_MODS_FILENAME: &str = "installed_mods.json";
 pub const DOWNLOAD_QUEUE_FILENAME: &str = "download_queue.json";
+pub const QUEUED_MODS_FILENAME: &str = "queued_mods.json";
+/// Kept in the apps directory beside the downloaded builds.
+pub const INSTALLED_APPS_FILENAME: &str = ".brahmin-apps.json";
 
 /// What the downloader installed into one mods directory. Updates and uninstalls only remove files listed here.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,6 +76,51 @@ impl InstalledMods {
                     })
             });
         if current {
+            InstallState::Installed
+        } else {
+            InstallState::UpdateAvailable
+        }
+    }
+}
+
+/// Mods the user queued for download, in order. Each one leaves the list once it is installed.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct QueuedMods {
+    pub schema_version: u32,
+    pub mods: Vec<String>,
+}
+
+impl QueuedMods {
+    pub const SCHEMA_VERSION: u32 = 1;
+}
+
+/// App builds this downloader saved into one apps directory.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InstalledApps {
+    pub schema_version: u32,
+    pub apps: BTreeMap<String, InstalledApp>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InstalledApp {
+    pub version: String,
+    pub filename: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+impl InstalledApps {
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Compares the saved build with the published build for `platform`.
+    pub fn state(&self, app: &App, platform: Platform) -> InstallState {
+        let (Some(installed), Some(build)) = (self.apps.get(&app.id), app.build(platform)) else {
+            return InstallState::NotInstalled;
+        };
+        if installed.version == app.version
+            && installed.filename == build.filename
+            && installed.sha256.eq_ignore_ascii_case(&build.sha256)
+        {
             InstallState::Installed
         } else {
             InstallState::UpdateAvailable

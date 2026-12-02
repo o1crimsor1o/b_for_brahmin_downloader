@@ -3,14 +3,16 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::Result;
 use brahmin_core::{
     client_state::InstallState,
+    manifest::Platform,
     presentation::{self, Herd, Screen},
+    size::format_bytes,
     startup,
 };
 use eframe::egui;
 
-use super::{Browser, HELP};
+use super::{Browser, HELP, Tab};
 
-pub fn run(root: Option<PathBuf>) -> Result<()> {
+pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
     let icon = egui::IconData {
         rgba: startup::LOGO_RGBA.to_vec(),
         width: 64,
@@ -32,7 +34,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 egui::TextureOptions::NEAREST,
             );
             let application = Application {
-                browser: Browser::new(root),
+                browser: Browser::new(root, apps_dir),
                 logo,
                 screen: Screen::Main,
                 herd: Herd::new(),
@@ -112,6 +114,17 @@ impl eframe::App for Application {
                 });
         }
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
+            let apps = format!("Apps · {}", self.browser.apps().len());
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.browser.tab, Tab::Mods, "Mods");
+                ui.selectable_value(&mut self.browser.tab, Tab::Apps, apps);
+            });
+        });
+        if self.browser.tab == Tab::Apps {
+            self.apps(ui);
+            return;
+        }
+        ui.add_enabled_ui(!self.browser.busy(), |ui| {
             if let Some(catalog) = &self.browser.catalog {
                 let mut preset = self.browser.preset;
                 ui.horizontal(|ui| {
@@ -160,6 +173,52 @@ impl eframe::App for Application {
                 if ui.button("Clear kept downloads…").clicked() {
                     self.browser.request_clear_kept(&mut self.screen);
                 }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let queued = self
+                    .browser
+                    .selected_mod()
+                    .is_some_and(|entry| self.browser.queued(entry));
+                let toggle = if queued {
+                    "Remove from queue"
+                } else {
+                    "Add to queue"
+                };
+                if ui
+                    .add_enabled(
+                        self.browser.selected_mod().is_some(),
+                        egui::Button::new(toggle),
+                    )
+                    .clicked()
+                {
+                    self.browser.toggle_queued(&mut self.screen);
+                }
+                if ui
+                    .add_enabled(
+                        self.browser.catalog.is_some(),
+                        egui::Button::new("Queue missing and outdated"),
+                    )
+                    .on_hover_text(
+                        "Queues every mod in this preset that isn't installed or has an update",
+                    )
+                    .clicked()
+                {
+                    self.browser.queue_preset(&mut self.screen);
+                }
+                let has_queue = !self.browser.queue.is_empty();
+                if ui
+                    .add_enabled(has_queue, egui::Button::new("Download queue"))
+                    .clicked()
+                {
+                    self.browser.download_queue(&mut self.screen);
+                }
+                if ui
+                    .add_enabled(has_queue, egui::Button::new("Empty queue"))
+                    .clicked()
+                {
+                    self.browser.empty_queue(&mut self.screen);
+                }
+                ui.label(self.browser.queue_summary());
             });
             if let Some(question) = self.browser.confirm_question() {
                 ui.horizontal_wrapped(|ui| {
@@ -224,5 +283,64 @@ impl eframe::App for Application {
                 });
             self.browser.selected = selected;
         }
+    }
+}
+
+impl Application {
+    fn apps(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(!self.browser.busy(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Refresh catalog").clicked() && !self.browser.refresh() {
+                    self.screen = self.browser.settings();
+                }
+                let available = self
+                    .browser
+                    .selected_app()
+                    .is_some_and(|app| app.build(Platform::current()).is_some());
+                if ui
+                    .add_enabled(available, egui::Button::new("Save selected app"))
+                    .clicked()
+                {
+                    self.browser.install_app();
+                }
+            });
+        });
+        if self.browser.downloading() && ui.button("Cancel download").clicked() {
+            self.browser.cancel_download();
+        }
+        ui.label(format!("Apps folder: {}", self.browser.apps_folder()));
+        if let Some(app) = self.browser.selected_app() {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(build) = app.build(Platform::current()) {
+                    ui.label(format!(
+                        "{} · {}",
+                        build.filename,
+                        format_bytes(build.size_bytes)
+                    ));
+                }
+                if let Some(url) = &app.url {
+                    if url.starts_with("https://") {
+                        ui.hyperlink_to("Project page", url);
+                    } else {
+                        ui.label(url);
+                    }
+                }
+            });
+        }
+        presentation::gui_heading(ui, format!("Apps · {}", self.browser.apps().len()));
+        if self.browser.catalog.is_none() {
+            ui.label("Add the folder Viewer link in Settings to see the apps.");
+        } else if self.browser.apps().is_empty() {
+            ui.label("The publisher shares no apps yet.");
+        }
+        let mut selected = self.browser.app_selected;
+        egui::ScrollArea::vertical()
+            .id_salt("catalog_apps")
+            .show(ui, |ui| {
+                for (index, app) in self.browser.apps().iter().enumerate() {
+                    ui.selectable_value(&mut selected, index, self.browser.app_label(app));
+                }
+            });
+        self.browser.app_selected = selected;
     }
 }

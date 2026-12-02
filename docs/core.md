@@ -70,6 +70,13 @@ case-insensitive ownership. Queue entries record the file metadata and
 distinguish pending, verified staging files, and preserved local configs. The
 downloader writes both files atomically in `.staging/`.
 
+`QueuedMods` (`queued_mods.json`) holds the downloader's queue of mod IDs.
+`InstalledApps` (`.brahmin-apps.json` in the apps folder) records saved app
+builds; `InstalledApps::state` compares one with the published build for a
+`Platform` (`Platform::current()` for this build, `App::build` to pick it).
+`detection` also provides `default_apps_directory` and
+`downloader_cache_directory`.
+
 The private catalog's `apps` map holds B-for-Brahmin family apps: name,
 version, optional `https` URL, whether it is shared, and one build per
 platform with its canonical local path, SHA-256, and size. Once it has an

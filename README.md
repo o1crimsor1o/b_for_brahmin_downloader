@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.21.0**.
+Current workspace version **0.22.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -87,6 +87,14 @@ removes the files its new version no longer has. **Uninstall selected mod**
 removes installed mods the publisher stopped sharing. Files you changed, and
 files another installed mod uses, are always kept.
 [Updates and uninstalling](docs/downloader.md#updates-and-uninstalling)
+
+Queue several mods with **Add to queue** (**Space**) or **Queue missing and
+outdated** (**A**), then **Download queue** (**D**) installs them one after
+another. The queue is saved in the mods directory. The **Apps** tab (**Tab**)
+saves this platform's build of each shared B-for-Brahmin app into
+`B-for-Brahmin apps` in Downloads (`--apps-dir` or `BRAHMIN_APPS_DIR` to
+change it). The downloader shows the last catalog it loaded at startup, and
+offline. [Queue, apps, and saved catalog](docs/downloader.md#download-queue)
 
 To share B-for-Brahmin apps, add their Linux and Windows builds with
 `brahmin-admin app-set`, then publish. Changed builds upload to

@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -19,6 +19,23 @@ pub fn detect_mod_directory() -> Result<Option<PathBuf>> {
         return Ok(None);
     };
     read_mod_directory(dirs.data_dir())
+}
+
+/// Where the downloader saves B-for-Brahmin apps: `BRAHMIN_APPS_DIR` when set, otherwise
+/// `B-for-Brahmin apps` in the Downloads folder (or the home folder without one).
+pub fn default_apps_directory() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("BRAHMIN_APPS_DIR").filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(directory));
+    }
+    let dirs = UserDirs::new()?;
+    let parent = dirs.download_dir().unwrap_or(dirs.home_dir());
+    Some(parent.join("B-for-Brahmin apps"))
+}
+
+/// Where the downloader keeps the last catalog it loaded from each link.
+pub fn downloader_cache_directory() -> Option<PathBuf> {
+    ProjectDirs::from("org", "B-for-Brahmin", "brahmin-client").map(|dirs| dirs.cache_dir().into())
 }
 
 pub fn read_mod_directory(data_dir: &Path) -> Result<Option<PathBuf>> {

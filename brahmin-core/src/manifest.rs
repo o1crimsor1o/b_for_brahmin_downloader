@@ -34,6 +34,16 @@ pub struct App {
     pub files: Vec<AppFile>,
 }
 
+impl App {
+    /// The build for `platform`, if the publisher shared one.
+    pub fn build(&self, platform: Platform) -> Option<&ManifestFile> {
+        self.files
+            .iter()
+            .find(|file| file.platform == platform)
+            .map(|file| &file.file)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Mod {
     pub id: String,
@@ -60,6 +70,24 @@ pub struct AppFile {
 pub enum Platform {
     Linux,
     Windows,
+}
+
+impl Platform {
+    /// The platform this program was built for.
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::Windows => "Windows",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

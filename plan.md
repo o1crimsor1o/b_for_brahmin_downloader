@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.21.0** on `development`. The
+The workspace is at **0.22.0** on `development`. The
 companion B for Brahmin exporter is at **0.38.0** on its `development` branch. Linux has separate publisher and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
 Each variant also exposes CLI commands. See the
@@ -21,8 +21,8 @@ Each variant also exposes CLI commands. See the
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings with larger desktop input fields, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
 | Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, private catalog backup and restore in the CLI, GUI, and TUI, app publishing from the private catalog (`app-set`), in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI, TUI, and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Editing apps in the GUI and TUI |
-| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, recovery of interrupted installs, Installed and Update available marks, removal of files an update drops, and uninstalling single or unpublished mods | Multi-download queue, cached catalog, app downloads and updates |
-| Release verification | 0.21.0 workspace tests, formatting, Clippy (default, TUI-only, GUI-only, and Windows), and live publisher and downloader runs on a disposable share ([QA](docs/qa.md)). Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
+| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, recovery of interrupted installs, Installed and Update available marks, removal of files an update drops, uninstalling single or unpublished mods, a saved sequential download queue, a cached catalog shown at startup and offline, and app downloads and updates into an apps folder | Concurrent downloads and speed limits, self-update, first-run app bootstrap |
+| Release verification | 0.22.0 workspace tests (0.22.0 queue, apps, and cache not yet live-tested), 0.21.0, formatting, Clippy (default, TUI-only, GUI-only, and Windows), and live publisher and downloader runs on a disposable share ([QA](docs/qa.md)). Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
 
@@ -43,7 +43,8 @@ Priorities for upcoming releases, in order:
    and retry status; cancellation; verified staged files reused across
    restarts; and an install record that finishes interrupted installs.
    Available in 0.21.0: installed-version tracking, update cleanup, and
-   uninstalling. Remaining work is a multi-download queue.
+   uninstalling. Available in 0.22.0: a saved sequential download queue.
+   Remaining work is concurrent downloads and a speed limit.
    Transfers restart a file from its first byte because the public-link
    client has no ranged downloads.
 4. **Release readiness.** Verify install, launch, settings, keyboard navigation,
@@ -564,12 +565,12 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ## 6. Implementation phases
 
-| Phase | Status at 0.21.0 |
+| Phase | Status at 0.22.0 |
 | --- | --- |
 | 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, rollback, replace-upload storage use, and moves between the public and private folders passed. |
 | 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. The downloader uses the installed-state schema; the queue schema backs the interrupted-install record. |
 | 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, private backup and restore, and app publishing from the CLI. App editing in the GUI and TUI remains open. |
-| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, restart recovery, installed-state tracking with update cleanup, and uninstalling. App downloads and the planned Tauri workflow remain open. |
+| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, restart recovery, installed-state tracking with update cleanup, uninstalling, a saved download queue, a cached catalog, and app downloads. Self-update and the planned Tauri workflow remain open. |
 | 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
 
 

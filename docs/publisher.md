@@ -339,8 +339,9 @@ until you run `app-set` again.
 
 `brahmin-admin app-unshare admin_catalog.json <app-id>` removes the app from
 the public catalog at the next publish. Its builds stay on Drive until
-**Show remote** moves unreferenced files to Trash. The downloader does not
-install apps yet.
+**Show remote** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
+apps from their **Apps** tab. Editing apps in the publisher GUI and TUI is
+planned; use `app-set` for now.
 
 ```sh
 brahmin-admin-tui generate-json admin_catalog.json /path/to/mods
