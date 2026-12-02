@@ -50,17 +50,22 @@ pub async fn restore(destination: &Path, shared: &str, private: &str) -> Result<
 }
 
 fn private_catalog_path(shared: &str, private: &str) -> Result<String> {
+    ensure_outside_share(shared, private, CATALOG_FILENAME)?;
+    Ok(format!("{private}/{CATALOG_FILENAME}"))
+}
+
+pub fn ensure_outside_share(shared: &str, private: &str, filename: &str) -> Result<()> {
     let shared_key = drive_path(shared)?;
     let private_key = drive_path(private)?;
-    let destination = format!("{private_key}/{CATALOG_FILENAME}");
+    let destination = format!("{private_key}/{}", filename.to_lowercase());
     ensure!(
         destination != shared_key
             && !destination
                 .strip_prefix(&shared_key)
                 .is_some_and(|suffix| suffix.starts_with('/')),
-        "catalog backup must be outside the public share"
+        "private archive files must be outside the public share"
     );
-    Ok(format!("{private}/{CATALOG_FILENAME}"))
+    Ok(())
 }
 
 fn validate_catalog(catalog: &AdminCatalog) -> Result<()> {

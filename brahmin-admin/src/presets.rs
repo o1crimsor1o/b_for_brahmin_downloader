@@ -221,7 +221,7 @@ impl Editor {
     #[cfg(feature = "gui")]
     pub fn gui(&mut self, ui: &mut eframe::egui::Ui, catalog: &AdminCatalog) -> Result<()> {
         use eframe::egui;
-        ui.heading("Presets");
+        brahmin_core::presentation::gui_heading(ui, "Presets");
         let mut selected = self.selected;
         let id = self.id();
         let draft = self.draft.as_ref().context("Open Presets first.")?;
@@ -308,7 +308,7 @@ impl Editor {
                     ui.label("Add a preset to select its mods.");
                     return;
                 };
-                ui.heading("Preset mods");
+                brahmin_core::presentation::gui_heading(ui, "Preset mods");
                 let list = &self.draft.as_ref().expect("open editor").lists()[&id];
                 let mut toggled = None;
                 for (mod_id, entry) in &catalog.mods {
@@ -458,8 +458,8 @@ impl Editor {
         use brahmin_core::presentation::terminal_text;
         use ratatui::{
             layout::{Constraint, Layout},
-            style::{Color, Style},
-            widgets::{Block, List, Paragraph},
+            style::Style,
+            widgets::{List, Paragraph},
         };
         let Some(draft) = self.draft.as_ref() else {
             return "Esc Back";
@@ -473,7 +473,7 @@ impl Editor {
             };
             frame.render_widget(
                 Paragraph::new(terminal_text(&self.name)).block(
-                    Block::bordered()
+                    brahmin_core::presentation::tui_box()
                         .title(label)
                         .border_style(Style::new().fg(accent)),
                 ),
@@ -496,10 +496,10 @@ impl Editor {
             frame.render_stateful_widget(
                 List::new(rows)
                     .block(
-                        Block::bordered()
+                        brahmin_core::presentation::tui_box()
                             .title(format!("Pending preset changes · {}", changes.len())),
                     )
-                    .highlight_style(Style::new().fg(Color::Black).bg(accent)),
+                    .highlight_style(brahmin_core::presentation::tui_selected()),
                 area,
                 &mut self.tui.queue,
             );
@@ -510,7 +510,7 @@ impl Editor {
         let [presets, mods] =
             Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
                 .areas(panes);
-        let style = Style::new().fg(Color::Black).bg(accent);
+        let style = brahmin_core::presentation::tui_selected();
         let border = |focused| {
             if focused {
                 Style::new().fg(accent)
@@ -528,7 +528,7 @@ impl Editor {
         frame.render_stateful_widget(
             List::new(draft.lists().values().map(|list| terminal_text(&list.name)))
                 .block(
-                    Block::bordered()
+                    brahmin_core::presentation::tui_box()
                         .title("Presets")
                         .border_style(border(!self.tui.members_focused)),
                 )
@@ -554,7 +554,7 @@ impl Editor {
         frame.render_stateful_widget(
             List::new(entries)
                 .block(
-                    Block::bordered()
+                    brahmin_core::presentation::tui_box()
                         .title("Preset mods")
                         .border_style(border(self.tui.members_focused)),
                 )
@@ -568,8 +568,10 @@ impl Editor {
             .collect::<Vec<_>>()
             .join(" · ");
         frame.render_widget(
-            Paragraph::new(terminal_text(&summary))
-                .block(Block::bordered().title(format!("Pending changes · {}", changes.len()))),
+            Paragraph::new(terminal_text(&summary)).block(
+                brahmin_core::presentation::tui_box()
+                    .title(format!("Pending changes · {}", changes.len())),
+            ),
             queue,
         );
         "↑↓ Select    Tab Switch pane    Space Toggle mod\nA Add    N Rename    D Delete    X Discard all    Q Review    Esc Back"

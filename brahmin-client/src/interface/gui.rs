@@ -24,13 +24,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             ..Default::default()
         },
         Box::new(move |context| {
-            let mut visuals = egui::Visuals::dark();
-            let (r, g, b) = startup::CLASSIC_BACKGROUND;
-            visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
-            let (r, g, b) = startup::CLASSIC_ACCENT;
-            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 3, g / 3, b / 3);
-            visuals.hyperlink_color = egui::Color32::from_rgb(r, g, b);
-            context.egui_ctx.set_visuals(visuals);
+            presentation::gui_style(&context.egui_ctx);
             let logo = context.egui_ctx.load_texture(
                 "brahmin-logo",
                 egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
@@ -56,6 +50,10 @@ struct Application {
 }
 
 impl eframe::App for Application {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        presentation::gui_clear_color()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.browser.poll();
         let split_y = ui.available_rect_before_wrap().center().y;
@@ -74,10 +72,7 @@ impl eframe::App for Application {
             }
         }
 
-        ui.horizontal(|ui| {
-            ui.image((self.logo.id(), egui::vec2(42.0, 42.0)));
-            ui.heading("B-for-Brahmin Downloader");
-        });
+        presentation::gui_brand(ui, &self.logo, "Downloader");
         presentation::gui_navigation(
             ui,
             &mut self.screen,
@@ -152,7 +147,21 @@ impl eframe::App for Application {
                 {
                     self.browser.install(&mut self.screen);
                 }
+                if ui.button("Clear kept downloads…").clicked() {
+                    self.browser.request_clear_kept(&mut self.screen);
+                }
             });
+            if let Some(kept) = self.browser.clear_confirm {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Delete {kept}? Mods that use them download again."));
+                    if ui.button("Delete").clicked() {
+                        self.browser.confirm_clear_kept();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.browser.cancel_clear_kept();
+                    }
+                });
+            }
         });
         if self.browser.downloading() && ui.button("Cancel download").clicked() {
             self.browser.cancel_download();
@@ -174,7 +183,7 @@ impl eframe::App for Application {
                 ui.label(format!("Prerequisites: {:?}", entry.requires));
             }
         }
-        ui.separator();
+        presentation::gui_heading(ui, format!("Mod catalog · {}", self.browser.visible.len()));
         if !self.browser.busy() && self.browser.catalog.is_none() {
             ui.label("Add the folder Viewer link in Settings to see the list of mods.");
         }

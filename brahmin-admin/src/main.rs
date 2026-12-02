@@ -1,6 +1,7 @@
 mod backup;
 mod drive;
 mod extra;
+mod history;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod nexus_search;
 mod plan;
@@ -39,6 +40,8 @@ const HELP: &str = "Usage:
   brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root> [--dry-run]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
   brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp> [--dry-run]
+  brahmin-admin catalog-history
+  brahmin-admin rollback <catalog.json> <shared-drive-root> <saved-catalog-name> [--dry-run]
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
   brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
 
@@ -46,6 +49,11 @@ GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
 Publishing prints every planned write first. Add --dry-run to stop there.
+The public catalog follows the private catalog: unshared mods and deselected
+files are removed from it. Their files stay on Drive until moved to Trash.
+Before each publish, the outgoing public catalog is saved to the private
+archive. catalog-history lists saved catalogs and rollback republishes one.
+Set BRAHMIN_PRIVATE_DIR to change the private archive folder.
 
 In the GUI, choose Edit mod from the upload list. In the TUI, highlight
 a mod and press I or Enter. Save mod updates the private catalog.
@@ -58,7 +66,7 @@ Use Import profile (X in the TUI) to preview and apply a saved profile.
 On the CLI, --preset adds or updates a preset in saved load order.
 Import previews changes by default. Add --apply to save.
 Backup and restore use the authenticated Proton Drive CLI.
-The default backup directory is /my-files/Fallout76_Private_Archive.";
+The default private archive is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -166,24 +174,52 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        Some("catalog-history") => {
+            let [] = args else {
+                bail!("{HELP}");
+            };
+            let private = history::private_dir();
+            let names = history::list(&private).await?;
+            if names.is_empty() {
+                println!("No saved catalogs in {private}");
+            }
+            for name in names {
+                println!("{name}");
+            }
+        }
+        Some("rollback") => {
+            let (args, dry_run) = dry_run_flag(args);
+            let [catalog, shared, name] = args else {
+                bail!("{HELP}");
+            };
+            publish::rollback(
+                store::read_json(Path::new(catalog))?,
+                shared.to_str().context("shared root must be Unicode")?,
+                name.to_str()
+                    .context("saved catalog name must be Unicode")?,
+                dry_run,
+            )
+            .await?;
+        }
         Some(command @ ("backup" | "restore")) => {
             let (catalog, shared, private) = match args {
-                [catalog, shared] => (catalog, shared, backup::DEFAULT_PRIVATE_DIR),
+                [catalog, shared] => (catalog, shared, history::private_dir()),
                 [catalog, shared, private] => (
                     catalog,
                     shared,
                     private
                         .to_str()
-                        .context("private directory must be Unicode")?,
+                        .context("private directory must be Unicode")?
+                        .to_owned(),
                 ),
                 _ => bail!("{HELP}"),
             };
             let catalog = Path::new(catalog);
             let shared = shared.to_str().context("shared root must be Unicode")?;
             if command == "backup" {
-                backup::upload(catalog, shared, private).await?;
+                backup::upload(catalog, shared, &private).await?;
             } else {
-                backup::restore(catalog, shared, private).await?;
+                backup::restore(catalog, shared, &private).await?;
             }
         }
         _ => bail!("{HELP}"),

@@ -13,7 +13,7 @@ use brahmin_core::{
     share_settings::ShareAccess,
 };
 
-use crate::download::{self, InstallResult, Progress};
+use crate::download::{self, InstallResult, KeptDownloads, Progress};
 
 #[cfg(feature = "gui")]
 mod gui;
@@ -46,6 +46,10 @@ const HELP: &[(&str, &str)] = &[
         "Choose Refresh catalog (R) to fetch the latest published presets and mods. The status reports whether the catalog changed. If the check fails, you can still browse the last loaded catalog.",
     ),
     (
+        "Pause, cancel, and free space",
+        "Choose Cancel download (C) to stop. Files that finished downloading and verifying are kept and reused by the next download. Choose Clear kept downloads (K) to delete them and free disk space. Clearing is refused while an interrupted install still needs them.",
+    ),
+    (
         "If the catalog or download fails",
         "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher.",
     ),
@@ -62,6 +66,7 @@ pub struct Browser {
     status: String,
     pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
     progress: Option<Arc<Progress>>,
+    clear_confirm: Option<KeptDownloads>,
 }
 
 enum Outcome {
@@ -82,6 +87,7 @@ impl Browser {
             status: "Open Settings to add a Proton Drive Viewer link.".into(),
             pending: None,
             progress: None,
+            clear_confirm: None,
         };
         if !browser.access.link.is_empty() {
             browser.refresh();
@@ -151,6 +157,54 @@ impl Browser {
             Err(error) => self
                 .errors
                 .record("Check interrupted installs", &error, &self.access),
+        }
+    }
+
+    fn request_clear_kept(&mut self, screen: &mut Screen) {
+        if self.busy() {
+            return;
+        }
+        let Some(root) = self.root.clone().filter(|path| path.is_dir()) else {
+            let error =
+                anyhow::anyhow!("Open Settings → Mods directory and choose an existing folder.");
+            self.status = self
+                .errors
+                .record("Clear kept downloads", &error, &self.access);
+            *screen = self.settings();
+            return;
+        };
+        match download::kept_downloads(&root) {
+            Ok(kept) if kept.files == 0 => self.status = "No kept downloads to clear".into(),
+            Ok(kept) => {
+                self.status = format!("Delete {kept}? Mods that use them download again.");
+                self.clear_confirm = Some(kept);
+            }
+            Err(error) => {
+                self.status = self
+                    .errors
+                    .record("Clear kept downloads", &error, &self.access);
+            }
+        }
+    }
+
+    fn confirm_clear_kept(&mut self) {
+        if self.clear_confirm.take().is_none() {
+            return;
+        }
+        let Some(root) = &self.root else {
+            return;
+        };
+        self.status = match download::clear_kept_downloads(root) {
+            Ok(cleared) => format!("Deleted {cleared}"),
+            Err(error) => self
+                .errors
+                .record("Clear kept downloads", &error, &self.access),
+        };
+    }
+
+    fn cancel_clear_kept(&mut self) {
+        if self.clear_confirm.take().is_some() {
+            self.status = "Kept downloads were not changed".into();
         }
     }
 
@@ -400,6 +454,7 @@ mod tests {
             status: String::new(),
             pending: None,
             progress: None,
+            clear_confirm: None,
         };
         let mut catalog: Manifest = serde_json::from_value(serde_json::json!({
             "schema_version": 1,

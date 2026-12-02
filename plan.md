@@ -11,7 +11,7 @@
 
 ## Current status
 
-The workspace is at **0.18.0** on `development`. The
+The workspace is at **0.19.0** on `development`. The
 companion B for Brahmin exporter is at **0.37.0** (commit `af9f9fe` on its
 `development` branch). Linux has separate publisher and downloader GUI and
 TUI executables. Windows has separate downloader GUI and TUI executables.
@@ -21,8 +21,8 @@ Each variant also exposes CLI commands. See the
 | Area | Available now | Open work |
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings with larger desktop input fields, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file trash, and a binding publish preview in the GUI, TUI, and CLI (`--dry-run`) | Routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
-| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts, and recovery of interrupted installs | Installed-version tracking, multi-download queue, cached catalog, app downloads and updates |
+| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI, TUI, and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Backup controls in the UI, app publishing |
+| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, and recovery of interrupted installs | Installed-version tracking, multi-download queue, cached catalog, app downloads and updates |
 | Release verification | 0.17.0 workspace tests, formatting, Clippy, and a Linux TUI profile round trip. Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
@@ -32,14 +32,14 @@ Priorities for upcoming releases, in order:
    credentials stay in `BRAHMIN_SHARE_URL` and `BRAHMIN_SHARE_PASSWORD`; an OS
    credential store is not planned. Remaining work is to remember ordinary
    settings across launches.
-2. **Catalog maintenance.** The publish preview (0.18.0) lists every public
-   write before it runs and refuses to publish if the share, the published
-   JSON, or the private catalog changed since the preview.
-   Design replacement and unpublishing around versioned remote paths so the
-   active manifest can keep pointing at verified files during publication.
-   Define how to retire old blobs and recover a previous manifest. Continue
-   treating an item already published as public until a remote operation
-   removes access to it.
+2. **Catalog maintenance.** Available in 0.19.0: the publish preview lists
+   every public write and refuses stale plans. The public catalog follows the
+   private catalog. New and changed files upload to `mods/<sha256>/<filename>`,
+   so the live catalog keeps pointing at verified files during publication.
+   Removed and replaced files stay on Drive until **Show remote** moves
+   unreferenced files to Trash. The outgoing catalog is saved to the private
+   archive before each publish, and **Roll back** republishes a saved one.
+   Files remain public until a remote operation removes them.
 3. **Long-transfer recovery.** Available in 0.18.0: bytes transferred, rate,
    and retry status; cancellation; verified staged files reused across
    restarts; and an install record that finishes interrupted installs.
@@ -152,7 +152,7 @@ This file lives at the root of the shared Proton Drive folder alongside the uplo
 
 * **Published-Only Filtering:** `fallout76_mods_versions.json` **must only contain shared/enabled mods and apps**. Any mod marked as "not shared" in the Admin Console must be **omitted completely** from this file (tracked only in the Publisher App's master catalog, `admin_catalog.json`).
 
-* **Relative Path Lookup:** Every file entry specifies its `filename` (destination path relative to the B-for-Brahmin mod folder, using `/` slashes) and its relative `path` inside the shared Proton Drive folder (e.g., `"mods/named.ba2"`) so the Client App can pull individual subfiles from the single shared folder link without per-file share URLs.
+* **Relative Path Lookup:** Every file entry specifies its `filename` (destination path relative to the B-for-Brahmin mod folder, using `/` slashes) and its relative `path` inside the shared Proton Drive folder (e.g., `"mods/named.ba2"`) so the Client App can pull individual subfiles from the single shared folder link without per-file share URLs. Since 0.19.0 the publisher writes new and changed files to `mods/<sha256>/<filename>`. A changed file therefore never reuses a path the live manifest references, and clients must treat `path` as opaque.
 
 * **No Cross-Mod Filename Collisions:** Every published file destination (`filename`) across all active mods in `fallout76_mods_versions.json` **must be unique (case-insensitively)** so mods cannot overwrite each other on Windows NTFS or break during orphan cleanup.
 
@@ -564,11 +564,11 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ## 6. Implementation phases
 
-| Phase | Status at 0.18.0 |
+| Phase | Status at 0.19.0 |
 | --- | --- |
 | 0. Proton Drive spike | Probe implemented. Live anonymous listing and verified downloads passed. Authenticated replacement, quota, and move checks remain open. |
 | 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
-| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, initial and additive publishing, preset updates, and a publish preview. Routine replacement and unpublishing, and GUI backup controls remain open. |
+| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, and rollback. GUI backup controls and app publishing remain open. |
 | 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |
 | 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
 

@@ -145,8 +145,14 @@ because of a crash or power loss, the next download finishes the recorded
 install from the verified copies before starting new work. It does not need
 the network to do this. The GUI and TUI report an unfinished install when
 they open. A verified copy that is not installed stays in `verified/` until
-a download uses it. To reclaim the space, delete `.staging/verified/` while
-no downloader is running.
+a download uses it.
+
+To free that space, choose **Clear kept downloads…** in the GUI or press
+**K** in the TUI. The confirmation shows how many files and bytes will be
+deleted. On the CLI, run `brahmin-client clear-kept [--mods-dir <directory>]`.
+Clearing is refused while `download_queue.json` records an interrupted
+install, because that install still needs the files. Mods that used the
+deleted copies download them again.
 
 The GUI and TUI cover catalog browsing and single-bundle downloads. The
 Tauri desktop workflow, application downloads, persistent queue, and

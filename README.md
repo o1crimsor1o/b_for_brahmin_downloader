@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.18.0**.
+Current workspace version **0.19.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -10,6 +10,9 @@ The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
 catalog import, an upload list for mods and standalone files, public JSON
 generation, publishing, and private backup and restore. Both platforms offer
 separate GUI and TUI downloader builds with CLI commands. Both download verified mod files from the public catalog.
+The publisher and downloader use the Brahmin look shared by every B for Brahmin
+app: aubergine panels, a pink selection bar, titled and outlined boxes, and
+large, high-contrast text. [Family look](docs/core.md#brahmin-family-look)
 
 Two animated Brahmins walk across the full-width status bar in the desktop
 and terminal interfaces. Open **About** in the desktop interface or press
@@ -59,12 +62,20 @@ the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
 
 **Upload & publish** shows a preview of every public write before anything
 is uploaded. On the CLI, add `--dry-run` to `publish` to print it and stop.
-[Publish preview](docs/publisher.md#select-generate-and-publish)
+The public catalog follows the private catalog. Changed files upload to new
+content-addressed paths, and unshared mods are removed from the catalog. Old
+files stay on Drive until **Show remote** moves them to Trash. Each publish
+first saves the outgoing catalog privately, and **Roll back…** (**B** in the
+terminal) republishes a saved one.
+[Publish preview](docs/publisher.md#select-generate-and-publish) ·
+[Update and remove mods](docs/publisher.md#update-and-remove-published-mods) ·
+[Roll back](docs/publisher.md#roll-back-the-public-catalog)
 
 Downloads show progress and transfer rate, retry failed transfers, and can
 be cancelled with **Cancel download** (**C** in the terminal). Verified files
 are kept for the next attempt, and an install interrupted while moving files
-into place finishes on the next download.
+into place finishes on the next download. **Clear kept downloads** (**K**
+in the terminal) deletes those kept copies to free disk space.
 [Progress and recovery](docs/downloader.md#progress-retries-and-cancellation)
 
 ## Search for Nexus Mods links

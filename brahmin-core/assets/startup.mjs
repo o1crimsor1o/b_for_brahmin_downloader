@@ -22,11 +22,11 @@ const markup = `
       place-content: center;
       min-height: 100%;
       text-align: center;
-      color: var(--text, #e6e6e6);
-      background: var(--background, #0c1218);
-      --brahmin-ink: var(--background, #0c1218);
-      --brahmin-coat: var(--primary, #3fdcb0);
-      --brahmin-accent: var(--accent, #3fdcb0);
+      color: var(--text, #f7e8ec);
+      background: var(--background, #191216);
+      --brahmin-ink: var(--background, #191216);
+      --brahmin-coat: var(--primary, #f4a3be);
+      --brahmin-accent: var(--accent, #f4a3be);
       opacity: 1;
       transition: opacity 160ms ease;
     }

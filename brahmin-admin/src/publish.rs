@@ -15,7 +15,7 @@ use brahmin_core::{
     size::format_bytes,
 };
 
-use crate::{drive::CliBackend, drive_path, extra, plan, snapshot::VerifiedSnapshot};
+use crate::{drive::CliBackend, drive_path, extra, history, plan, snapshot::VerifiedSnapshot};
 
 /// Every public write a publish will make, computed without writing anything.
 pub struct PublishPlan {
@@ -26,12 +26,20 @@ pub struct PublishPlan {
     /// The share listing the plan was built against. Preset-only plans skip the
     /// full share walk and rely on the manifest hash instead.
     remote_paths: Option<BTreeSet<String>>,
-    baseline_hash: Option<String>,
+    baseline: Option<Baseline>,
     manifest: Manifest,
     verify: Vec<ManifestFile>,
     uploads: Vec<PlannedUpload>,
     extras: Vec<extra::Upload>,
     pub lines: Vec<String>,
+}
+
+/// The live public catalog the plan replaces. It is saved privately before
+/// publishing so it can be restored.
+struct Baseline {
+    manifest: Manifest,
+    hash: String,
+    bytes: Vec<u8>,
 }
 
 struct PlannedUpload {
@@ -70,12 +78,43 @@ pub async fn preview(
     }
 }
 
+/// Plans republishing a saved catalog. Every file it references must still be on Drive.
+pub async fn preview_rollback(
+    catalog: AdminCatalog,
+    shared_root: &str,
+    access: &ShareAccess,
+    saved_name: &str,
+) -> Result<PublishPlan> {
+    let saved = history::load(&history::private_dir(), saved_name).await?;
+    let (backend, _) = verified_destination(shared_root, access).await?;
+    plan_rollback(
+        &backend,
+        catalog,
+        shared_root,
+        &access.link,
+        saved_name,
+        saved,
+        &crate::selection::timestamp()?,
+    )
+    .await
+}
+
 pub async fn execute(plan: &PublishPlan, access: &ShareAccess) -> Result<()> {
     ensure!(
         access.link == plan.share_url,
         "The Viewer link changed after the preview. Preview again before publishing."
     );
     let (backend, verified_root) = verified_destination(&plan.destination, access).await?;
+    if let Some(baseline) = &plan.baseline {
+        history::save(
+            &history::private_dir(),
+            &plan.destination,
+            &baseline.manifest.last_updated,
+            &baseline.bytes,
+        )
+        .await
+        .context("Saving the current public catalog to the private archive before publishing. Create the folder or set BRAHMIN_PRIVATE_DIR")?;
+    }
     apply(&backend, plan, &verified_root).await
 }
 
@@ -112,6 +151,17 @@ pub async fn selected(
     run_cli(&plan, &access, dry_run).await
 }
 
+pub async fn rollback(
+    catalog: AdminCatalog,
+    shared_root: &str,
+    saved_name: &str,
+    dry_run: bool,
+) -> Result<()> {
+    let access = cli_share_access()?;
+    let plan = preview_rollback(catalog, shared_root, &access, saved_name).await?;
+    run_cli(&plan, &access, dry_run).await
+}
+
 async fn run_cli(plan: &PublishPlan, access: &ShareAccess, dry_run: bool) -> Result<()> {
     for line in &plan.lines {
         println!("{line}");
@@ -145,10 +195,10 @@ async fn plan_presets(
     link: &str,
 ) -> Result<PublishPlan> {
     catalog.validate_mod_lists()?;
-    let (previous, hash) = read_public_manifest(backend, link)
+    let baseline = read_baseline(backend, link)
         .await
         .context("Preset-only publishing needs an existing public catalog. To publish a new catalog, include selected files.")?;
-    let mut manifest = previous.clone();
+    let mut manifest = baseline.manifest.clone();
     let public_ids = manifest
         .mods
         .iter()
@@ -164,14 +214,21 @@ async fn plan_presets(
     manifest.presets = presets;
     manifest.last_updated = crate::selection::timestamp()?;
     manifest.validate()?;
-    let lines = summarize(destination, Some(&previous), &manifest, &[], &[], &[]);
+    let lines = summarize(
+        destination,
+        Some(&baseline.manifest),
+        &manifest,
+        &[],
+        &[],
+        &[],
+    );
     Ok(PublishPlan {
         #[cfg(any(feature = "gui", feature = "tui"))]
         catalog,
         destination: destination.to_owned(),
         share_url: link.to_owned(),
         remote_paths: None,
-        baseline_hash: Some(hash),
+        baseline: Some(baseline),
         manifest,
         verify: Vec::new(),
         uploads: Vec::new(),
@@ -196,7 +253,19 @@ async fn plan_files(
     let root = mods_root
         .canonicalize()
         .context("opening local mods root")?;
-    let (mut manifest, _) = plan::prepare(&catalog, None)?;
+    let remote_paths: BTreeSet<String> = backend
+        .list_shared_folder(share_url)
+        .await?
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    let baseline = if append && remote_paths.contains(MANIFEST_FILENAME) {
+        Some(read_baseline(backend, share_url).await?)
+    } else {
+        None
+    };
+    let previous = baseline.as_ref().map(|baseline| &baseline.manifest);
+    let mut manifest = plan::prepare(&catalog, previous)?;
     let extras = extra::prepare(&catalog, mods_root)?;
     ensure!(
         !manifest.mods.is_empty() || !extras.is_empty(),
@@ -205,24 +274,13 @@ async fn plan_files(
     manifest.last_updated = last_updated.to_owned();
     plan::validate_sources(&catalog, &manifest, &root)?;
 
-    let files: Vec<_> = manifest
+    let expected: BTreeSet<_> = manifest
         .mods
         .iter()
-        .flat_map(|entry| entry.files.iter().map(|file| (entry.id.as_str(), file)))
-        .collect();
-    let expected: BTreeSet<_> = files
-        .iter()
-        .map(|(_, file)| file.path.as_str())
+        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
         .chain(extras.iter().map(|file| file.remote_path.as_str()))
         .collect();
-    let remote_paths: BTreeSet<String> = backend
-        .list_shared_folder(share_url)
-        .await?
-        .into_iter()
-        .map(|entry| entry.path)
-        .collect();
-    let baseline = if append && remote_paths.contains(MANIFEST_FILENAME) {
-        let (previous, hash) = read_public_manifest(backend, share_url).await?;
+    if previous.is_some() {
         validate_destinations(
             remote_paths
                 .iter()
@@ -231,7 +289,6 @@ async fn plan_files(
                 .map(|path| ("current share", path))
                 .chain(expected.iter().map(|path| ("selected files", *path))),
         )?;
-        Some((previous, hash))
     } else {
         for path in &remote_paths {
             ensure!(
@@ -239,46 +296,107 @@ async fn plan_files(
                 "publishing without an existing manifest requires a fresh share; found {path:?}"
             );
         }
-        None
-    };
-    let merged = baseline
-        .as_ref()
-        .map(|(previous, _)| merge_additions(&manifest, previous))
-        .transpose()?;
+    }
 
+    let published: BTreeSet<&str> = previous
+        .iter()
+        .flat_map(|previous| &previous.mods)
+        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .collect();
     let mut verify = Vec::new();
     let mut uploads = Vec::new();
-    for (id, file) in files {
-        if remote_paths.contains(&file.path) {
-            verify.push(file.clone());
-        } else {
-            uploads.push(PlannedUpload {
-                source: root.join(plan::source_path(&catalog, id, &file.filename)?),
-                file: file.clone(),
-            });
+    for entry in &manifest.mods {
+        for file in &entry.files {
+            if published.contains(file.path.as_str()) {
+                continue;
+            }
+            if remote_paths.contains(&file.path) {
+                verify.push(file.clone());
+            } else {
+                uploads.push(PlannedUpload {
+                    source: root.join(plan::source_path(&catalog, &entry.id, &file.filename)?),
+                    file: file.clone(),
+                });
+            }
         }
     }
-    let (previous, baseline_hash) = baseline.unzip();
-    let manifest = merged.unwrap_or(manifest);
-    let lines = summarize(
-        destination,
-        previous.as_ref(),
-        &manifest,
-        &uploads,
-        &verify,
-        &extras,
-    );
+    let lines = summarize(destination, previous, &manifest, &uploads, &verify, &extras);
     Ok(PublishPlan {
         #[cfg(any(feature = "gui", feature = "tui"))]
         catalog,
         destination: destination.to_owned(),
         share_url: share_url.to_owned(),
         remote_paths: Some(remote_paths),
-        baseline_hash,
+        baseline,
         manifest,
         verify,
         uploads,
         extras,
+        lines,
+    })
+}
+
+async fn plan_rollback(
+    backend: &impl ProtonBackend,
+    #[cfg_attr(not(any(feature = "gui", feature = "tui")), allow(unused_variables))]
+    catalog: AdminCatalog,
+    destination: &str,
+    share_url: &str,
+    saved_name: &str,
+    mut saved: Manifest,
+    last_updated: &str,
+) -> Result<PublishPlan> {
+    let remote_paths: BTreeSet<String> = backend
+        .list_shared_folder(share_url)
+        .await?
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    let missing: Vec<_> = saved
+        .mods
+        .iter()
+        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .chain(
+            saved
+                .apps
+                .iter()
+                .flat_map(|app| app.files.iter().map(|file| file.file.path.as_str())),
+        )
+        .filter(|path| !remote_paths.contains(*path))
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "The saved catalog references files that are no longer on Drive, for example {:?}. Restore them from Proton Drive Trash first.",
+        missing.iter().take(3).collect::<Vec<_>>()
+    );
+    let baseline = read_baseline(backend, share_url)
+        .await
+        .context("Rolling back needs an existing public catalog")?;
+    let saved_on = saved.last_updated.clone();
+    saved.last_updated = last_updated.to_owned();
+    saved.validate()?;
+    let mut lines = vec![format!(
+        "Roll back to the catalog published {saved_on} ({saved_name})"
+    )];
+    lines.extend(summarize(
+        destination,
+        Some(&baseline.manifest),
+        &saved,
+        &[],
+        &[],
+        &[],
+    ));
+    Ok(PublishPlan {
+        #[cfg(any(feature = "gui", feature = "tui"))]
+        catalog,
+        destination: destination.to_owned(),
+        share_url: share_url.to_owned(),
+        remote_paths: Some(remote_paths),
+        baseline: Some(baseline),
+        manifest: saved,
+        verify: Vec::new(),
+        uploads: Vec::new(),
+        extras: Vec::new(),
         lines,
     })
 }
@@ -347,7 +465,9 @@ async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &s
         shared_root,
         share_url,
         &plan.manifest,
-        plan.baseline_hash.as_deref(),
+        plan.baseline
+            .as_ref()
+            .map(|baseline| baseline.hash.as_str()),
     )
     .await
 }
@@ -399,28 +519,69 @@ fn summarize(
             )),
         }
     }
+    for old in before.values() {
+        if !manifest.mods.iter().any(|entry| entry.id == old.id) {
+            mod_lines.push(format!("  Remove {} {}", old.name, old.version));
+        }
+    }
     lines.push(format!(
         "Mods · {} changed · {unchanged} unchanged",
         mod_lines.len()
     ));
+    mod_lines.sort();
     lines.append(&mut mod_lines);
 
+    let published = previous.map(plan::published_files).unwrap_or_default();
     let upload_bytes = uploads.iter().fold(0_u64, |total, upload| {
         total.saturating_add(upload.file.size_bytes)
     });
     lines.push(format!(
-        "Files · upload {} ({}) · re-verify {} already on Drive",
+        "Files · upload {} ({}) · verify {} already on Drive",
         uploads.len(),
         format_bytes(upload_bytes),
         verify.len()
     ));
+    let replaced: BTreeSet<&str> = manifest
+        .mods
+        .iter()
+        .flat_map(|entry| {
+            entry.files.iter().filter_map(|file| {
+                published
+                    .get(&(entry.id.as_str(), file.filename.as_str()))
+                    .filter(|old| old.path != file.path)
+                    .map(|_| file.path.as_str())
+            })
+        })
+        .collect();
     lines.extend(uploads.iter().map(|upload| {
+        let action = if replaced.contains(upload.file.path.as_str()) {
+            "Replace"
+        } else {
+            "Upload"
+        };
         format!(
-            "  Upload {} · {}",
+            "  {action} {} · {}",
             upload.file.path,
             format_bytes(upload.file.size_bytes)
         )
     }));
+    let kept: BTreeSet<&str> = manifest
+        .mods
+        .iter()
+        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .collect();
+    let retired: BTreeSet<&str> = published
+        .values()
+        .map(|file| file.path.as_str())
+        .filter(|path| !kept.contains(path))
+        .collect();
+    if !retired.is_empty() {
+        lines.push(format!(
+            "No longer in the catalog · {} files stay on Drive until you move them to Trash",
+            retired.len()
+        ));
+        lines.extend(retired.iter().map(|path| format!("  {path}")));
+    }
     if !extras.is_empty() {
         lines.push(format!("Extra files · verify or upload {}", extras.len()));
         lines.extend(
@@ -497,10 +658,16 @@ async fn write_public_manifest(
     Ok(())
 }
 
+#[cfg(any(feature = "gui", feature = "tui"))]
 pub(crate) async fn read_public_manifest(
     backend: &impl ProtonBackend,
     url: &str,
 ) -> Result<(Manifest, String)> {
+    let baseline = read_baseline(backend, url).await?;
+    Ok((baseline.manifest, baseline.hash))
+}
+
+async fn read_baseline(backend: &impl ProtonBackend, url: &str) -> Result<Baseline> {
     let mut bytes = Vec::new();
     let mut remaining: usize = 16 * 1024 * 1024;
     let mut limit = |size: usize| {
@@ -517,44 +684,11 @@ pub(crate) async fn read_public_manifest(
         serde_json::from_slice(&bytes).context("reading the published manifest")?;
     manifest.validate()?;
     plan::validate_remote_paths(&manifest)?;
-    Ok((manifest, hash))
-}
-
-fn merge_additions(selected: &Manifest, previous: &Manifest) -> Result<Manifest> {
-    let mut merged = previous.clone();
-    merged.last_updated.clone_from(&selected.last_updated);
-    merged.presets.clone_from(&selected.presets);
-    plan::retain_legacy_presets(&mut merged.presets, &previous.presets);
-    for entry in &selected.mods {
-        if let Some(old) = merged.mods.iter_mut().find(|old| old.id == entry.id) {
-            let mut updated = entry.clone();
-            for old_file in &old.files {
-                if let Some(file) = entry
-                    .files
-                    .iter()
-                    .find(|file| file.path.eq_ignore_ascii_case(&old_file.path))
-                {
-                    ensure!(
-                        file.filename == old_file.filename
-                            && file.path == old_file.path
-                            && file.size_bytes == old_file.size_bytes
-                            && file.sha256.eq_ignore_ascii_case(&old_file.sha256),
-                        "published mod {:?} has changed file {:?}; file replacement is not supported",
-                        entry.id,
-                        old_file.path,
-                    );
-                } else {
-                    updated.files.push(old_file.clone());
-                }
-            }
-            *old = updated;
-        } else {
-            merged.mods.push(entry.clone());
-        }
-    }
-    merged.validate()?;
-    plan::validate_remote_paths(&merged)?;
-    Ok(merged)
+    Ok(Baseline {
+        manifest,
+        hash,
+        bytes,
+    })
 }
 
 pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
@@ -677,6 +811,7 @@ mod tests {
         files: RefCell<BTreeMap<String, Vec<u8>>>,
         fail_upload: RefCell<Option<String>>,
         uploads: RefCell<Vec<String>>,
+        downloads: RefCell<Vec<String>>,
     }
 
     impl ProtonBackend for FakeDrive {
@@ -700,6 +835,7 @@ mod tests {
             writer: &mut dyn Write,
             _: Option<&mut RateLimiter<'_>>,
         ) -> Result<()> {
+            self.downloads.borrow_mut().push(path.to_owned());
             writer.write_all(self.files.borrow().get(path).context("missing file")?)?;
             Ok(())
         }
@@ -829,8 +965,9 @@ mod tests {
         assert!(text.contains("Nothing has been written yet."));
         assert!(text.contains("New public catalog"));
         assert!(text.contains("New Solo 1.0.0 · 1 files"));
-        assert!(text.contains("Files · upload 1 (4 B) · re-verify 0 already on Drive"));
-        assert!(text.contains("Upload mods/solo.ba2 · 4 B"));
+        assert!(text.contains("Files · upload 1 (4 B) · verify 0 already on Drive"));
+        let (sha256, _) = hash_reader(&b"solo"[..])?;
+        assert!(text.contains(&format!("Upload mods/{sha256}/solo.ba2 · 4 B")));
         assert!(text.contains("New preset Rotation (1 mods)"));
         Ok(())
     }
@@ -894,25 +1031,57 @@ mod tests {
         Ok(())
     }
 
+    fn catalog_file(root: &Path, name: &str, contents: &[u8]) -> Result<CatalogFile> {
+        let path = root.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, contents)?;
+        let (sha256, size_bytes) = hash_reader(contents)?;
+        Ok(CatalogFile {
+            source: None,
+            sha256,
+            size_bytes,
+            upload: true,
+            update_policy: UpdatePolicy::Overwrite,
+        })
+    }
+
+    fn catalog_mod(name: &str, files: BTreeMap<String, CatalogFile>) -> CatalogMod {
+        CatalogMod {
+            name: name.to_owned(),
+            version: Some("1.0.0".to_owned()),
+            nexus_url: None,
+            author: None,
+            notes: None,
+            shared: true,
+            nsfw: None,
+            presets: Vec::new(),
+            tags: Vec::new(),
+            requires: Vec::new(),
+            load_order: None,
+            ini_list: None,
+            files,
+        }
+    }
+
+    fn published(drive: &FakeDrive) -> Result<Manifest> {
+        Ok(serde_json::from_slice(
+            &drive.files.borrow()[MANIFEST_FILENAME],
+        )?)
+    }
+
     #[tokio::test]
     async fn retries_an_incomplete_bundle_and_uploads_the_manifest_last() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut files = BTreeMap::new();
-        std::fs::create_dir(root.path().join("library"))?;
-        for (filename, source) in [("test.ba2", None), ("test.ini", Some("library/local.ini"))] {
-            std::fs::write(root.path().join(source.unwrap_or(filename)), filename)?;
-            let (sha256, size_bytes) = hash_reader(filename.as_bytes())?;
-            files.insert(
-                filename.to_owned(),
-                CatalogFile {
-                    source: source.map(str::to_owned),
-                    sha256,
-                    size_bytes,
-                    upload: true,
-                    update_policy: UpdatePolicy::Overwrite,
-                },
-            );
-        }
+        files.insert(
+            "test.ba2".to_owned(),
+            catalog_file(root.path(), "test.ba2", b"test.ba2")?,
+        );
+        let mut config = catalog_file(root.path(), "library/local.ini", b"test.ini")?;
+        config.source = Some("library/local.ini".into());
+        files.insert("test.ini".to_owned(), config);
         let mut catalog = AdminCatalog {
             schema_version: 1,
             extra_files: BTreeMap::new(),
@@ -924,30 +1093,16 @@ mod tests {
                     mod_ids: vec!["private".into(), "test".into()],
                 },
             )]),
-            mods: BTreeMap::from([(
-                "test".to_owned(),
-                CatalogMod {
-                    name: "Test".to_owned(),
-                    version: Some("1.0.0".to_owned()),
-                    nexus_url: None,
-                    author: None,
-                    notes: None,
-                    shared: true,
-                    nsfw: None,
-                    presets: Vec::new(),
-                    tags: Vec::new(),
-                    requires: Vec::new(),
-                    load_order: None,
-                    ini_list: None,
-                    files,
-                },
-            )]),
+            mods: BTreeMap::from([("test".to_owned(), catalog_mod("Test", files))]),
         };
         let mut private = catalog.mods["test"].clone();
         private.shared = false;
         catalog.mods.insert("private".into(), private);
+        let ba2 = plan::remote_path(&catalog.mods["test"].files["test.ba2"].sha256, "test.ba2");
+        let ini = plan::remote_path(&catalog.mods["test"].files["test.ini"].sha256, "test.ini");
+
         let drive = FakeDrive::default();
-        drive.fail_upload.replace(Some("mods/test.ini".to_owned()));
+        drive.fail_upload.replace(Some(ini.clone()));
         let publish_test = || {
             publish(
                 &drive,
@@ -966,12 +1121,12 @@ mod tests {
         publish_test().await?;
         assert_eq!(
             *drive.uploads.borrow(),
-            ["mods/test.ba2", "mods/test.ini", MANIFEST_FILENAME]
+            [ba2.as_str(), ini.as_str(), MANIFEST_FILENAME]
         );
-        let remote_manifest: Manifest =
-            serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
+        let remote_manifest = published(&drive)?;
+        assert_eq!(remote_manifest.mods.len(), 1);
         assert_eq!(remote_manifest.mods[0].files.len(), 2);
-        assert_eq!(drive.files.borrow()["mods/test.ini"], b"test.ini");
+        assert_eq!(drive.files.borrow()[&ini], b"test.ini");
         assert_eq!(
             remote_manifest.presets[1].mod_ids,
             Some(vec!["test".into()])
@@ -983,39 +1138,180 @@ mod tests {
         );
         assert!(publish_test().await.is_err());
         assert_eq!(drive.uploads.borrow().len(), 3);
+        Ok(())
+    }
 
-        let mut additions = catalog.clone();
-        let mut entry = additions
-            .mods
-            .remove("test")
-            .context("missing fixture mod")?;
-        entry.files.clear();
-        let added = "bonus.ba2";
-        std::fs::write(root.path().join(added), added)?;
-        let (sha256, size_bytes) = hash_reader(added.as_bytes())?;
-        entry.files.insert(
-            added.to_owned(),
-            CatalogFile {
-                source: None,
-                sha256,
-                size_bytes,
-                upload: true,
-                update_policy: UpdatePolicy::Overwrite,
-            },
-        );
-        additions.mods.insert("bonus".to_owned(), entry);
-        additions.mod_lists.clear();
-        additions.mod_lists.insert(
-            "featured".into(),
-            ModList {
-                name: "Featured".into(),
-                description: None,
-                mod_ids: vec!["bonus".into()],
-            },
-        );
+    #[tokio::test]
+    async fn replaces_changed_files_at_new_paths_and_removes_unshared_mods() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut catalog = AdminCatalog {
+            schema_version: 1,
+            extra_files: BTreeMap::new(),
+            mod_lists: BTreeMap::new(),
+            mods: BTreeMap::from([
+                (
+                    "keep".to_owned(),
+                    catalog_mod(
+                        "Keep",
+                        BTreeMap::from([(
+                            "keep.ba2".to_owned(),
+                            catalog_file(root.path(), "keep.ba2", b"v1")?,
+                        )]),
+                    ),
+                ),
+                (
+                    "gone".to_owned(),
+                    catalog_mod(
+                        "Gone",
+                        BTreeMap::from([(
+                            "gone.ba2".to_owned(),
+                            catalog_file(root.path(), "gone.ba2", b"gone")?,
+                        )]),
+                    ),
+                ),
+            ]),
+        };
+        let drive = FakeDrive::default();
+        let shared = "/my-files/Test";
         publish(
             &drive,
-            &additions,
+            &catalog,
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-01T00:00:00Z",
+            true,
+        )
+        .await?;
+        let first = published(&drive)?;
+        let old_keep = first
+            .mods
+            .iter()
+            .find(|entry| entry.id == "keep")
+            .context("keep")?
+            .files[0]
+            .path
+            .clone();
+        let gone_path = first
+            .mods
+            .iter()
+            .find(|entry| entry.id == "gone")
+            .context("gone")?
+            .files[0]
+            .path
+            .clone();
+
+        drive.downloads.borrow_mut().clear();
+        drive.uploads.borrow_mut().clear();
+        publish(
+            &drive,
+            &catalog,
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-01T01:00:00Z",
+            true,
+        )
+        .await?;
+        assert_eq!(*drive.uploads.borrow(), [MANIFEST_FILENAME]);
+        assert!(
+            drive
+                .downloads
+                .borrow()
+                .iter()
+                .all(|path| path == MANIFEST_FILENAME),
+            "unchanged published files are not downloaded again"
+        );
+
+        catalog.mods.get_mut("keep").context("keep")?.files.insert(
+            "keep.ba2".to_owned(),
+            catalog_file(root.path(), "keep.ba2", b"v2")?,
+        );
+        catalog.mods.get_mut("gone").context("gone")?.shared = false;
+        let plan = plan_files(
+            &drive,
+            catalog.clone(),
+            root.path(),
+            shared,
+            "viewer",
+            "2026-12-01T02:00:00Z",
+            true,
+        )
+        .await?;
+        let text = plan.lines.join("\n");
+        let new_keep =
+            plan::remote_path(&catalog.mods["keep"].files["keep.ba2"].sha256, "keep.ba2");
+        assert!(text.contains(&format!("Replace {new_keep}")));
+        assert!(text.contains("Remove Gone 1.0.0"));
+        assert!(text.contains("No longer in the catalog · 2 files stay on Drive"));
+        drive.uploads.borrow_mut().clear();
+        apply(&drive, &plan, shared).await?;
+        assert_eq!(
+            *drive.uploads.borrow(),
+            [new_keep.as_str(), MANIFEST_FILENAME]
+        );
+        let second = published(&drive)?;
+        assert_eq!(second.mods.len(), 1);
+        assert_eq!(second.mods[0].files[0].path, new_keep);
+        assert_eq!(drive.files.borrow()[&old_keep], b"v1");
+        assert!(drive.files.borrow().contains_key(&gone_path));
+
+        let rollback = plan_rollback(
+            &drive,
+            catalog.clone(),
+            shared,
+            "viewer",
+            "saved.json",
+            first.clone(),
+            "2026-12-01T03:00:00Z",
+        )
+        .await?;
+        assert!(rollback.lines[0].contains("2026-12-01T00:00:00Z"));
+        apply(&drive, &rollback, shared).await?;
+        let restored = published(&drive)?;
+        assert_eq!(restored.mods, first.mods);
+        assert_eq!(restored.last_updated, "2026-12-01T03:00:00Z");
+
+        #[cfg(any(feature = "gui", feature = "tui"))]
+        {
+            let access = ShareAccess {
+                link: "viewer".into(),
+                password: String::new(),
+            };
+            let inventory = crate::remote::inspect_backend(&drive, &access).await?;
+            let unreferenced: Vec<_> = inventory
+                .unreferenced()
+                .into_iter()
+                .map(|target| target.label)
+                .collect();
+            assert_eq!(unreferenced, [new_keep.as_str()]);
+        }
+
+        drive.files.borrow_mut().remove(&old_keep);
+        let error = plan_rollback(
+            &drive,
+            catalog,
+            shared,
+            "viewer",
+            "saved.json",
+            first,
+            "2026-12-01T04:00:00Z",
+        )
+        .await
+        .err()
+        .context("expected missing files to block the rollback")?;
+        assert!(error.to_string().contains("no longer on Drive"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publishes_preset_changes_without_touching_mod_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut catalog = single_mod_catalog(root.path())?;
+        let drive = FakeDrive::default();
+        publish(
+            &drive,
+            &catalog,
             root.path(),
             "/my-files/Test",
             "viewer",
@@ -1023,66 +1319,14 @@ mod tests {
             true,
         )
         .await?;
-        let remote_manifest: Manifest =
-            serde_json::from_slice(&drive.files.borrow()[MANIFEST_FILENAME])?;
-        assert!(remote_manifest.mods.iter().any(|entry| entry.id == "test"));
-        assert!(remote_manifest.mods.iter().any(|entry| entry.id == "bonus"));
-        assert_eq!(remote_manifest.last_updated, "2026-12-01T00:00:00Z");
-        assert_eq!(remote_manifest.presets.len(), 2);
-        assert_eq!(remote_manifest.presets[1].label, "Featured");
-        assert_eq!(
-            remote_manifest.presets[1].mod_ids,
-            Some(vec!["bonus".into()])
-        );
-        assert_eq!(
-            &drive.uploads.borrow()[3..],
-            ["mods/bonus.ba2", MANIFEST_FILENAME]
-        );
-
-        additions.mod_lists.clear();
-        std::fs::remove_file(root.path().join(added))?;
-        publish_presets(&drive, &additions, "/my-files/Test", "viewer").await?;
-        let (updated, _) = read_public_manifest(&drive, "viewer").await?;
-        assert_eq!(updated.presets.len(), 1);
-        assert_eq!(updated.mods, remote_manifest.mods);
-        assert_eq!(&drive.uploads.borrow()[5..], [MANIFEST_FILENAME]);
-        assert!(drive.files.borrow().contains_key("mods/bonus.ba2"));
-
-        #[cfg(any(feature = "gui", feature = "tui"))]
-        {
-            drive.files.borrow_mut().remove("mods/test.ini");
-            drive
-                .files
-                .borrow_mut()
-                .insert("extra/unlisted.txt".into(), Vec::new());
-            let access = ShareAccess {
-                link: "viewer".into(),
-                password: String::new(),
-            };
-            let inventory = crate::remote::inspect_backend(&drive, &access).await?;
-            assert!(
-                inventory
-                    .rows
-                    .iter()
-                    .any(|row| row.path == "mods/test.ini" && row.target.is_none())
-            );
-            assert!(
-                inventory
-                    .rows
-                    .iter()
-                    .any(|row| row.path == "extra/unlisted.txt" && row.target.is_some())
-            );
-            let rows: BTreeMap<_, _> = inventory
-                .rows
-                .into_iter()
-                .map(|row| (row.path, row.detail))
-                .collect();
-            assert!(rows["mods/test.ini"].contains("Missing from Drive"));
-            assert!(rows["extra/unlisted.txt"].contains("No catalog entry"));
-            assert!(rows["mods/bonus.ba2"].contains("Expected SHA-256"));
-            assert_eq!(&drive.uploads.borrow()[5..], [MANIFEST_FILENAME]);
-        }
-
+        let before = published(&drive)?;
+        catalog.mod_lists.clear();
+        drive.uploads.borrow_mut().clear();
+        publish_presets(&drive, &catalog, "/my-files/Test", "viewer").await?;
+        let after = published(&drive)?;
+        assert_eq!(after.presets.len(), 1);
+        assert_eq!(after.mods, before.mods);
+        assert_eq!(*drive.uploads.borrow(), [MANIFEST_FILENAME]);
         Ok(())
     }
 }

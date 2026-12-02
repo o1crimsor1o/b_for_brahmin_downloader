@@ -6,8 +6,6 @@ pub const THEMES_CSS: &str = include_str!("../assets/themes.css");
 pub const LOGO_SIZE: usize = 64;
 pub const LOGO_RGBA: &[u8; LOGO_SIZE * LOGO_SIZE * 4] =
     include_bytes!("../assets/b-for-brahmin-logo.rgba");
-pub const CLASSIC_BACKGROUND: (u8, u8, u8) = (12, 18, 24);
-pub const CLASSIC_ACCENT: (u8, u8, u8) = (63, 220, 176);
 
 /// Downsample the shared logo for a three-row terminal banner.
 pub fn terminal_logo() -> [[Option<(u8, u8, u8)>; 8]; 3] {

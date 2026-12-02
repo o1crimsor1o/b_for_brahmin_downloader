@@ -18,61 +18,54 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
         .canonicalize()
         .context("opening local mods root")?;
     let extras = extra::prepare(catalog, mods_root)?;
-    let (candidate, previous_files) = prepare(catalog, previous)?;
+    let candidate = prepare(catalog, previous.as_ref())?;
     validate_sources(catalog, &candidate, &root)?;
-    let mut desired_paths = BTreeSet::new();
-    let mut added = 0;
-    let mut replaced = 0;
-    let mut archived = 0;
+    let previous_files = previous.as_ref().map(published_files).unwrap_or_default();
+    let published_paths: BTreeSet<_> = previous_files
+        .values()
+        .map(|file| file.path.as_str())
+        .collect();
+    let candidate_paths: BTreeSet<_> = candidate
+        .mods
+        .iter()
+        .flat_map(|entry| entry.files.iter().map(|file| file.path.as_str()))
+        .chain(
+            candidate
+                .apps
+                .iter()
+                .flat_map(|app| app.files.iter().map(|file| file.file.path.as_str())),
+        )
+        .collect();
+    let (mut added, mut replaced, mut removed) = (0, 0, 0);
     let mut bytes = 0_u64;
     let mut actions = Vec::new();
-
     for entry in &candidate.mods {
         for file in &entry.files {
-            let key = file.path.to_lowercase();
-            desired_paths.insert(key.clone());
-            let action = match previous_files.get(&key) {
-                Some(old) => {
-                    ensure!(
-                        old.path == file.path,
-                        "remote path casing changed from {:?} to {:?}",
-                        old.path,
-                        file.path
-                    );
-                    if old.sha256.eq_ignore_ascii_case(&file.sha256)
-                        && old.size_bytes == file.size_bytes
-                    {
-                        continue;
-                    }
+            if published_paths.contains(file.path.as_str()) {
+                continue;
+            }
+            let action =
+                if previous_files.contains_key(&(entry.id.as_str(), file.filename.as_str())) {
                     replaced += 1;
                     "Replace"
-                }
-                None => {
+                } else {
                     added += 1;
                     "Upload"
-                }
-            };
+                };
             bytes = bytes
                 .checked_add(file.size_bytes)
                 .context("total upload size overflow")?;
             actions.push((action, file.path.as_str()));
         }
     }
-    // A carried-forward app may still use a path previously associated with a mod.
-    desired_paths.extend(
-        candidate
-            .apps
-            .iter()
-            .flat_map(|app| app.files.iter().map(|file| file.file.path.to_lowercase())),
-    );
-    for (key, file) in &previous_files {
-        if !desired_paths.contains(key) {
-            archived += 1;
-            actions.push(("Archive", file.path.as_str()));
+    for file in previous_files.values() {
+        if !candidate_paths.contains(file.path.as_str()) {
+            removed += 1;
+            actions.push(("Remove from catalog", file.path.as_str()));
         }
     }
 
-    println!("{added} new, {replaced} replaced, {archived} archived, {bytes} bytes to upload");
+    println!("{added} new, {replaced} replaced, {removed} removed, {bytes} bytes to upload");
     for (action, path) in actions {
         println!("  {action} {path:?}");
     }
@@ -83,6 +76,26 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
         );
     }
     Ok(())
+}
+
+/// Published mod files keyed by mod ID and install filename.
+pub fn published_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestFile> {
+    manifest
+        .mods
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .files
+                .iter()
+                .map(move |file| ((entry.id.as_str(), file.filename.as_str()), file))
+        })
+        .collect()
+}
+
+/// New and changed files get a path named by their SHA-256, so an upload never
+/// overwrites a file that the live catalog references.
+pub fn remote_path(sha256: &str, filename: &str) -> String {
+    format!("mods/{}/{filename}", sha256.to_ascii_lowercase())
 }
 
 pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -> Result<&'a str> {
@@ -124,38 +137,43 @@ pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path
     Ok(())
 }
 
-pub fn prepare(
-    catalog: &AdminCatalog,
-    previous: Option<Manifest>,
-) -> Result<(Manifest, BTreeMap<String, ManifestFile>)> {
+/// Builds the public manifest from the catalog selection. Files whose content
+/// is unchanged since `previous` keep their published path.
+pub fn prepare(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Manifest> {
     ensure!(
         catalog.schema_version == 1,
         "unsupported catalog schema version"
     );
     catalog.validate_mod_lists()?;
-    let mut previous_files = BTreeMap::new();
-    let (apps, previous_presets) = if let Some(previous) = previous {
+    if let Some(previous) = previous {
         previous.validate()?;
-        validate_remote_paths(&previous)?;
-        for file in previous.mods.into_iter().flat_map(|entry| entry.files) {
-            previous_files.insert(file.path.to_lowercase(), file);
-        }
-        (previous.apps, previous.presets)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+        validate_remote_paths(previous)?;
+    }
+    let published = previous.map(published_files).unwrap_or_default();
     let mut mods = Vec::new();
     for (id, entry) in catalog.mods.iter().filter(|(_, entry)| entry.shared) {
         let files: Vec<_> = entry
             .files
             .iter()
             .filter(|(_, file)| file.upload)
-            .map(|(filename, file)| ManifestFile {
-                filename: filename.clone(),
-                path: format!("mods/{filename}"),
-                sha256: file.sha256.clone(),
-                size_bytes: file.size_bytes,
-                update_policy: file.update_policy,
+            .map(|(filename, file)| {
+                let path = published
+                    .get(&(id.as_str(), filename.as_str()))
+                    .filter(|old| {
+                        old.size_bytes == file.size_bytes
+                            && old.sha256.eq_ignore_ascii_case(&file.sha256)
+                    })
+                    .map_or_else(
+                        || remote_path(&file.sha256, filename),
+                        |old| old.path.clone(),
+                    );
+                ManifestFile {
+                    filename: filename.clone(),
+                    path,
+                    sha256: file.sha256.clone(),
+                    size_bytes: file.size_bytes,
+                    update_policy: file.update_policy,
+                }
             })
             .collect();
         if files.is_empty() {
@@ -177,18 +195,21 @@ pub fn prepare(
             files,
         });
     }
+    let previous_presets = previous.map_or(&[][..], |previous| &previous.presets);
     let mut presets = catalog_presets(catalog, mods.iter().map(|entry| entry.id.as_str()));
-    retain_legacy_presets(&mut presets, &previous_presets);
+    retain_legacy_presets(&mut presets, previous_presets);
     let candidate = Manifest {
         schema_version: 1,
         last_updated: String::new(),
-        apps,
+        apps: previous
+            .map(|previous| previous.apps.clone())
+            .unwrap_or_default(),
         presets,
         mods,
     };
     candidate.validate()?;
     validate_remote_paths(&candidate)?;
-    Ok((candidate, previous_files))
+    Ok(candidate)
 }
 
 pub fn catalog_presets<'a>(

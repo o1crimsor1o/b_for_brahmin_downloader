@@ -172,6 +172,71 @@ pub fn interrupted_install(root: &Path) -> Result<Option<String>> {
     ))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptDownloads {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl fmt::Display for KeptDownloads {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} kept downloads ({})",
+            self.files,
+            format_bytes(self.bytes)
+        )
+    }
+}
+
+/// Counts the verified copies kept for later downloads without changing them.
+#[cfg(any(feature = "gui", feature = "tui", test))]
+pub fn kept_downloads(root: &Path) -> Result<KeptDownloads> {
+    let mut kept = KeptDownloads::default();
+    for (_, size) in verified_files(&root.join(".staging").join("verified"))? {
+        kept.files += 1;
+        kept.bytes = kept.bytes.saturating_add(size);
+    }
+    Ok(kept)
+}
+
+/// Deletes the verified copies kept for later downloads. Refuses while an
+/// interrupted install still needs them.
+pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
+    let root = root.canonicalize().context("opening the mods directory")?;
+    if metadata(&root.join(".staging"))?.is_none() {
+        return Ok(KeptDownloads::default());
+    }
+    let (staging, _lock) = Staging::open(&root)?;
+    ensure!(
+        read_journal(&staging.journal)?.is_none(),
+        "An interrupted install still needs the kept downloads. Download any mod to finish it, then clear kept downloads."
+    );
+    let mut cleared = KeptDownloads::default();
+    for (path, size) in verified_files(&staging.verified)? {
+        fs::remove_file(&path).with_context(|| format!("removing {path:?}"))?;
+        cleared.files += 1;
+        cleared.bytes = cleared.bytes.saturating_add(size);
+    }
+    Ok(cleared)
+}
+
+fn verified_files(directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("reading {directory:?}")),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {directory:?}"))?;
+        if entry.file_type()?.is_file() {
+            files.push((entry.path(), entry.metadata()?.len()));
+        }
+    }
+    Ok(files)
+}
+
 pub async fn install(
     backend: &impl ProtonBackend,
     link: &str,
@@ -925,6 +990,44 @@ mod tests {
         assert_eq!(fs::read(root.path().join("first.ini"))?, b"[same]");
         assert_eq!(fs::read(root.path().join("Nested/second.ini"))?, b"[same]");
         assert_eq!(staged_count(root.path())?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clears_kept_downloads_unless_an_install_needs_them() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert_eq!(kept_downloads(root.path())?, KeptDownloads::default());
+        assert_eq!(clear_kept_downloads(root.path())?, KeptDownloads::default());
+        assert!(!root.path().join(".staging").exists());
+
+        let (entry, mut drive) = bundle()?;
+        let progress = Arc::new(Progress::default());
+        drive.cancel_on = Some(("mods/Configs/sample.ini".into(), Arc::clone(&progress)));
+        assert!(
+            install(&drive, "viewer", &entry, root.path(), &progress)
+                .await
+                .is_err()
+        );
+        let kept = KeptDownloads {
+            files: 1,
+            bytes: b"archive".len() as u64,
+        };
+        assert_eq!(kept_downloads(root.path())?, kept);
+
+        let canonical = root.path().canonicalize()?;
+        {
+            let (staging, _lock) = Staging::open(&canonical)?;
+            staging.write_journal(&entry, &entry.files)?;
+        }
+        let error = clear_kept_downloads(root.path())
+            .err()
+            .context("expected the install record to block clearing")?;
+        assert!(error.to_string().contains("interrupted install"));
+        assert_eq!(kept_downloads(root.path())?, kept);
+
+        fs::remove_file(canonical.join(".staging").join(DOWNLOAD_QUEUE_FILENAME))?;
+        assert_eq!(clear_kept_downloads(root.path())?, kept);
+        assert_eq!(kept_downloads(root.path())?, KeptDownloads::default());
         Ok(())
     }
 

@@ -1,5 +1,19 @@
 /* B-for-Brahmin built-in theme colors. See LICENSE.upstream. */
-:root, [data-theme="classic"] {
+:root, [data-theme="brahmin"] {
+  --background: #191216;
+  --surface: #221a1e;
+  --raised: #2c2228;
+  --primary: #f4a3be;
+  --accent: #f4a3be;
+  --text: #f7e8ec;
+  --muted: #bda3ad;
+  --border: #9a5c72;
+  --danger: #ff7a4d;
+  --success: #a6db7e;
+  --warning: #ffc46b;
+  --on-primary: #2b0f1c;
+}
+[data-theme="classic"] {
   --background: #0c1218;
   --surface: #141f26;
   --raised: #242e35;

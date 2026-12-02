@@ -19,6 +19,8 @@ pub struct Row {
     pub path: String,
     pub detail: String,
     pub target: Option<TrashTarget>,
+    /// A mod file the published catalog no longer references.
+    pub unreferenced: bool,
 }
 
 #[derive(Clone)]
@@ -31,11 +33,19 @@ pub struct TrashTarget {
 
 impl TrashTarget {
     pub async fn trash(self, root: &str, access: &ShareAccess) -> Result<()> {
-        crate::drive_path(root)?;
-        crate::drive::CliBackend::new(access.password())
-            .trash_public_file(root, &access.link, &self.path, &self.uid)
-            .await
+        trash_all(&[self], root, access).await
     }
+}
+
+pub async fn trash_all(targets: &[TrashTarget], root: &str, access: &ShareAccess) -> Result<()> {
+    crate::drive_path(root)?;
+    let files: Vec<_> = targets
+        .iter()
+        .map(|target| (target.path.as_str(), target.uid.as_str()))
+        .collect();
+    crate::drive::CliBackend::new(access.password())
+        .trash_public_files(root, &access.link, &files)
+        .await
 }
 
 pub async fn inspect(access: &ShareAccess) -> Result<Inventory> {
@@ -130,6 +140,8 @@ pub(crate) async fn inspect_backend(
     let has_catalog = paths.contains_key(MANIFEST_FILENAME) && manifest_error.is_none();
     let mut rows = BTreeMap::new();
     for (path, uid) in paths {
+        let unreferenced =
+            has_catalog && path.starts_with("mods/") && !configured.contains_key(&path);
         let (detail, impact) = if path == MANIFEST_FILENAME {
             (
                 "Published catalog JSON".into(),
@@ -164,6 +176,7 @@ pub(crate) async fn inspect_backend(
                 path: label,
                 detail: access.redact(&detail),
                 target: Some(target),
+                unreferenced,
             },
         );
     }
@@ -177,6 +190,7 @@ pub(crate) async fn inspect_backend(
                     access.redact(&detail)
                 ),
                 target: None,
+                unreferenced: false,
             },
         );
     }
@@ -185,6 +199,16 @@ pub(crate) async fn inspect_backend(
         rows: rows.into_values().collect(),
         manifest_error,
     })
+}
+
+impl Inventory {
+    pub fn unreferenced(&self) -> Vec<TrashTarget> {
+        self.rows
+            .iter()
+            .filter(|row| row.unreferenced)
+            .filter_map(|row| row.target.clone())
+            .collect()
+    }
 }
 
 fn file_detail(info: &str, file: &ManifestFile) -> String {
@@ -199,7 +223,7 @@ impl Inventory {
     pub fn gui(&self, ui: &mut eframe::egui::Ui, enabled: bool) -> Option<TrashTarget> {
         use eframe::egui;
         let mut selected = None;
-        ui.heading("Public Drive files and catalog");
+        brahmin_core::presentation::gui_heading(ui, "Public Drive files and catalog");
         ui.label(&self.summary);
         egui::ScrollArea::vertical()
             .id_salt("remote_files")
@@ -234,10 +258,8 @@ impl Inventory {
         use brahmin_core::presentation::terminal_text;
         use ratatui::{
             layout::{Constraint, Layout},
-            style::{Color, Style},
-            widgets::{Block, List, Paragraph, Wrap},
+            widgets::{List, Paragraph, Wrap},
         };
-        let (r, g, b) = brahmin_core::startup::CLASSIC_ACCENT;
         let [summary, body] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
         frame.render_widget(
@@ -263,8 +285,8 @@ impl Inventory {
         });
         frame.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title("Public Drive paths"))
-                .highlight_style(Style::new().fg(Color::Black).bg(Color::Rgb(r, g, b))),
+                .block(brahmin_core::presentation::tui_box().title("Public Drive paths"))
+                .highlight_style(brahmin_core::presentation::tui_selected()),
             files,
             selection,
         );
@@ -281,7 +303,7 @@ impl Inventory {
             .join("\n");
         frame.render_widget(
             Paragraph::new(text)
-                .block(Block::bordered().title("Catalog details"))
+                .block(brahmin_core::presentation::tui_box().title("Catalog details"))
                 .wrap(Wrap { trim: false }),
             details,
         );

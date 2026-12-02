@@ -113,28 +113,42 @@ impl CliBackend {
         Ok(())
     }
 
+    /// Moves each `(path, uid)` to Trash after checking that both the Viewer
+    /// link and the authenticated folder still resolve it to that node.
     #[cfg(any(feature = "gui", feature = "tui"))]
-    pub async fn trash_public_file(
+    pub async fn trash_public_files(
         &mut self,
         root: &str,
         link: &str,
-        path: &str,
-        uid: &str,
+        files: &[(&str, &str)],
     ) -> Result<()> {
         let root = self.verify_publish_destination(root, link).await?;
-        ensure!(
-            self.public.shared_file_id(link, path).await? == uid,
-            "The remote file changed. Refresh the inventory before trying again."
-        );
-        let path = format!("{root}/{path}");
-        let node = Self::node_info(&path).await?;
-        ensure!(
-            node.kind == "file" && node.uid == uid,
-            "The authenticated file does not match the selected public file."
-        );
-        let pinned = pinned_path(&path, uid)?;
-        Self::filesystem("trash", &[pinned.as_ref()]).await?;
+        for &(path, uid) in files {
+            ensure!(
+                self.public.shared_file_id(link, path).await? == uid,
+                "The remote file {path:?} changed. Refresh the inventory before trying again."
+            );
+            let path = format!("{root}/{path}");
+            let node = Self::node_info(&path).await?;
+            ensure!(
+                node.kind == "file" && node.uid == uid,
+                "The authenticated file does not match the selected public file."
+            );
+            let pinned = pinned_path(&path, uid)?;
+            Self::filesystem("trash", &[pinned.as_ref()]).await?;
+        }
         Ok(())
+    }
+
+    pub async fn list_private_files(path: &str) -> Result<Vec<String>> {
+        let items: Vec<DriveNode> =
+            serde_json::from_value(Self::filesystem("list", &[path.as_ref()]).await?)
+                .context("reading private folder entries")?;
+        Ok(items
+            .into_iter()
+            .filter(|item| item.kind == "file" && item.name.ok)
+            .filter_map(|item| item.name.value)
+            .collect())
     }
 
     async fn destination_for_upload(&self, path: &str) -> Result<String> {

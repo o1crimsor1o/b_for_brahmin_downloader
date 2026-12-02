@@ -108,7 +108,7 @@ impl ErrorLog {
 
     #[cfg(feature = "gui")]
     pub fn gui_panel(&self, ui: &mut egui::Ui, title: &'static str) {
-        ui.heading(title);
+        super::gui_heading(ui, title);
         egui::ScrollArea::vertical().id_salt(title).show(ui, |ui| {
             ui.add(egui::Label::new(self.text()).selectable(true));
         });
@@ -151,8 +151,8 @@ pub(super) fn tui_document(
     area: ratatui::layout::Rect,
     scroll: &mut u16,
 ) -> ratatui::widgets::Paragraph<'static> {
-    use ratatui::widgets::{Block, Paragraph, Wrap};
-    let block = Block::bordered().title(title);
+    use ratatui::widgets::{Paragraph, Wrap};
+    let block = super::tui_box().title(title);
     let inner = block.inner(area);
     let width = usize::from(inner.width).max(1);
     let lines: usize = text
@@ -219,7 +219,7 @@ pub fn gui_text_input(value: &mut String) -> egui::TextEdit<'_> {
 impl SettingsForm {
     /// Returns true when the user requests to apply this draft.
     pub fn gui(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.heading("Settings");
+        super::gui_heading(ui, "Settings");
         ui.label(VIEWER_LINK_HELP);
         ui.label(SESSION_HELP);
         ui.label("Proton Drive Viewer link");
@@ -245,9 +245,8 @@ impl SettingsForm {
 impl SettingsForm {
     pub fn tui(&self) -> ratatui::widgets::Paragraph<'static> {
         use ratatui::{
-            style::{Color, Style},
             text::Line,
-            widgets::{Block, Paragraph, Wrap},
+            widgets::{Paragraph, Wrap},
         };
         let masked = |secret: &str, empty: &'static str| {
             if secret.is_empty() {
@@ -256,8 +255,7 @@ impl SettingsForm {
                 "Entered (hidden)"
             }
         };
-        let (r, g, b) = crate::startup::CLASSIC_ACCENT;
-        let focus = Style::new().fg(Color::Black).bg(Color::Rgb(r, g, b));
+        let focus = super::tui_selected();
         let link = if self.show_viewer_link && !self.access.link.is_empty() {
             super::terminal_text(&self.access.link)
         } else {
@@ -292,7 +290,7 @@ impl SettingsForm {
             Line::from(SESSION_HELP),
         ]);
         Paragraph::new(lines)
-            .block(Block::bordered().title("Settings"))
+            .block(super::tui_box().title("Settings"))
             .wrap(Wrap { trim: false })
     }
 

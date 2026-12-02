@@ -20,6 +20,7 @@ const HELP: &str = "Usage:
   brahmin-client tui [--mods-dir <directory>]
   brahmin-client list
   brahmin-client download <mod-id> [--mods-dir <directory>]
+  brahmin-client clear-kept [--mods-dir <directory>]
   brahmin-client --version
 
 Set BRAHMIN_SHARE_URL to the full Proton Drive Viewer link.
@@ -48,6 +49,16 @@ async fn main() -> Result<()> {
             "tui" => interface::tui(root),
             _ => bail!("this build does not include the {command}"),
         };
+    }
+    if args.first().is_some_and(|command| command == "clear-kept") {
+        let root = match &args[1..] {
+            [] => detect_mod_directory()?
+                .context("B-for-Brahmin library was not detected; pass --mods-dir")?,
+            [flag, directory] if flag == "--mods-dir" => PathBuf::from(directory),
+            _ => bail!("{HELP}"),
+        };
+        println!("Deleted {}", download::clear_kept_downloads(&root)?);
+        return Ok(());
     }
     let download = match args.as_slice() {
         [] => {

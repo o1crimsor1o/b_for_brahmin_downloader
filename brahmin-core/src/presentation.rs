@@ -2,6 +2,8 @@
 
 use std::time::Instant;
 
+use crate::palette;
+
 const WIDTH: usize = 64;
 const HEIGHT: usize = 32;
 const FRAMES: usize = 8;
@@ -91,8 +93,10 @@ pub fn memory() -> Option<String> {
             Threading::GetCurrentProcess,
         };
 
-        let mut counters = PROCESS_MEMORY_COUNTERS::default();
-        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
         // The current-process pseudo-handle needs no cleanup. The buffer has the stated size.
         let success =
             unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
@@ -107,6 +111,134 @@ pub fn memory() -> Option<String> {
     {
         None
     }
+}
+
+#[cfg(feature = "gui")]
+pub fn color32((r, g, b): palette::Rgb) -> egui::Color32 {
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Applies the Brahmin family look: palette, outlined fields and buttons, the accent selection bar, and text
+/// sizes large enough to read comfortably.
+#[cfg(feature = "gui")]
+pub fn gui_style(ctx: &egui::Context) {
+    use egui::{FontId, Stroke, TextStyle};
+    use palette::*;
+    let stroke = |color| Stroke::new(1.0, color32(color));
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = color32(BACKGROUND);
+    visuals.window_fill = color32(SURFACE);
+    visuals.window_stroke = stroke(BOX);
+    visuals.faint_bg_color = color32(SURFACE);
+    visuals.extreme_bg_color = color32(FIELD);
+    visuals.text_edit_bg_color = Some(color32(FIELD));
+    visuals.code_bg_color = color32(RAISED);
+    visuals.hyperlink_color = color32(ACCENT);
+    visuals.weak_text_color = Some(color32(TEXT_DIM));
+    visuals.warn_fg_color = color32(WARNING);
+    visuals.error_fg_color = color32(DANGER);
+    visuals.selection.bg_fill = color32(ACCENT);
+    visuals.selection.stroke = stroke(INK);
+    let widgets = &mut visuals.widgets;
+    for (state, fill, outline) in [
+        (&mut widgets.noninteractive, SURFACE, LINE),
+        (&mut widgets.inactive, RAISED, BOX),
+        (&mut widgets.hovered, HEADER, ACCENT),
+        (&mut widgets.active, HEADER, ACCENT_HI),
+        (&mut widgets.open, RAISED, ACCENT),
+    ] {
+        state.bg_fill = color32(fill);
+        state.weak_bg_fill = color32(fill);
+        state.bg_stroke = stroke(outline);
+        state.fg_stroke = stroke(TEXT);
+    }
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        for (text, size) in [
+            (TextStyle::Heading, 22.0),
+            (TextStyle::Body, 17.0),
+            (TextStyle::Button, 17.0),
+            (TextStyle::Small, 14.0),
+        ] {
+            style.text_styles.insert(text, FontId::proportional(size));
+        }
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(15.0));
+        style.spacing.interact_size.y = 28.0;
+    });
+}
+
+/// The window background behind the root view, for `eframe::App::clear_color`.
+#[cfg(feature = "gui")]
+pub fn gui_clear_color() -> [f32; 4] {
+    color32(palette::BACKGROUND).to_normalized_gamma_f32()
+}
+
+/// The app's title band: logo, uppercase name, and the app's role in the accent color.
+#[cfg(feature = "gui")]
+pub fn gui_brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, role: &str) {
+    use palette::{ACCENT, BAND, TEXT};
+    let band = egui::Frame::NONE
+        .fill(color32(BAND))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.image((logo.id(), egui::vec2(42.0, 42.0)));
+                ui.label(
+                    egui::RichText::new("B-FOR-BRAHMIN")
+                        .size(28.0)
+                        .strong()
+                        .color(color32(TEXT)),
+                );
+                ui.label(
+                    egui::RichText::new(role.to_uppercase())
+                        .size(18.0)
+                        .strong()
+                        .color(color32(ACCENT)),
+                );
+            });
+        })
+        .response
+        .rect;
+    ui.painter().hline(
+        band.x_range(),
+        band.max.y,
+        egui::Stroke::new(2.0, color32(ACCENT)),
+    );
+    ui.add_space(4.0);
+}
+
+/// A box title: a header strip with an accent edge and the title in capitals.
+#[cfg(feature = "gui")]
+pub fn gui_heading(ui: &mut egui::Ui, title: impl AsRef<str>) {
+    use palette::{ACCENT, HEADER, TEXT};
+    let strip = egui::Frame::NONE
+        .fill(color32(HEADER))
+        .inner_margin(egui::Margin {
+            left: 11,
+            right: 8,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(title.as_ref().to_uppercase())
+                    .heading()
+                    .strong()
+                    .color(color32(TEXT)),
+            );
+        })
+        .response
+        .rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(strip.min, egui::pos2(strip.min.x + 3.0, strip.max.y)),
+        0.0,
+        color32(ACCENT),
+    );
 }
 
 #[cfg(feature = "gui")]
@@ -146,7 +278,7 @@ pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
 #[cfg(feature = "gui")]
 pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("About");
+        gui_heading(ui, "About");
         ui.label(build("Desktop"));
         if let Some(memory) = memory() {
             ui.label(memory);
@@ -168,6 +300,33 @@ pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
         ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
         ui.label("MIT License · o1crimsor1o");
     });
+}
+
+#[cfg(feature = "tui")]
+pub fn tui_color((r, g, b): palette::Rgb) -> ratatui::style::Color {
+    ratatui::style::Color::Rgb(r, g, b)
+}
+
+/// A titled box with a visible outline and the title in the accent color.
+#[cfg(feature = "tui")]
+pub fn tui_box<'a>() -> ratatui::widgets::Block<'a> {
+    use ratatui::style::{Modifier, Style};
+    ratatui::widgets::Block::bordered()
+        .border_style(Style::new().fg(tui_color(palette::BOX)))
+        .title_style(
+            Style::new()
+                .fg(tui_color(palette::ACCENT))
+                .add_modifier(Modifier::BOLD),
+        )
+}
+
+/// The selection bar: ink text on the accent color.
+#[cfg(feature = "tui")]
+pub fn tui_selected() -> ratatui::style::Style {
+    ratatui::style::Style::new()
+        .fg(tui_color(palette::INK))
+        .bg(tui_color(palette::ACCENT))
+        .add_modifier(ratatui::style::Modifier::BOLD)
 }
 
 /// Keep external values on a single terminal line and strip terminal controls.
@@ -238,9 +397,8 @@ pub fn tui_status(herd: &Herd, status: &str, width: u16) -> ratatui::widgets::Pa
             }
         }
     }
-    let (r, g, b) = crate::startup::CLASSIC_BACKGROUND;
     Paragraph::new(vec![Line::from(track), Line::from(terminal_text(status))])
-        .bg(Color::Rgb(r, g, b))
+        .bg(tui_color(palette::BACKGROUND))
         .wrap(Wrap { trim: false })
 }
 

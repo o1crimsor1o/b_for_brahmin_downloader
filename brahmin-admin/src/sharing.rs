@@ -22,11 +22,11 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout},
     style::{Color, Style},
-    widgets::{Block, List, ListState, Paragraph, Wrap},
+    widgets::{List, ListState, Paragraph, Wrap},
 };
 
 use crate::{
-    extra, nexus_search, presets, profile_import, publish, remote, selection, setup, store,
+    extra, history, nexus_search, presets, profile_import, publish, remote, selection, setup, store,
 };
 
 const HELP: &[(&str, &str)] = &[
@@ -68,11 +68,19 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Preview or publish",
-        "Generate JSON (G) previews the draft. Use Upload & publish (U), then Publish presets only (Y) to change the JSON on an existing share. To publish new mods as well, choose Publish presets and selected files (A). Downloaders can refresh to see the update.",
+        "Generate JSON (G) previews the draft. Use Upload & publish (U), then Publish presets only (Y) to change the JSON on an existing share. To publish mod files as well, choose Publish presets and selected files (A). Review the Publish preview and choose Publish these changes (Y). Downloaders can refresh to see the update.",
+    ),
+    (
+        "Update or remove a mod",
+        "The public catalog follows your selection. Changed files upload to a new path named by their SHA-256, so the live catalog never points at a half-uploaded file. Unshared mods and deselected files are removed from the catalog when you publish. Their files stay on Drive until you move them to Trash.",
+    ),
+    (
+        "Roll back",
+        "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back (B) to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
     ),
     (
         "Inspect the public share",
-        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
+        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
     ),
 ];
 
@@ -93,6 +101,10 @@ struct Sharing {
     publish_scroll: u16,
     remote: Option<remote::Inventory>,
     trash_target: Option<remote::TrashTarget>,
+    bulk_trash: Option<Vec<remote::TrashTarget>>,
+    saved_catalogs: Vec<String>,
+    #[cfg(feature = "tui")]
+    saved_selection: ListState,
     #[cfg(feature = "tui")]
     remote_selection: ListState,
     #[cfg(feature = "tui")]
@@ -111,6 +123,7 @@ enum View {
     Presets,
     ProfileImport,
     PublishPreview,
+    Rollback,
     Remote,
 }
 
@@ -118,6 +131,7 @@ enum TaskOutput {
     Status(String),
     NexusSearch(nexus_search::Outcome),
     PublishPreview(Box<publish::PublishPlan>),
+    SavedCatalogs(Vec<String>),
     Published(AdminCatalog),
     Remote(remote::Inventory),
     Trashed(Result<remote::Inventory>),
@@ -368,6 +382,10 @@ impl Sharing {
             publish_scroll: 0,
             remote: None,
             trash_target: None,
+            bulk_trash: None,
+            saved_catalogs: Vec::new(),
+            #[cfg(feature = "tui")]
+            saved_selection: ListState::default(),
             #[cfg(feature = "tui")]
             remote_selection: ListState::default(),
             #[cfg(feature = "tui")]
@@ -730,6 +748,7 @@ impl Sharing {
         }
         self.view = View::Remote;
         self.trash_target = None;
+        self.bulk_trash = None;
         let access = self.access.clone();
         self.start(
             "Show remote",
@@ -737,6 +756,78 @@ impl Sharing {
             move || {
                 let inventory = publisher_runtime()?.block_on(remote::inspect(&access))?;
                 Ok(TaskOutput::Remote(inventory))
+            },
+        );
+    }
+
+    fn request_bulk_trash(&mut self) {
+        let targets = self
+            .remote
+            .as_ref()
+            .map(remote::Inventory::unreferenced)
+            .unwrap_or_default();
+        if targets.is_empty() {
+            self.status = "No unreferenced mod files on Drive".into();
+        } else {
+            self.bulk_trash = Some(targets);
+        }
+    }
+
+    fn trash_unreferenced(&mut self) {
+        let Some(targets) = self.bulk_trash.take() else {
+            return;
+        };
+        let access = self.access.clone();
+        let root = self.drive.clone();
+        self.start(
+            "Move unreferenced files to Trash",
+            "Moving unreferenced mod files to Proton Drive Trash…",
+            move || {
+                let runtime = publisher_runtime()?;
+                runtime.block_on(remote::trash_all(&targets, &root, &access))?;
+                Ok(TaskOutput::Trashed(
+                    runtime.block_on(remote::inspect(&access)),
+                ))
+            },
+        );
+    }
+
+    fn open_rollback(&mut self, screen: &mut Screen) {
+        if self.presets.pending().is_some() {
+            let error = anyhow::anyhow!(
+                "Publish or discard the pending preset changes before rolling back."
+            );
+            self.status = self.errors.record("Roll back", &error, &self.access);
+            return;
+        }
+        if !self.prepare_upload(screen) {
+            return;
+        }
+        self.start(
+            "List saved catalogs",
+            "Reading saved catalogs from the private archive…",
+            move || {
+                let names =
+                    publisher_runtime()?.block_on(history::list(&history::private_dir()))?;
+                Ok(TaskOutput::SavedCatalogs(names))
+            },
+        );
+    }
+
+    fn preview_rollback(&mut self, name: String) {
+        let (path, drive, access) = (
+            self.catalog.clone(),
+            self.drive.trim().to_owned(),
+            self.access.clone(),
+        );
+        self.start(
+            "Preview rollback",
+            "Checking the saved catalog against the share. Nothing is written yet…",
+            move || {
+                let catalog = store::load_or_create_catalog(&path)?;
+                let plan = publisher_runtime()?
+                    .block_on(publish::preview_rollback(catalog, &drive, &access, &name))?;
+                Ok(TaskOutput::PublishPreview(Box::new(plan)))
             },
         );
     }
@@ -925,6 +1016,22 @@ impl Sharing {
                         .into()
                 }
             },
+            Ok(Ok(TaskOutput::SavedCatalogs(names))) => {
+                let status = if names.is_empty() {
+                    format!(
+                        "No saved catalogs in {}. One is saved before each publish.",
+                        history::private_dir()
+                    )
+                } else {
+                    format!("{} saved catalogs. Choose one to preview.", names.len())
+                };
+                #[cfg(feature = "tui")]
+                self.saved_selection
+                    .select((!names.is_empty()).then_some(0));
+                self.saved_catalogs = names;
+                self.view = View::Rollback;
+                status
+            }
             Ok(Ok(TaskOutput::PublishPreview(plan))) => {
                 self.publish_preview = Some(*plan);
                 #[cfg(feature = "tui")]
@@ -1113,7 +1220,34 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 if presentation::document_key(scroll, key.code, 'v') {
                     screen = Screen::Main;
                 }
+            } else if app.view == View::Rollback {
+                let count = app.saved_catalogs.len();
+                let index = app.saved_selection.selected().unwrap_or(0);
+                match key.code {
+                    KeyCode::Esc => app.view = View::Upload,
+                    KeyCode::Up if count > 0 => {
+                        app.saved_selection.select(Some(index.saturating_sub(1)))
+                    }
+                    KeyCode::Down if count > 0 => {
+                        app.saved_selection.select(Some((index + 1).min(count - 1)))
+                    }
+                    KeyCode::Enter => {
+                        if let Some(name) = app.saved_catalogs.get(index).cloned() {
+                            app.preview_rollback(name);
+                        }
+                    }
+                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
+                    _ => {}
+                }
             } else if app.view == View::Remote {
+                if app.bulk_trash.is_some() {
+                    match key.code {
+                        KeyCode::Char('y' | 'Y') => app.trash_unreferenced(),
+                        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.bulk_trash = None,
+                        _ => {}
+                    }
+                    continue;
+                }
                 if app.trash_target.is_some() {
                     match key.code {
                         KeyCode::Char('y' | 'Y') => app.trash_remote(),
@@ -1136,6 +1270,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Down if count > 0 => app
                         .remote_selection
                         .select(Some((index + 1).min(count - 1))),
+                    KeyCode::Char('t' | 'T') => app.request_bulk_trash(),
                     KeyCode::Delete | KeyCode::Char('d' | 'D') => {
                         app.trash_target = app
                             .remote
@@ -1248,6 +1383,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                     KeyCode::Char('p' | 'P') => app.open_presets(),
                     KeyCode::Char('x' | 'X') => app.open_profile_import(),
                     KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
+                    KeyCode::Char('b' | 'B') => app.open_rollback(&mut screen),
                     KeyCode::Char('u' | 'U') if app.can_publish() => {
                         upload_confirmed = app.prepare_upload(&mut screen);
                     }
@@ -1260,8 +1396,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
 
 #[cfg(feature = "tui")]
 fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Screen, herd: &Herd) {
-    let (r, g, b) = startup::CLASSIC_ACCENT;
-    let accent = Color::Rgb(r, g, b);
+    let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
     let expanded_errors = matches!(screen, Screen::Errors);
     let [banner, list, footer, errors, status_bar] = Layout::vertical([
         Constraint::Length(3),
@@ -1349,7 +1484,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             };
             frame.render_widget(
                 Paragraph::new(text)
-                    .block(Block::bordered().title("Import profile"))
+                    .block(brahmin_core::presentation::tui_box().title("Import profile"))
                     .wrap(Wrap { trim: false })
                     .scroll((app.profile_scroll, 0)),
                 list,
@@ -1369,7 +1504,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 });
             frame.render_widget(
                 Paragraph::new(text)
-                    .block(Block::bordered().title("Publish preview"))
+                    .block(brahmin_core::presentation::tui_box().title("Publish preview"))
                     .wrap(Wrap { trim: false })
                     .scroll((app.publish_scroll, 0)),
                 list,
@@ -1377,8 +1512,53 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             Some("↑↓ / PgUp PgDn Scroll    Y Publish these changes    N / Esc Cancel")
         }
         View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
+        View::Rollback => {
+            if app.saved_catalogs.is_empty() {
+                frame.render_widget(
+                    Paragraph::new("No saved catalogs. One is saved to the private archive before each publish.")
+                        .block(brahmin_core::presentation::tui_box().title("Roll back the public catalog"))
+                        .wrap(Wrap { trim: true }),
+                    list,
+                );
+            } else {
+                let items = app
+                    .saved_catalogs
+                    .iter()
+                    .map(|name| presentation::terminal_text(name));
+                frame.render_stateful_widget(
+                    List::new(items)
+                        .block(
+                            brahmin_core::presentation::tui_box()
+                                .title("Saved public catalogs · newest first"),
+                        )
+                        .highlight_style(brahmin_core::presentation::tui_selected()),
+                    list,
+                    &mut app.saved_selection,
+                );
+            }
+            Some("↑↓ Select    Enter Preview rollback    L Error log    Esc Back")
+        }
         View::Remote => {
-            if let Some(target) = &app.trash_target {
+            if let Some(targets) = &app.bulk_trash {
+                let mut text = format!(
+                    "Move {} mod files that the published catalog no longer uses to Proton Drive Trash?\nSaved catalogs that use them can no longer be rolled back to until you restore them from Trash.\n",
+                    targets.len()
+                );
+                for target in targets {
+                    text.push('\n');
+                    text.push_str(&presentation::terminal_text(&target.label));
+                }
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .block(
+                            brahmin_core::presentation::tui_box()
+                                .title("Confirm moving unreferenced files"),
+                        )
+                        .wrap(Wrap { trim: false }),
+                    list,
+                );
+                Some("Y Move all to Trash    N / Esc Cancel")
+            } else if let Some(target) = &app.trash_target {
                 let text = format!(
                     "Move this remote file to Proton Drive Trash?\n{}\n{}",
                     presentation::terminal_text(&target.label),
@@ -1386,7 +1566,9 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 );
                 frame.render_widget(
                     Paragraph::new(text)
-                        .block(Block::bordered().title("Confirm remote deletion"))
+                        .block(
+                            brahmin_core::presentation::tui_box().title("Confirm remote deletion"),
+                        )
                         .wrap(Wrap { trim: false }),
                     list,
                 );
@@ -1397,12 +1579,12 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 } else {
                     frame.render_widget(
                         Paragraph::new("Remote inventory has not loaded.")
-                            .block(Block::bordered().title("Show remote")),
+                            .block(brahmin_core::presentation::tui_box().title("Show remote")),
                         list,
                     );
                 }
                 Some(
-                    "↑↓ Select file    Del / D Delete    R Refresh remote    L Error log    Esc Back",
+                    "↑↓ Select file    Del / D Delete    T Trash unreferenced    R Refresh remote    L Error log    Esc Back",
                 )
             }
         }
@@ -1426,7 +1608,9 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 )
             });
             frame.render_widget(
-                List::new(hits).block(Block::bordered().title("Fallout 76 Nexus Mods results")),
+                List::new(hits).block(
+                    brahmin_core::presentation::tui_box().title("Fallout 76 Nexus Mods results"),
+                ),
                 list,
             );
             frame.render_widget(
@@ -1474,7 +1658,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 ),
             ] {
                 let value = presentation::terminal_text(value);
-                let block = Block::bordered().title(title);
+                let block = brahmin_core::presentation::tui_box().title(title);
                 let style = if active {
                     Style::new().fg(accent)
                 } else {
@@ -1548,16 +1732,18 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             .collect();
         frame.render_stateful_widget(
             List::new(rows)
-                .highlight_style(Style::new().fg(Color::Black).bg(accent))
-                .block(Block::bordered().title(if picker.is_mod() {
-                    format!(
-                        "Mod files · {} of {} selected",
-                        picker.files.len(),
-                        picker.rows.len()
-                    )
-                } else {
-                    "Select mods and files".to_owned()
-                })),
+                .highlight_style(brahmin_core::presentation::tui_selected())
+                .block(
+                    brahmin_core::presentation::tui_box().title(if picker.is_mod() {
+                        format!(
+                            "Mod files · {} of {} selected",
+                            picker.files.len(),
+                            picker.rows.len()
+                        )
+                    } else {
+                        "Select mods and files".to_owned()
+                    }),
+                ),
             list,
             &mut picker.terminal_list,
         );
@@ -1578,7 +1764,8 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         let [checks, list] =
             Layout::vertical([Constraint::Length(5), Constraint::Min(1)]).areas(list);
         frame.render_widget(
-            Paragraph::new(results.join("\n")).block(Block::bordered().title("Proton Drive setup")),
+            Paragraph::new(results.join("\n"))
+                .block(brahmin_core::presentation::tui_box().title("Proton Drive setup")),
             checks,
         );
         list
@@ -1589,7 +1776,8 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         .presets
         .pending()
         .map_or(0, |draft| draft.changes().len());
-    let block = Block::bordered().title(format!("Upload list · {pending} pending preset changes"));
+    let block = brahmin_core::presentation::tui_box()
+        .title(format!("Upload list · {pending} pending preset changes"));
     if !app.has_upload_files() {
         frame.render_widget(
             Paragraph::new("Press E to select upload files or A to add a mod.")
@@ -1623,7 +1811,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         frame.render_stateful_widget(
             List::new(rows)
                 .block(block)
-                .highlight_style(Style::new().fg(Color::Black).bg(accent)),
+                .highlight_style(brahmin_core::presentation::tui_selected()),
             list,
             &mut app.upload_selection,
         );
@@ -1637,7 +1825,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     } else if confirm {
         "Y Upload to this public folder    Any other key Cancel"
     } else {
-        "P Presets    X Import profile    R Show remote    U Upload & publish    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
+        "P Presets    X Import profile    R Show remote    U Upload & publish    B Roll back    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    S Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -1689,38 +1877,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             ..Default::default()
         },
         Box::new(move |context| {
-            let mut visuals = egui::Visuals::dark();
-            let (r, g, b) = startup::CLASSIC_BACKGROUND;
-            visuals.panel_fill = egui::Color32::from_rgb(r, g, b);
-            let surface = egui::Color32::from_rgb(0x14, 0x1f, 0x26);
-            let raised = egui::Color32::from_rgb(0x24, 0x2e, 0x35);
-            let border = egui::Color32::from_rgb(0x5a, 0x7b, 0x84);
-            let (r, g, b) = startup::CLASSIC_ACCENT;
-            let accent = egui::Color32::from_rgb(r, g, b);
-            visuals.window_fill = surface;
-            visuals.extreme_bg_color = surface;
-            visuals.selection.bg_fill = egui::Color32::from_rgb(r / 4, g / 4, b / 4);
-            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
-            visuals.hyperlink_color = accent;
-            visuals.text_edit_bg_color = Some(surface);
-            visuals.widgets.inactive.bg_fill = raised;
-            visuals.widgets.inactive.weak_bg_fill = raised;
-            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
-            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
-            context.egui_ctx.set_theme(egui::Theme::Dark);
-            context.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
-            context.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
-                use egui::{FontId, TextStyle};
-                for (text, size) in [
-                    (TextStyle::Heading, 25.0),
-                    (TextStyle::Body, 17.0),
-                    (TextStyle::Button, 17.0),
-                    (TextStyle::Small, 14.0),
-                ] {
-                    style.text_styles.insert(text, FontId::proportional(size));
-                }
-                style.spacing.interact_size.y = 28.0;
-            });
+            presentation::gui_style(&context.egui_ctx);
             let screen = if app.access.link.is_empty() {
                 app.settings()
             } else {
@@ -1753,6 +1910,10 @@ struct Desktop {
 
 #[cfg(feature = "gui")]
 impl eframe::App for Desktop {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        presentation::gui_clear_color()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let Self {
             app,
@@ -1778,10 +1939,7 @@ impl eframe::App for Desktop {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        ui.horizontal(|ui| {
-            ui.image((logo.id(), egui::vec2(42.0, 42.0)));
-            ui.heading("B-for-Brahmin Publisher");
-        });
+        presentation::gui_brand(ui, logo, "Publisher");
         presentation::gui_navigation(ui, screen, "Upload list", app.task.is_none(), || {
             app.settings()
         });
@@ -1811,7 +1969,7 @@ impl eframe::App for Desktop {
         }
         match app.view {
             View::ProfileImport => {
-                ui.heading("Import profile");
+                presentation::gui_heading(ui, "Import profile");
                 let label = ui.label("Profile export path");
                 if ui
                     .add(
@@ -1853,7 +2011,7 @@ impl eframe::App for Desktop {
                 return;
             }
             View::PublishPreview => {
-                ui.heading("Publish preview");
+                presentation::gui_heading(ui, "Publish preview");
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -1888,9 +2046,64 @@ impl eframe::App for Desktop {
                 }
                 return;
             }
+            View::Rollback => {
+                presentation::gui_heading(ui, "Roll back the public catalog");
+                if ui.button("Back to upload list").clicked() {
+                    app.view = View::Upload;
+                }
+                if app.saved_catalogs.is_empty() {
+                    ui.label("No saved catalogs. One is saved to the private archive before each publish.");
+                }
+                let mut chosen = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("saved_catalogs")
+                    .show(ui, |ui| {
+                        for name in &app.saved_catalogs {
+                            ui.horizontal(|ui| {
+                                ui.label(name);
+                                if ui
+                                    .add_enabled(app.task.is_none(), egui::Button::new("Preview"))
+                                    .clicked()
+                                {
+                                    chosen = Some(name.clone());
+                                }
+                            });
+                        }
+                    });
+                if let Some(name) = chosen {
+                    app.preview_rollback(name);
+                }
+                return;
+            }
             View::Remote => {
+                if let Some(targets) = &app.bulk_trash {
+                    presentation::gui_heading(
+                        ui,
+                        format!("Move {} unreferenced mod files to Trash?", targets.len()),
+                    );
+                    ui.label("The published catalog no longer uses these files. Saved catalogs that use them can no longer be rolled back to until you restore them from Trash.");
+                    let mut confirmed = false;
+                    let mut cancelled = false;
+                    ui.horizontal_wrapped(|ui| {
+                        confirmed = ui.button("Move all to Trash").clicked();
+                        cancelled = ui.button("Cancel").clicked();
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("bulk_trash")
+                        .show(ui, |ui| {
+                            for target in targets {
+                                ui.label(&target.label);
+                            }
+                        });
+                    if confirmed {
+                        app.trash_unreferenced();
+                    } else if cancelled {
+                        app.bulk_trash = None;
+                    }
+                    return;
+                }
                 if let Some(target) = &app.trash_target {
-                    ui.heading("Move remote file to Trash?");
+                    presentation::gui_heading(ui, "Move remote file to Trash?");
                     ui.label(&target.label);
                     ui.label(target.impact);
                     ui.horizontal_wrapped(|ui| {
@@ -1913,6 +2126,15 @@ impl eframe::App for Desktop {
                     {
                         app.show_remote(screen);
                     }
+                    if ui
+                        .add_enabled(
+                            app.task.is_none() && app.remote.is_some(),
+                            egui::Button::new("Move unreferenced files to Trash…"),
+                        )
+                        .clicked()
+                    {
+                        app.request_bulk_trash();
+                    }
                 });
                 if let Some(inventory) = &app.remote {
                     app.trash_target = inventory.gui(ui, app.task.is_none());
@@ -1929,7 +2151,7 @@ impl eframe::App for Desktop {
                 return;
             }
             if !picker.nexus_hits.is_empty() {
-                ui.heading("Fallout 76 Nexus Mods results");
+                presentation::gui_heading(ui, "Fallout 76 Nexus Mods results");
                 if ui.button("Back to mod editor").clicked() {
                     picker.nexus_hits.clear();
                     return;
@@ -1962,11 +2184,14 @@ impl eframe::App for Desktop {
             }
             ui.label(app.root.display().to_string());
             if picker.is_mod() {
-                ui.heading(if matches!(picker.mode, PickerMode::Edit(_)) {
-                    "Edit mod"
-                } else {
-                    "Add mod"
-                });
+                presentation::gui_heading(
+                    ui,
+                    if matches!(picker.mode, PickerMode::Edit(_)) {
+                        "Edit mod"
+                    } else {
+                        "Add mod"
+                    },
+                );
                 let field_width = (ui.available_width() - 160.0).max(140.0);
                 egui::Grid::new("mod_fields")
                     .spacing([12.0, 8.0])
@@ -2148,6 +2373,10 @@ impl eframe::App for Desktop {
                     *confirm = false;
                     app.show_remote(screen);
                 }
+                if ui.button("Roll back…").clicked() {
+                    *confirm = false;
+                    app.open_rollback(screen);
+                }
                 if ui.button("Select upload files…").clicked() {
                     *confirm = false;
                     app.show_picker(PickerMode::Upload);
@@ -2208,7 +2437,7 @@ impl eframe::App for Desktop {
             }
         }
         ui.separator();
-        ui.heading("Upload list");
+        presentation::gui_heading(ui, "Upload list");
         if let Some(draft) = app.presets.pending() {
             ui.collapsing(
                 format!("{} pending preset changes", draft.changes().len()),

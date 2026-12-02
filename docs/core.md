@@ -89,8 +89,25 @@ Mount a fresh element for each cold launch. Tray restore should reuse the
 existing main screen.
 
 The B-for-Brahmin logo comes from the original project's bundled terminal
-artwork. The Rust startup module exposes the original RGBA image and
-Classic palette for the Linux and Windows GUI and TUI variants.
+artwork. The Rust startup module exposes the original RGBA image.
+
+## Brahmin family look
+
+All B for Brahmin apps share one look. B for Brahmin Bot's `src/theme.py` is
+the reference. `brahmin_core::palette` holds its colors, and `themes.css`
+uses them as the default `brahmin` theme. The rules:
+
+- Every group is a titled box: a header strip with an accent edge and an
+  uppercase title. Use `presentation::gui_heading` in the GUI and
+  `presentation::tui_box` in the TUI.
+- Box and field outlines use `palette::BOX`, at least 3:1 against every
+  surface they sit on. `palette::LINE` is only for thin rules inside a box.
+- Selection is the accent bar with ink text (`presentation::tui_selected`).
+- Body text is at least 7:1 and secondary text at least 4.5:1. Desktop body
+  text is 17 px. `presentation::gui_style` applies the palette, outlines, and
+  text sizes, and `gui_brand` draws the title band.
+
+The palette's unit test enforces the contrast ratios.
 
 ## Native status bar and About
 

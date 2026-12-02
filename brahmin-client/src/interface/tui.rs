@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListState, Paragraph, Wrap},
+    widgets::{List, ListState, Paragraph, Wrap},
 };
 
 use super::{Browser, HELP};
@@ -42,8 +42,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     Constraint::Length(3),
                 ])
                 .areas(frame.area());
-                let (r, g, b) = startup::CLASSIC_ACCENT;
-                let accent = Color::Rgb(r, g, b);
+                let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
                 let logo = startup::terminal_logo()
                     .into_iter()
                     .enumerate()
@@ -115,14 +114,14 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     frame.render_widget(
                         Paragraph::new(choice)
                             .style(Style::new().fg(accent))
-                            .block(Block::bordered().title("Presets")),
+                            .block(brahmin_core::presentation::tui_box().title("Presets")),
                         presets,
                     );
                     files
                 } else {
                     files
                 };
-                let block = Block::bordered().title(format!("Mod catalog · {}", browser.visible.len()));
+                let block = brahmin_core::presentation::tui_box().title(format!("Mod catalog · {}", browser.visible.len()));
                 if browser.catalog.is_some() && browser.visible.is_empty() {
                     frame.render_widget(Paragraph::new("No mods in this preset.").block(block), files);
                 } else {
@@ -130,7 +129,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                         .map(|entry| format!("{:?}  {:?}", entry.name, entry.version));
                     frame.render_stateful_widget(
                         List::new(items)
-                            .highlight_style(Style::new().fg(Color::Black).bg(accent))
+                            .highlight_style(brahmin_core::presentation::tui_selected())
                             .block(block),
                         files,
                         &mut list,
@@ -147,10 +146,12 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     details.push('\n');
                     details
                 });
-                let keys = if browser.downloading() {
+                let keys = if browser.clear_confirm.is_some() {
+                    "Y Delete kept downloads    Any other key Cancel\n"
+                } else if browser.downloading() {
                     "C Cancel download (verified files are kept)\nPgUp/PgDn Scroll status"
                 } else {
-                    "Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit"
+                    "Enter Download    R Refresh catalog    K Clear kept downloads\nS Settings    H Help    L Full error log    V About    Q Quit"
                 };
                 let status_text = format!(
                     "{keys}\n{}{details}",
@@ -199,6 +200,14 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
             if key.kind != KeyEventKind::Press || browser.busy() {
                 continue;
             }
+            if browser.clear_confirm.is_some() {
+                if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                    browser.confirm_clear_kept();
+                } else {
+                    browser.cancel_clear_kept();
+                }
+                continue;
+            }
             if matches!(screen, Screen::Errors) {
                 match key.code {
                     KeyCode::Up => browser.errors.scroll(false),
@@ -232,6 +241,7 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     }
                 }
                 KeyCode::Enter => browser.install(&mut screen),
+                KeyCode::Char('k' | 'K') => browser.request_clear_kept(&mut screen),
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
                     browser.selected =

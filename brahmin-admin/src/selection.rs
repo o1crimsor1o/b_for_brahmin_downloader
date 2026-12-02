@@ -208,7 +208,7 @@ pub fn export_catalog_manifest(
     catalog_path: &Path,
     root: &Path,
 ) -> Result<PathBuf> {
-    let (mut manifest, _) = plan::prepare(catalog, None)?;
+    let mut manifest = plan::prepare(catalog, None)?;
     let root = root.canonicalize().context("opening the mods directory")?;
     plan::validate_sources(catalog, &manifest, &root)?;
     manifest.last_updated = timestamp()?;
