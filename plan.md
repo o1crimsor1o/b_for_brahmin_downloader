@@ -565,7 +565,7 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 | Phase | Status at 0.20.0 |
 | --- | --- |
-| 0. Proton Drive spike | Probe implemented. Live anonymous listing and verified downloads passed. Authenticated replacement, quota, and move checks remain open. |
+| 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, and rollback passed. Quota and move checks remain open. |
 | 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
 | 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, and private backup and restore. App publishing remains open. |
 | 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |

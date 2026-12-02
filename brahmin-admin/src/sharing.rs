@@ -139,7 +139,8 @@ enum TaskOutput {
     SavedCatalogs(Vec<String>),
     Published(AdminCatalog),
     Remote(remote::Inventory),
-    Trashed(Result<remote::Inventory>),
+    /// How many files moved to Trash, and the inventory reloaded afterwards.
+    Trashed(usize, Result<remote::Inventory>),
     Setup([setup::Check; 3]),
 }
 
@@ -791,6 +792,7 @@ impl Sharing {
                 let runtime = publisher_runtime()?;
                 runtime.block_on(remote::trash_all(&targets, &root, &access))?;
                 Ok(TaskOutput::Trashed(
+                    targets.len(),
                     runtime.block_on(remote::inspect(&access)),
                 ))
             },
@@ -850,6 +852,7 @@ impl Sharing {
                 let runtime = publisher_runtime()?;
                 runtime.block_on(target.trash(&root, &access))?;
                 Ok(TaskOutput::Trashed(
+                    1,
                     runtime.block_on(remote::inspect(&access)),
                 ))
             },
@@ -1108,15 +1111,18 @@ impl Sharing {
                 self.apply_inventory(inventory);
                 "Remote view refreshed".into()
             }
-            Ok(Ok(TaskOutput::Trashed(Ok(inventory)))) => {
+            Ok(Ok(TaskOutput::Trashed(count, Ok(inventory)))) => {
                 self.apply_inventory(inventory);
-                "File moved to Proton Drive Trash".into()
+                format!("{} moved to Proton Drive Trash", moved_files(count))
             }
-            Ok(Ok(TaskOutput::Trashed(Err(error)))) => {
+            Ok(Ok(TaskOutput::Trashed(count, Err(error)))) => {
                 self.remote = None;
                 self.errors
                     .record("Refresh after moving file to Trash", &error, &self.access);
-                "File moved to Trash. Refresh remote to reload the inventory.".into()
+                format!(
+                    "{} moved to Trash. Refresh remote to reload the inventory.",
+                    moved_files(count)
+                )
             }
             Ok(Ok(TaskOutput::Setup(checks))) => {
                 let mut labels = setup::LABELS.into_iter();
@@ -1451,6 +1457,14 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             }
         }
     })
+}
+
+fn moved_files(count: usize) -> String {
+    if count == 1 {
+        "File".into()
+    } else {
+        format!("{count} files")
+    }
 }
 
 #[cfg(feature = "tui")]

@@ -31,7 +31,7 @@ Three crates share one version:
 - **brahmin-core** – the contracts and pure logic both apps depend on.
   - `manifest`: the public `fallout76_mods_versions.json` (`MANIFEST_FILENAME`). Always call `Manifest::validate` before using entries; it enforces path safety (Windows device names, case-insensitive filename collisions, file-vs-directory conflicts) and preset membership.
   - `catalog`: the private `AdminCatalog` (`admin_catalog.json`, never published) and `BrahminExport` import previews/profile staging from B-for-Brahmin exports. Imports are non-destructive merges that return a candidate catalog rather than mutating the current one.
-  - `backend::ProtonBackend`: the only abstraction for Proton Drive I/O. `PublicLinkBackend` (via `proton-drive-rs`/`proton-sdk`, pinned to `=0.12.6`) does public listing and streamed downloads; upload/move default to `bail!`.
+  - `backend::ProtonBackend`: the only abstraction for Proton Drive I/O. `PublicLinkBackend` (via `proton-drive-rs`/`proton-sdk`, pinned to `=0.14.0`) does public listing and streamed downloads; upload/move default to `bail!`.
   - `integrity`: streaming SHA-256 (`HashingWriter`, `hash_reader`) used to verify downloads before they replace anything.
   - `client_state`, `detection`, `share_settings`, `startup`: downloader state files, B-for-Brahmin mod directory detection, Viewer-link/password parsing, embedded startup assets.
   - `palette`: the Brahmin family colors shared with the bot, mod manager, and Item Search (rules in `docs/core.md`).

@@ -102,11 +102,17 @@ Proton pins, the `directories` dependency, and transitive `reqwest`.
 
 | Package | Locked | Candidate reported by Cargo |
 | --- | --- | --- |
-| `proton-drive-rs` | 0.12.6 | 0.12.11 |
-| `proton-sdk` | 0.12.6 | 0.12.11 |
+| `proton-drive-rs` | 0.12.6 | 0.12.11 (0.14.0 adopted in 0.20.0) |
+| `proton-sdk` | 0.12.6 | 0.12.11 (0.14.0 adopted in 0.20.0) |
 | `directories` | 5.0.1 | 6.0.0 |
 | `reqwest` | 0.13.1 | 0.13.5 |
 
 The registry index also listed Proton 0.13.0. Version 0.2.0 keeps the previously reviewed third-party versions. It uses the
 already-locked `libc` directly for Linux safe-open flags. Evaluate Proton upgrades as a pair against the live
 public-link QA and repeat the audit before treating a version change as a fix.
+
+Version 0.20.0 moves both Proton pins to 0.14.0 after the live QA recorded in
+[qa.md](qa.md#0200-live-publishing-on-a-disposable-share). No code changes were
+needed. The lockfile still resolves `pgp 0.21.1`, `rsa 0.9.10`,
+`curve25519-dalek 4.1.3`, `crypto-bigint 0.5.5`, and `chrono 0.4.45`, so the
+advisories above remain open.

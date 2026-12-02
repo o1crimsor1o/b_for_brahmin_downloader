@@ -177,3 +177,36 @@ up to six Fallout 76 mod pages appear. Select a page, save, and reopen
 the mod to confirm the URL persists. Use **Search in browser** to check
 the filtered DuckDuckGo search. If testing with a personal Nexus Mods
 key, keep it out of output, screenshots, and committed files.
+
+## 0.20.0 live publishing on a disposable share
+
+On 2026-12-01 (UTC 2026-12-02), with `proton-drive-rs` and `proton-sdk` 0.14.0,
+the Linux publisher and downloader ran against a new Viewer share,
+`/my-files/Brahmin_QA_Public`, with `BRAHMIN_PRIVATE_DIR` set to the unshared
+`/my-files/Brahmin_QA_Private`. Two fixture mods held three random files.
+
+1. **Backup and restore.** `backup` uploaded a fixture catalog and `restore`
+   wrote a valid copy to a new path. A second restore to that path was refused.
+   A backup into the shared `Fallout76_Public` folder was refused before any
+   upload.
+2. **First publish.** The first dry run, made minutes after the link was
+   created, failed the destination check ("must be a folder with a public
+   link"), although `proton-drive filesystem info` reported the link
+   moments later. The retry passed. The dry run listed three uploads below
+   `mods/<sha256>/`, and the publish verified them. `brahmin-client list`
+   showed both mods. The three downloads matched the local files' SHA-256.
+3. **Replace and unpublish.** Changing QA Alpha's archive (1.0 → 1.1) and
+   unsharing QA Beta uploaded one file to a new content path. The old Alpha file
+   and both Beta files were listed as staying on Drive. The downloader listed
+   only Alpha 1.1, and its download matched the new file.
+4. **Rollback.** `catalog-history` listed the outgoing catalog.
+   `rollback` to it republished Alpha 1.0 and Beta without uploads, and the
+   downloaded Beta files matched. Rolling forward to the 1.1 catalog worked
+   the same way.
+5. **Unreferenced cleanup.** In the TUI, Show remote (R) listed five files, and
+   Trash unreferenced (T, Y) moved the three files no catalog used to Trash.
+   The manifest and Alpha 1.1 remained, and Alpha 1.1 still downloaded intact.
+6. **Rollback after cleanup.** A rollback to the first catalog was refused
+   and named the three trashed files.
+
+No share token or fragment appeared in any command output.
