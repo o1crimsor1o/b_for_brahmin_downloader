@@ -152,6 +152,12 @@ impl CliBackend {
             brahmin_core::manifest::is_relative_path(relative),
             "invalid upload destination"
         );
+        ensure!(
+            !relative
+                .split('/')
+                .any(|component| component.starts_with('-')),
+            "public folder names cannot start with '-': {relative:?}"
+        );
         let mut named = root.clone();
         let mut pinned = root.clone();
         for component in relative.split('/') {
@@ -331,5 +337,21 @@ impl ProtonBackend for CliBackend {
     async fn move_file(&self, remote_src: &str, remote_dst: &str) -> Result<()> {
         Self::filesystem("move", &[remote_src.as_ref(), remote_dst.as_ref()]).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_folder_names_that_look_like_cli_options() {
+        let mut backend = CliBackend::new(None);
+        backend.publication = Some("/my-files/Public".to_owned());
+        let error = backend
+            .destination_for_upload("/my-files/Public/mods/--help")
+            .await
+            .expect_err("a leading dash must be rejected before running the CLI");
+        assert!(error.to_string().contains("cannot start with '-'"));
     }
 }

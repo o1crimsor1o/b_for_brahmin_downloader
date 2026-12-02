@@ -47,6 +47,30 @@ advisories and warning.
   share walk is used for explicit listing. Each call still starts its own
   public-link session.
 
+## Follow-up review in 0.17.1
+
+Reviewed on 2026-12-01 against 0.17.0, covering the downloader, saved-profile
+import, Nexus Mods search, remote trash, and the publisher's Drive CLI calls.
+Manifest path validation, symlink and reparse-point checks, staged downloads,
+private catalog permissions, and terminal text sanitization held up.
+
+1. **Medium · Fixed · Upload snapshots were staged in the system temp
+   directory.** On systems where `/tmp` is RAM-backed, a multi-gigabyte
+   archive could exhaust memory or fail mid-copy. Snapshots now stage in an
+   owner-only directory under the user cache, for example
+   `~/.cache/brahmin-admin`. Backup and restore staging is unchanged.
+2. **Low · Fixed · Folder names reached `proton-drive create-folder` as bare
+   arguments.** A catalog filename with a folder starting with `-` could be
+   parsed as a CLI option. The publisher now rejects such public folder names
+   before running the CLI.
+3. **Low · Open · Redaction matches only the literal link, token, fragment,
+   and password.** Percent-encoded or partial copies in upstream error text
+   would remain visible in the Error log.
+4. **Resolved in 0.18.0 · Bundle installs were not recoverable.** If a rename
+   failed after earlier files were installed, the bundle was left partly
+   updated. The downloader now records the install before moving files and
+   finishes it from the verified copies on the next run.
+
 ## RustSec results
 
 A refreshed `cargo audit` scanned 661 locked dependencies and exited with

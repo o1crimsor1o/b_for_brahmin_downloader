@@ -5,6 +5,7 @@ mod interface;
 use std::{
     env,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -91,11 +92,16 @@ async fn main() -> Result<()> {
                 entry.requires
             );
         }
-        let result = download::install(&backend, link, entry, &root).await?;
-        println!(
-            "Installed {} files, preserved {} existing files",
-            result.installed, result.preserved
-        );
+        let progress = download::Progress::default();
+        let install = download::install(&backend, link, entry, &root, &progress);
+        tokio::pin!(install);
+        let result = loop {
+            tokio::select! {
+                result = &mut install => break result?,
+                () = tokio::time::sleep(Duration::from_secs(2)) => eprintln!("{}", progress.summary()),
+            }
+        };
+        println!("{result}");
     } else {
         for entry in &manifest.mods {
             println!(

@@ -108,12 +108,45 @@ Download installs the files attached to that mod in the public catalog.
 Presets group mod records for browsing.
 
 The downloader validates the public manifest and checks free space on the
-destination drive before downloading. It stages the selected bundle inside
-`.staging/`, verifies the declared size and SHA-256 of each file, and starts
-installation once every required file has verified. Files marked
-`install_if_missing` keep their existing local copies. Each verified file is
-committed separately, so an I/O failure during installation can leave the
-bundle partly installed. Rerun the command after clearing the error.
+destination drive before downloading. It verifies the declared size and
+SHA-256 of each file and starts installation once every required file has
+verified. Files marked `install_if_missing` keep their existing local copies.
+Installed files that already match the catalog are skipped and reported as
+up to date.
+
+### Progress, retries, and cancellation
+
+While a download runs, the status line shows the current file, its position
+in the bundle, bytes completed of the bundle total, and the transfer rate.
+A failed transfer is retried up to three times, after 2 and 5 seconds, and
+the status line shows the next attempt. The CLI prints the same status to
+standard error every 2 seconds.
+
+Choose **Cancel download** in the GUI or press **C** in the TUI. Installed
+files are not changed. Files that finished downloading and verifying are kept.
+The next download of a mod that uses them checks them again and skips
+transferring them. Ending the process has the same effect.
+
+### Staging and recovery
+
+The downloader keeps its working files in `.staging/` inside the mods
+directory:
+
+| Path | Contents |
+| --- | --- |
+| `verified/` | Downloads that passed their size and SHA-256 check, named by SHA-256 |
+| `partial/` | Transfers in progress, cleared at the start of each download |
+| `download_queue.json` | Record of an install that is moving files into place |
+| `client.lock` | Lock that allows one downloader per mods directory |
+
+Before moving files into the mods directory, the downloader records the
+bundle in `download_queue.json`. If installation stops partway, for example
+because of a crash or power loss, the next download finishes the recorded
+install from the verified copies before starting new work. It does not need
+the network to do this. The GUI and TUI report an unfinished install when
+they open. A verified copy that is not installed stays in `verified/` until
+a download uses it. To reclaim the space, delete `.staging/verified/` while
+no downloader is running.
 
 The GUI and TUI cover catalog browsing and single-bundle downloads. The
 Tauri desktop workflow, application downloads, persistent queue, and

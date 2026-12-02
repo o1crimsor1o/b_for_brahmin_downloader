@@ -13,7 +13,7 @@ use brahmin_core::{
     share_settings::ShareAccess,
 };
 
-use crate::download::{self, InstallResult};
+use crate::download::{self, InstallResult, Progress};
 
 #[cfg(feature = "gui")]
 mod gui;
@@ -61,6 +61,7 @@ pub struct Browser {
     selected: usize,
     status: String,
     pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
+    progress: Option<Arc<Progress>>,
 }
 
 enum Outcome {
@@ -80,10 +81,12 @@ impl Browser {
             selected: 0,
             status: "Open Settings to add a Proton Drive Viewer link.".into(),
             pending: None,
+            progress: None,
         };
         if !browser.access.link.is_empty() {
             browser.refresh();
         }
+        browser.status = browser.with_interrupted_install_notice(browser.status.clone());
         browser
     }
 
@@ -134,6 +137,34 @@ impl Browser {
         true
     }
 
+    fn with_interrupted_install_notice(&mut self, status: String) -> String {
+        let Some(root) = &self.root else {
+            return status;
+        };
+        match download::interrupted_install(root) {
+            Ok(Some(mods)) => {
+                format!(
+                    "{status} · An interrupted install of {mods} finishes before the next download"
+                )
+            }
+            Ok(None) => status,
+            Err(error) => self
+                .errors
+                .record("Check interrupted installs", &error, &self.access),
+        }
+    }
+
+    fn downloading(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    fn cancel_download(&mut self) {
+        if let Some(progress) = &self.progress {
+            progress.cancel();
+            self.status = progress.summary();
+        }
+    }
+
     fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -174,6 +205,8 @@ impl Browser {
             return;
         };
         let access = self.access.clone();
+        let progress = Arc::new(Progress::default());
+        let worker_progress = Arc::clone(&progress);
         self.start(
             "Download",
             "Downloading and verifying mod files…",
@@ -184,10 +217,14 @@ impl Browser {
                     &access.link,
                     &catalog.mods[selected],
                     &root,
+                    &worker_progress,
                 ))?;
                 Ok(Outcome::Installed(result))
             },
         );
+        if self.busy() {
+            self.progress = Some(progress);
+        }
     }
 
     fn start(
@@ -217,19 +254,26 @@ impl Browser {
         let operation = *operation;
         let outcome = match pending.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Some(progress) = &self.progress {
+                    self.status = progress.summary();
+                }
+                return;
+            }
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err(anyhow::anyhow!("the downloader worker exited unexpectedly"))
             }
         };
         self.pending = None;
+        self.progress = None;
         self.status = match outcome {
-            Ok(Outcome::Catalog(catalog)) => self.update_catalog(catalog),
-            Ok(Outcome::Installed(result)) => {
-                format!(
-                    "Installed {} files, preserved {} existing files",
-                    result.installed, result.preserved
-                )
+            Ok(Outcome::Catalog(catalog)) => {
+                let status = self.update_catalog(catalog);
+                self.with_interrupted_install_notice(status)
+            }
+            Ok(Outcome::Installed(result)) => result.to_string(),
+            Err(error) if error.downcast_ref::<download::Cancelled>().is_some() => {
+                error.to_string()
             }
             Err(error) => self.errors.record(operation, &error, &self.access),
         };
@@ -355,6 +399,7 @@ mod tests {
             selected: 0,
             status: String::new(),
             pending: None,
+            progress: None,
         };
         let mut catalog: Manifest = serde_json::from_value(serde_json::json!({
             "schema_version": 1,

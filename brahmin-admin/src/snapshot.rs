@@ -44,7 +44,7 @@ impl VerifiedSnapshot {
             "source {source:?} must be a regular file"
         );
 
-        let staging = crate::store::private_staging()?;
+        let staging = crate::store::upload_staging()?;
         let path = staging.path().join(name);
         let mut writer = HashingWriter::new(File::create(&path)?);
         let size = io::copy(

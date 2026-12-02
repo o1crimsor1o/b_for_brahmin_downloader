@@ -88,6 +88,9 @@ struct Sharing {
     profile_preview: Option<profile_import::Proposal>,
     #[cfg(feature = "tui")]
     profile_scroll: u16,
+    publish_preview: Option<publish::PublishPlan>,
+    #[cfg(feature = "tui")]
+    publish_scroll: u16,
     remote: Option<remote::Inventory>,
     trash_target: Option<remote::TrashTarget>,
     #[cfg(feature = "tui")]
@@ -107,12 +110,14 @@ enum View {
     Upload,
     Presets,
     ProfileImport,
+    PublishPreview,
     Remote,
 }
 
 enum TaskOutput {
     Status(String),
     NexusSearch(nexus_search::Outcome),
+    PublishPreview(Box<publish::PublishPlan>),
     Published(AdminCatalog),
     Remote(remote::Inventory),
     Trashed(Result<remote::Inventory>),
@@ -358,6 +363,9 @@ impl Sharing {
             profile_preview: None,
             #[cfg(feature = "tui")]
             profile_scroll: 0,
+            publish_preview: None,
+            #[cfg(feature = "tui")]
+            publish_scroll: 0,
             remote: None,
             trash_target: None,
             #[cfg(feature = "tui")]
@@ -787,7 +795,7 @@ impl Sharing {
         });
     }
 
-    fn upload(&mut self, include_files: bool) {
+    fn preview_upload(&mut self, include_files: bool) {
         let (path, root, drive, access, draft) = (
             self.catalog.clone(),
             self.root.clone(),
@@ -796,24 +804,55 @@ impl Sharing {
             self.presets.pending().cloned(),
         );
         self.start(
-            "Upload & publish",
-            if include_files {
-                "Uploading selected files and verifying public copies…"
-            } else {
-                "Publishing preset changes…"
+            "Preview publish",
+            "Preparing the publish preview. Nothing is written yet…",
+            move || {
+                let mut catalog = store::load_or_create_catalog(&path)?;
+                if let Some(draft) = &draft {
+                    draft.apply(&mut catalog)?;
+                }
+                let plan = publisher_runtime()?.block_on(publish::preview(
+                    catalog,
+                    &root,
+                    &drive,
+                    &access,
+                    include_files,
+                ))?;
+                Ok(TaskOutput::PublishPreview(Box::new(plan)))
             },
+        );
+    }
+
+    fn cancel_publish_preview(&mut self) {
+        self.publish_preview = None;
+        self.view = View::Upload;
+        self.status = "Publish cancelled. Nothing was written.".into();
+    }
+
+    fn publish_previewed(&mut self) {
+        let Some(plan) = self.publish_preview.take() else {
+            return;
+        };
+        self.view = View::Upload;
+        let (path, access, draft) = (
+            self.catalog.clone(),
+            self.access.clone(),
+            self.presets.pending().cloned(),
+        );
+        self.start(
+            "Upload & publish",
+            "Uploading the previewed changes and verifying public copies…",
             move || {
                 let _lock = draft.as_ref().map(|_| store::lock_catalog(&path)).transpose()?;
                 let mut catalog = store::load_or_create_catalog(&path)?;
                 if let Some(draft) = &draft {
                     draft.apply(&mut catalog)?;
                 }
-                let runtime = publisher_runtime()?;
-                if include_files {
-                    runtime.block_on(publish::selected(&catalog, &root, &drive, &access))?;
-                } else {
-                    runtime.block_on(publish::presets_only(&catalog, &drive, &access))?;
-                }
+                anyhow::ensure!(
+                    &catalog == plan.catalog(),
+                    "The private catalog changed after the preview. Preview again before publishing."
+                );
+                publisher_runtime()?.block_on(publish::execute(&plan, &access))?;
                 if draft.is_some() {
                     store::save_catalog(&path, &catalog)
                         .context("The public catalog was uploaded, but saving the private preset lists failed. Retry to save the draft.")?;
@@ -886,6 +925,15 @@ impl Sharing {
                         .into()
                 }
             },
+            Ok(Ok(TaskOutput::PublishPreview(plan))) => {
+                self.publish_preview = Some(*plan);
+                #[cfg(feature = "tui")]
+                {
+                    self.publish_scroll = 0;
+                }
+                self.view = View::PublishPreview;
+                "Review the publish preview. Nothing has been written yet.".into()
+            }
             Ok(Ok(TaskOutput::Published(catalog))) => {
                 self.presets.discard(&catalog);
                 self.state = catalog;
@@ -972,6 +1020,20 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 continue;
             }
             let event = event::read()?;
+            if matches!(screen, Screen::Main) && app.view == View::PublishPreview {
+                if let Event::Key(key) = &event
+                    && key.kind == KeyEventKind::Press
+                {
+                    if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                        if app.task.is_none() {
+                            app.publish_previewed();
+                        }
+                    } else if presentation::document_key(&mut app.publish_scroll, key.code, 'n') {
+                        app.cancel_publish_preview();
+                    }
+                }
+                continue;
+            }
             if matches!(screen, Screen::Main) && app.view == View::ProfileImport {
                 match (&app.profile_preview, &event) {
                     (None, Event::Key(key)) if key.code == KeyCode::Esc => app.view = View::Upload,
@@ -1144,9 +1206,9 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 upload_confirmed = false;
                 let can_publish_presets = app.can_publish_presets();
                 match key.code {
-                    KeyCode::Char('y' | 'Y') => app.upload(!can_publish_presets),
+                    KeyCode::Char('y' | 'Y') => app.preview_upload(!can_publish_presets),
                     KeyCode::Char('a' | 'A') if can_publish_presets && app.has_upload_files() => {
-                        app.upload(true)
+                        app.preview_upload(true)
                     }
                     _ => {}
                 }
@@ -1293,6 +1355,26 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 list,
             );
             Some(controls)
+        }
+        View::PublishPreview => {
+            let text = app
+                .publish_preview
+                .as_ref()
+                .map_or_else(String::new, |plan| {
+                    plan.lines
+                        .iter()
+                        .map(|line| presentation::terminal_text(line))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            frame.render_widget(
+                Paragraph::new(text)
+                    .block(Block::bordered().title("Publish preview"))
+                    .wrap(Wrap { trim: false })
+                    .scroll((app.publish_scroll, 0)),
+                list,
+            );
+            Some("↑↓ / PgUp PgDn Scroll    Y Publish these changes    N / Esc Cancel")
         }
         View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
         View::Remote => {
@@ -1770,6 +1852,33 @@ impl eframe::App for Desktop {
                 }
                 return;
             }
+            View::PublishPreview => {
+                ui.heading("Publish preview");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            app.task.is_none(),
+                            egui::Button::new("Publish these changes"),
+                        )
+                        .clicked()
+                    {
+                        app.publish_previewed();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.cancel_publish_preview();
+                    }
+                });
+                if let Some(plan) = &app.publish_preview {
+                    egui::ScrollArea::vertical()
+                        .id_salt("publish_preview")
+                        .show(ui, |ui| {
+                            for line in &plan.lines {
+                                ui.label(line);
+                            }
+                        });
+                }
+                return;
+            }
             View::Presets => {
                 if ui.button("Back to upload list").clicked() {
                     app.view = View::Upload;
@@ -2070,7 +2179,7 @@ impl eframe::App for Desktop {
                     ui.label(format!("Publish to {}?", app.drive));
                     if app.can_publish_presets() {
                         if ui.button("Publish presets only").clicked() {
-                            app.upload(false);
+                            app.preview_upload(false);
                             *confirm = false;
                         }
                         if ui
@@ -2080,11 +2189,11 @@ impl eframe::App for Desktop {
                             )
                             .clicked()
                         {
-                            app.upload(true);
+                            app.preview_upload(true);
                             *confirm = false;
                         }
-                    } else if ui.button("Confirm upload").clicked() {
-                        app.upload(true);
+                    } else if ui.button("Preview upload").clicked() {
+                        app.preview_upload(true);
                         *confirm = false;
                     }
                     if ui.button("Cancel").clicked() {

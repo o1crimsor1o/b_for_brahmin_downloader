@@ -12,6 +12,7 @@ gui = ["dep:reqwest", "dep:eframe", "brahmin-core/gui"]
 
 [dependencies]
 anyhow = "1"
+directories = "5.0.1"
 libc = "0.2"
 brahmin-core = { path = "../brahmin-core" }
 serde = { version = "1", features = ["derive"] }

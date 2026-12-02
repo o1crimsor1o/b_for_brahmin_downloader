@@ -10,6 +10,19 @@ use serde::de::DeserializeOwned;
 use tempfile::NamedTempFile;
 
 pub fn private_staging() -> Result<tempfile::TempDir> {
+    private_staging_in(&std::env::temp_dir())
+}
+
+/// Upload copies can be several gigabytes, and `/tmp` is often RAM-backed.
+pub fn upload_staging() -> Result<tempfile::TempDir> {
+    let dirs = directories::ProjectDirs::from("org", "B-for-Brahmin", "brahmin-admin")
+        .context("locating the user cache directory for upload staging")?;
+    let cache = dirs.cache_dir();
+    std::fs::create_dir_all(cache).with_context(|| format!("creating {cache:?}"))?;
+    private_staging_in(cache)
+}
+
+fn private_staging_in(directory: &Path) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("brahmin-");
     #[cfg(unix)]
@@ -18,8 +31,8 @@ pub fn private_staging() -> Result<tempfile::TempDir> {
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     builder
-        .tempdir()
-        .context("creating private staging directory")
+        .tempdir_in(directory)
+        .with_context(|| format!("creating private staging directory in {directory:?}"))
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {

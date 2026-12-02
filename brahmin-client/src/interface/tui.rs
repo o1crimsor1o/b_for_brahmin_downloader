@@ -147,8 +147,13 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                     details.push('\n');
                     details
                 });
+                let keys = if browser.downloading() {
+                    "C Cancel download (verified files are kept)\nPgUp/PgDn Scroll status"
+                } else {
+                    "Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit"
+                };
                 let status_text = format!(
-                    "Enter Download    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit\n{}{details}",
+                    "{keys}\n{}{details}",
                     browser.root.as_deref().map_or_else(
                         || "Mods directory is unset. Open Settings to choose a folder.\n".into(),
                         |path| format!("{}\n", presentation::terminal_text(&path.display().to_string())),
@@ -181,6 +186,14 @@ pub fn run(root: Option<PathBuf>) -> Result<()> {
                 for _ in 0..5 {
                     browser.errors.scroll(key.code == KeyCode::PageDown);
                 }
+                continue;
+            }
+            if key.kind == KeyEventKind::Press
+                && matches!(screen, Screen::Main)
+                && browser.downloading()
+                && matches!(key.code, KeyCode::Char('c' | 'C'))
+            {
+                browser.cancel_download();
                 continue;
             }
             if key.kind != KeyEventKind::Press || browser.busy() {

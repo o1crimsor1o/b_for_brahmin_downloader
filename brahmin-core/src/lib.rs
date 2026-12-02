@@ -7,4 +7,5 @@ pub mod manifest;
 #[cfg(any(feature = "gui", feature = "tui"))]
 pub mod presentation;
 pub mod share_settings;
+pub mod size;
 pub mod startup;

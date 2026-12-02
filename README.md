@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.17.0**.
+Current workspace version **0.18.0**.
 
 B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
 a Proton Drive share. The current workspace contains the public-share probe and
@@ -56,6 +56,16 @@ selected remote file to Proton Drive Trash.
 Choose a preset above the downloader's mod list. Use **Refresh catalog**
 (**R** in the terminal) to check for changes after the publisher updates
 the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
+
+**Upload & publish** shows a preview of every public write before anything
+is uploaded. On the CLI, add `--dry-run` to `publish` to print it and stop.
+[Publish preview](docs/publisher.md#select-generate-and-publish)
+
+Downloads show progress and transfer rate, retry failed transfers, and can
+be cancelled with **Cancel download** (**C** in the terminal). Verified files
+are kept for the next attempt, and an install interrupted while moving files
+into place finishes on the next download.
+[Progress and recovery](docs/downloader.md#progress-retries-and-cancellation)
 
 ## Search for Nexus Mods links
 

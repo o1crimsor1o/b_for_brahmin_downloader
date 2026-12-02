@@ -11,33 +11,41 @@
 
 ## Current status
 
-The workspace is at **0.16.1**. Linux has separate publisher and downloader
-GUI and TUI executables. Windows has separate downloader GUI and TUI
-executables. Each variant also exposes CLI commands. See the
+The workspace is at **0.18.0** on `development`. The
+companion B for Brahmin exporter is at **0.37.0** (commit `af9f9fe` on its
+`development` branch). Linux has separate publisher and downloader GUI and
+TUI executables. Windows has separate downloader GUI and TUI executables.
+Each variant also exposes CLI commands. See the
 [build matrix](README.md#build-with-make).
 
 | Area | Available now | Open work |
 | --- | --- | --- |
-| Shared native interfaces | Animated Brahmin status bar, Settings, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, and remote inventory with single-file trash | Publish preview, routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
-| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog | Transfer progress and cancellation, recovery after interrupted transfers or partial installs, installed-version tracking, cached catalog, app downloads and updates |
-| Release verification | Workspace tests, formatting, Clippy, staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and earlier Wine coverage of the CLI | Current interactive Linux GUI and native Windows QA, clean-machine packaging and upgrade checks |
+| Shared native interfaces | Animated Brahmin status bar, Settings with larger desktop input fields, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
+| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file trash, and a binding publish preview in the GUI, TUI, and CLI (`--dry-run`) | Routine replacements and unpublishing, catalog maintenance and backup controls in the UI |
+| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts, and recovery of interrupted installs | Installed-version tracking, multi-download queue, cached catalog, app downloads and updates |
+| Release verification | 0.17.0 workspace tests, formatting, Clippy, and a Linux TUI profile round trip. Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
 
 1. **First-run setup.** The publisher checks CLI availability, account access,
-   and whether the Viewer link matches the authenticated folder. Remaining work
-   is to remember ordinary settings across launches and use the OS credential
-   store for persisted share credentials.
-2. **Catalog maintenance.** Show a dry-run summary before public writes.
+   and whether the Viewer link matches the authenticated folder. Share
+   credentials stay in `BRAHMIN_SHARE_URL` and `BRAHMIN_SHARE_PASSWORD`; an OS
+   credential store is not planned. Remaining work is to remember ordinary
+   settings across launches.
+2. **Catalog maintenance.** The publish preview (0.18.0) lists every public
+   write before it runs and refuses to publish if the share, the published
+   JSON, or the private catalog changed since the preview.
    Design replacement and unpublishing around versioned remote paths so the
    active manifest can keep pointing at verified files during publication.
    Define how to retire old blobs and recover a previous manifest. Continue
    treating an item already published as public until a remote operation
    removes access to it.
-3. **Long-transfer recovery.** Show bytes transferred, rate, and retry status.
-   Support safe cancellation, preserve verified staged files across restarts,
-   and recover partial final installs before building a multi-download queue.
+3. **Long-transfer recovery.** Available in 0.18.0: bytes transferred, rate,
+   and retry status; cancellation; verified staged files reused across
+   restarts; and an install record that finishes interrupted installs.
+   Remaining work is installed-version tracking and a multi-download queue.
+   Transfers restart a file from its first byte because the public-link
+   client has no ranged downloads.
 4. **Release readiness.** Verify install, launch, settings, keyboard navigation,
    and upgrades on clean Linux and native Windows systems. Document the
    publisher's external CLI requirement and review dependency advisories and
@@ -65,6 +73,16 @@ publisher. A preset references enabled mods in their saved load order. Re-import
 updates its membership and order while preserving catalog share selections.
 The source library path and download destination can differ. The publisher
 hashes the source and uploads it under the destination basename.
+
+The 0.17.0 milestone passed 20 workspace tests, formatting, and Clippy with
+warnings denied. A Linux scratch profile passed terminal export, publisher
+preview and apply, CLI re-import, and local manifest generation. The check
+covered saved order, enabled state, attachment path mapping, exclusion of
+install-root files and game INI snippets, and config preservation policy.
+A simulated publisher test verified the remote upload filename and bytes.
+Both mod-manager binaries built, and its tests passed with one existing
+translation coverage check skipped. Live Proton Drive publishing and
+downloader refresh of the imported preset remain pending for this milestone.
 
 ## 1. Architecture Overview & Tech Stack
 
@@ -492,7 +510,7 @@ Provide an **"Import from B-for-Brahmin JSON"** action (file picker, drag-and-dr
 
    * **Auto-Policy Mapping:** For newly added files, map `kind == "config"` -> `"update_policy": "install_if_missing"`, and `kind == "archive"` / `"other"` (or omitted) -> `"update_policy": "overwrite"` (falling back to extension heuristics `.json`/`.ini` -> `install_if_missing` when `kind` is omitted).
 
-   * **Optional Profile-to-Preset Sync:** When `profile_name` is present (e.g., `"Current Rotation"`), offer a toggle in the import preview to sync that preset tag to the imported `enabled: true` mods—explicitly listing any existing mods that will have that preset tag removed (never silently deleting those mods from `admin_catalog.json`).
+   * **Profile-to-Preset Sync (implemented):** Use Import profile in the GUI or TUI, or `import --preset` on the CLI. Preview the enabled mods in saved load order and the existing members that will be removed. Applying updates the preset membership in `admin_catalog.json` and retains the mod records.
 
 3. **Disk Hashing & Import Diff Preview:**
 
@@ -544,7 +562,16 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 * Include an **App Publisher** section on this page to upload other applications in the B-for-Brahmin family (Linux & Windows binaries, using `--file-conflict-strategy replace`) to the shared Proton Drive folder and update the `apps` array in `fallout76_mods_versions.json` for the Client App.
 
-## 6. Recommended Execution Phases for Implementing Agent
+## 6. Implementation phases
+
+| Phase | Status at 0.18.0 |
+| --- | --- |
+| 0. Proton Drive spike | Probe implemented. Live anonymous listing and verified downloads passed. Authenticated replacement, quota, and move checks remain open. |
+| 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
+| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, initial and additive publishing, preset updates, and a publish preview. Routine replacement and unpublishing, and GUI backup controls remain open. |
+| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |
+| 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
+
 
 1. **Phase 0 (Proton Drive Spike):** Initialize the Cargo workspace (`brahmin-core`) and prepare the probe. Phase 4 QA verifies: (a) opening a real public shared Proton Drive folder URL (`https://drive.proton.me/urls/<token>#<key>`) with zero login via `proton-drive-rs` (`ProtonDrivePublicLinkClient`) and stream-downloading a subfile by relative `path` with `x-pm-appversion: external-drive-brahmin@{version}`; (b) running `proton-drive filesystem upload --folder-conflict-strategy merge --file-conflict-strategy replace --json` and moving files between the shared root and `/my-files/Fallout76_Private_Archive/`.
 

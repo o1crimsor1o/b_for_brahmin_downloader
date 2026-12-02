@@ -258,9 +258,19 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
 4. Review the selection offline through **Generate JSON** or the `plan`
    command. Complete [publishing settings](#configure-publishing) before
    uploading.
-5. Choose **Upload & publish** and confirm (**U**, then **Y** in the TUI).
+5. Choose **Upload & publish** (**U** in the TUI) and pick what to publish.
+   The publisher reads the share and shows a **Publish preview** without
+   writing anything. It lists the catalog timestamp change, new and updated
+   mods, each file to upload with its size, files already on Drive that will
+   be re-verified, extra files, and preset changes. Choose **Publish these
+   changes** (**Y** in the TUI) to run exactly that plan, or **Cancel**
+   (**N** or **Esc**).
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
+
+   Publishing stops without writing if the public folder listing, the
+   published JSON, the private catalog, or the Viewer link changed after the
+   preview. Preview again to see the new state.
 
 ### Edit a mod from the upload list
 
@@ -281,8 +291,13 @@ still require a separate sync workflow.
 
 ```sh
 brahmin-admin-tui generate-json admin_catalog.json /path/to/mods
+brahmin-admin-tui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public --dry-run
 brahmin-admin-tui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public
 ```
+
+`publish` and `publish-initial` print the same preview before writing.
+Add `--dry-run` to stop after the preview. A dry run still reads the
+authenticated folder metadata and the public share.
 
 For automation, `extra-set` replaces the standalone selection with paths
 relative to the mods directory. `publish-extra` publishes that selection
@@ -302,7 +317,8 @@ cargo run --locked -p brahmin-admin -- plan admin_catalog.json /path/to/mods \
 
 Shared mods with selected files need a version. Re-import files changed since
 the catalog scan and rerun the plan. This preview uses local inputs only.
-Live Drive state, archived copies, and remote writes are handled separately.
+To compare against the live share, use `publish --dry-run` or the
+**Publish preview** in the GUI and TUI.
 
 ## Publish to a fresh share
 
@@ -318,8 +334,10 @@ cargo run --locked -p brahmin-admin -- publish-initial admin_catalog.json /path/
 
 The publisher checks that the Viewer link and the authenticated path identify
 the same Drive folder before uploading. It creates a private temporary copy
-of each source and checks its size and SHA-256 before upload. Allow enough free
-space in the system temporary directory for the largest file being published.
+of each source and checks its size and SHA-256 before upload. The copy is
+kept under the user cache directory, such as `~/.cache/brahmin-admin`, rather
+than `/tmp`, which is often stored in memory. Allow free space there for the
+largest file being published.
 The publisher streams public copies back to verify them and uploads the
 manifest after the selected mod files have passed. If an upload fails
 before the manifest is published, retry with the same catalog. Matching files

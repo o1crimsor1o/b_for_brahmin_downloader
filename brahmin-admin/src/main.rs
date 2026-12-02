@@ -36,15 +36,16 @@ const HELP: &str = "Usage:
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--preset] [--apply]
   brahmin-admin generate-json <catalog.json> <mod-directory>
-  brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root>
+  brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root> [--dry-run]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
-  brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp>
+  brahmin-admin publish-initial <catalog.json> <mod-directory> <shared-drive-root> <UTC-timestamp> [--dry-run]
   brahmin-admin backup <catalog.json> <shared-drive-root> [<private-drive-directory>]
   brahmin-admin restore <new-catalog.json> <shared-drive-root> [<private-drive-directory>]
 
 GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
+Publishing prints every planned write first. Add --dry-run to stop there.
 
 In the GUI, choose Edit mod from the upload list. In the TUI, highlight
 a mod and press I or Enter. Save mod updates the private catalog.
@@ -127,18 +128,17 @@ async fn main() -> Result<()> {
             println!("Saved {}", output.display());
         }
         Some("publish") => {
+            let (args, dry_run) = dry_run_flag(args);
             let [catalog, root, shared] = args else {
                 bail!("{HELP}");
             };
-            let catalog = store::read_json(Path::new(catalog))?;
             publish::selected(
-                &catalog,
+                store::read_json(Path::new(catalog))?,
                 Path::new(root),
                 shared.to_str().context("shared root must be Unicode")?,
-                &publish::cli_share_access()?,
+                dry_run,
             )
             .await?;
-            println!("Upload verified and public JSON published.");
         }
         Some("plan") => {
             let (catalog, root, previous) = match args {
@@ -153,18 +153,18 @@ async fn main() -> Result<()> {
             plan::show(&catalog, Path::new(root), previous)?;
         }
         Some("publish-initial") => {
+            let (args, dry_run) = dry_run_flag(args);
             let [catalog, root, shared, timestamp] = args else {
                 bail!("{HELP}");
             };
-            let catalog = store::read_json(Path::new(catalog))?;
             publish::initial(
-                &catalog,
+                store::read_json(Path::new(catalog))?,
                 Path::new(root),
                 shared.to_str().context("shared root must be Unicode")?,
                 timestamp.to_str().context("timestamp must be Unicode")?,
+                dry_run,
             )
             .await?;
-            println!("Upload verified and public JSON published.");
         }
         Some(command @ ("backup" | "restore")) => {
             let (catalog, shared, private) = match args {
@@ -277,6 +277,13 @@ fn import(args: &[OsString]) -> Result<()> {
         println!("  Shared file conflict: {error}");
     }
     Ok(())
+}
+
+fn dry_run_flag(args: &[OsString]) -> (&[OsString], bool) {
+    match args.split_last() {
+        Some((flag, rest)) if flag == "--dry-run" => (rest, true),
+        _ => (args, false),
+    }
 }
 
 fn drive_path(path: &str) -> Result<String> {

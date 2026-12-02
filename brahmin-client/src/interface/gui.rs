@@ -154,6 +154,9 @@ impl eframe::App for Application {
                 }
             });
         });
+        if self.browser.downloading() && ui.button("Cancel download").clicked() {
+            self.browser.cancel_download();
+        }
         if let Some(entry) = self.browser.selected_mod() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} files", entry.files.len()));
