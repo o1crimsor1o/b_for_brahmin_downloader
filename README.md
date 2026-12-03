@@ -1,20 +1,12 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.22.0**.
+Current workspace version **0.28.0**.
 
-B-for-Brahmin Downloader distributes Fallout 76 mods and B-for-Brahmin apps through
-a Proton Drive share. The current workspace contains the public-share probe and
-a shared Rust library for manifest validation, streaming checksums, catalog
-import previews, downloader state, directory detection, and startup assets.
-The Linux publisher has a CLI, terminal UI, and desktop GUI. It supports
-catalog import, an upload list for mods and standalone files, B-for-Brahmin
-app builds, public JSON generation, publishing, and private backup and
-restore. Both platforms offer separate GUI and TUI downloader builds with CLI
-commands. Both download verified mod files from the public catalog, mark
-installed mods and available updates, and uninstall mods.
-The publisher and downloader use the Brahmin look shared by every B for Brahmin
-app: aubergine panels, a pink selection bar, titled and outlined boxes, and
-large, high-contrast text. [Family look](docs/core.md#brahmin-family-look)
+**Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
+
+**Making a pack on Linux?** Choose the mods in B for Brahmin Manager. Publisher sends the reviewed pack to Proton Drive and can build the Windows installer you send to friends. [Pack maker guide](docs/mod-packs.md#make-a-pack-on-linux)
+
+**Browsing a shared list of individual mods?** Open Downloader and use the Viewer link from the person who shared it. Individual mods can be downloaded and removed from that catalog. [Downloader guide](docs/downloader.md)
 
 Two animated Brahmins walk across the full-width status bar in the desktop
 and terminal interfaces. Open **About** in the desktop interface or press
@@ -50,6 +42,8 @@ For the current implementation status and what remains before distribution, see 
 Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
 
 Open **Pack releases** from the Publisher upload list. Use Settings for the pack's Viewer link, then enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. You can view history, roll back, retire, stop retaining an older publication, or preview and confirm cleanup.
+
+To build from the Publisher desktop window, open **Pack releases → Windows installer**, enter the Downloader source checkout, and choose **Build signed EXE**. The window shows the result and offers **Open EXE Folder**.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

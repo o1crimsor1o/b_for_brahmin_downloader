@@ -1,5 +1,7 @@
 # Linux publisher
 
+Making a mod pack for friends? Start with the [pack maker guide](mod-packs.md#make-a-pack-on-linux). This page covers the Publisher's shared mod list and Linux setup.
+
 Run `make linux-gui` for the graphical publisher or `make linux-tui` for the
 terminal publisher. Each target also builds the matching downloader.
 `make install` installs the separate `brahmin-admin-gui` and

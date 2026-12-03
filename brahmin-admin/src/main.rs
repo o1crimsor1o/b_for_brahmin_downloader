@@ -46,6 +46,7 @@ const HELP: &str = "Usage:
   brahmin-admin pack-release forget <pack-id> <private-seed-file> <shared-drive-root> <publication>
   brahmin-admin pack-release cleanup <pack-id> <private-seed-file> <shared-drive-root> [--trash]
   brahmin-admin pack-release rollback <pack-id> <private-seed-file> <shared-drive-root> <publication>
+  brahmin-admin pack-review <draft.json> <private-seed-file> <shared-drive-root>
   brahmin-admin pack-manifest <draft.json>
   brahmin-admin pack-sign <release.json> <private-seed-file>\n  brahmin-admin pack-preview <manifest.json> <verified-hashes.json>
   brahmin-admin generate-json <catalog.json> <mod-directory>
@@ -139,6 +140,17 @@ async fn main() -> Result<()> {
             .await;
             print!("{}", String::from_utf8(output)?);
             result?;
+        }
+        Some("pack-review") => {
+            let [draft, seed, root] = args else {
+                bail!("{HELP}")
+            };
+            pack_publish::review(
+                Path::new(draft),
+                Path::new(seed),
+                root.to_str().context("Drive path must be Unicode")?,
+            )
+            .await?;
         }
         Some("pack-publish") => {
             let [draft, reviewed, seed, root] = args else {

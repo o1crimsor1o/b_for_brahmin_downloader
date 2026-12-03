@@ -1,4 +1,6 @@
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{path::PathBuf, process::Command, sync::mpsc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
 
 use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
@@ -14,7 +16,14 @@ pub struct PackReleases {
     report: String,
     cleanup_preview: Option<String>,
     confirm: Option<ReleaseAction>,
-    task: Option<mpsc::Receiver<(bool, Result<String, String>)>>,
+    source: String,
+    signed_folder: Option<PathBuf>,
+    task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
+}
+
+enum TaskReport {
+    Release { preview: bool, text: String },
+    Signed(PathBuf),
 }
 
 impl PackReleases {
@@ -23,6 +32,7 @@ impl PackReleases {
             pack: "fallout76".into(),
             root: std::env::var("BRAHMIN_PACK_DRIVE_ROOT").unwrap_or_else(|_| drive.into()),
             seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_default(),
+            source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| ".".into()),
             ..Self::default()
         }
     }
@@ -31,12 +41,17 @@ impl PackReleases {
     pub fn show(&mut self, ui: &mut egui::Ui, access: &ShareAccess) -> bool {
         if let Some(task) = &self.task {
             match task.try_recv() {
-                Ok((preview, Ok(report))) => {
-                    self.cleanup_preview = preview.then(|| report.clone());
-                    self.report = report;
+                Ok(Ok(TaskReport::Release { preview, text })) => {
+                    self.cleanup_preview = preview.then(|| text.clone());
+                    self.report = text;
                     self.task = None;
                 }
-                Ok((_, Err(error))) => {
+                Ok(Ok(TaskReport::Signed(folder))) => {
+                    self.report = "Signed installer built and verified.".into();
+                    self.signed_folder = Some(folder);
+                    self.task = None;
+                }
+                Ok(Err(error)) => {
                     self.report = error;
                     self.task = None;
                 }
@@ -76,6 +91,7 @@ impl PackReleases {
                     .changed()
                 {
                     self.cleanup_preview = None;
+                    self.signed_folder = None;
                     self.report.clear();
                 }
             }
@@ -119,6 +135,37 @@ impl PackReleases {
                         self.confirm = Some(ReleaseAction::Cleanup(CleanupMode::Reviewed(
                             report.clone(),
                         )));
+                    }
+                });
+            });
+        });
+        ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
+            ui.collapsing("Windows installer", |ui| {
+                let label = ui.label("Downloader source checkout");
+                if ui
+                    .add(presentation::gui_text_input(&mut self.source))
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    self.signed_folder = None;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.source.trim().is_empty()
+                                && !self.seed.trim().is_empty()
+                                && !self.pack.trim().is_empty(),
+                            egui::Button::new("Build signed EXE"),
+                        )
+                        .clicked()
+                    {
+                        self.build_installer(ui, access);
+                    }
+                    if let Some(folder) = &self.signed_folder
+                        && ui.button("Open EXE Folder").clicked()
+                        && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
+                    {
+                        self.report = format!("Could not open {}: {error}", folder.display());
                     }
                 });
             });
@@ -182,7 +229,86 @@ impl PackReleases {
                 Ok(String::from_utf8(output)?)
             })()
             .map_err(|error| access.redact(&format!("{error:#}")));
-            let _ = send.send((preview, result));
+            let _ = send.send(result.map(|text| TaskReport::Release { preview, text }));
+            ctx.request_repaint();
+        });
+    }
+
+    fn build_installer(&mut self, ui: &egui::Ui, access: &ShareAccess) {
+        let source = PathBuf::from(self.source.trim());
+        let pack = self.pack.trim().to_owned();
+        let seed = PathBuf::from(self.seed.trim());
+        let access = access.clone();
+        let ctx = ui.ctx().clone();
+        let (send, receive) = mpsc::channel();
+        self.signed_folder = None;
+        self.report = "Building, signing, and verifying the Windows installer…".into();
+        self.task = Some(receive);
+        std::thread::spawn(move || {
+            let result = (|| -> Result<PathBuf> {
+                access.validate("Set the pack's Viewer link in Settings.")?;
+                ensure!(
+                    access.password.is_empty(),
+                    "Use a Viewer link without a separate password for the reusable installer."
+                );
+                for (variable, description) in [
+                    (
+                        "BRAHMIN_AUTHENTICODE_P12",
+                        "Windows signing certificate file",
+                    ),
+                    (
+                        "BRAHMIN_AUTHENTICODE_PASSWORD_FILE",
+                        "certificate password file",
+                    ),
+                    ("BRAHMIN_AUTHENTICODE_TIMESTAMP_URL", "timestamp service"),
+                ] {
+                    ensure!(
+                        std::env::var_os(variable).is_some_and(|value| !value.is_empty()),
+                        "Set {variable} for the {description} before opening Publisher."
+                    );
+                }
+                let source = source
+                    .canonicalize()
+                    .context("Open the Downloader source checkout")?;
+                ensure!(
+                    source.join("Makefile").is_file()
+                        && source.join("scripts/sign-pack-installer.sh").is_file()
+                        && source.join("brahmin-client/Cargo.toml").is_file(),
+                    "Choose a Downloader source checkout with signed installer packaging."
+                );
+                let mut seed = crate::read_pack_seed(&seed)?;
+                let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
+                seed.fill(0);
+                let output = Command::new("make")
+                    .current_dir(&source)
+                    .args(["windows-pack-installer-signed", "TARGET_DIR=target"])
+                    .env("BRAHMIN_INSTALLER_PACK_ID", pack)
+                    .env("BRAHMIN_INSTALLER_PUBLIC_KEY", public_key)
+                    .env("BRAHMIN_INSTALLER_VIEWER_LINK", &access.link)
+                    .output()
+                    .context("Run make from the Downloader checkout")?;
+                if !output.status.success() {
+                    let error = String::from_utf8_lossy(&output.stderr);
+                    let tail: Vec<_> = error.lines().rev().take(10).collect();
+                    anyhow::bail!(
+                        "Installer build or signing failed.
+{}",
+                        tail.into_iter().rev().collect::<Vec<_>>().join(
+                            "
+"
+                        )
+                    );
+                }
+                let folder = source.join("target/windows-pack-signed");
+                ensure!(
+                    folder.join("brahmin-pack-installer.exe").is_file(),
+                    "The build did not produce the signed installer."
+                );
+                Ok(folder)
+            })()
+            .map(TaskReport::Signed)
+            .map_err(|error| access.redact(&format!("{error:#}")));
+            let _ = send.send(result);
             ctx.request_repaint();
         });
     }

@@ -1,16 +1,210 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     backend::{ConflictStrategy, ProtonBackend},
     integrity::{HashingWriter, hash_reader},
-    pack::PackManifest,
+    pack::{PackFile, PackManifest, plan_payloads},
     release::{CURRENT_RELEASE_PATH, CurrentRelease, ReleaseState, SignedRelease},
     share_settings::ShareAccess,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{drive::CliBackend, pack_manifest, snapshot::VerifiedSnapshot, store};
+
+#[derive(Serialize, Deserialize)]
+pub struct PublishReview {
+    manifest: PackManifest,
+    changes: ReviewChanges,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReviewChanges {
+    previous: Option<CurrentRelease>,
+    uploads: Vec<PackFile>,
+    reused: Vec<PackFile>,
+    removed: Vec<PackFile>,
+    upload_bytes: u64,
+    staging_bytes: u64,
+    metadata_only: bool,
+    no_changes: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reviewed {
+    Incremental(PublishReview),
+    Manifest(PackManifest),
+}
+
+struct RemotePack {
+    root: String,
+    listing: BTreeMap<String, Option<u64>>,
+    current: Option<CurrentRelease>,
+    prior: Option<PackManifest>,
+}
+
+impl RemotePack {
+    async fn read(
+        backend: &mut CliBackend,
+        root: &str,
+        link: &str,
+        public_key: &str,
+        pack: &str,
+    ) -> Result<Self> {
+        let root = backend.verify_publish_destination(root, link).await?;
+        let entries = backend.list_shared_folder(link).await?;
+        let current = if entries
+            .iter()
+            .any(|entry| entry.path == CURRENT_RELEASE_PATH)
+        {
+            let bytes = download_metadata(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
+            let record: SignedRelease = serde_json::from_slice(&bytes)?;
+            Some(record.verify_with_hex_key(public_key, pack, None)?)
+        } else {
+            None
+        };
+        let prior = if let Some(CurrentRelease {
+            state:
+                ReleaseState::Available {
+                    manifest_path,
+                    manifest_sha256,
+                    ..
+                },
+            ..
+        }) = &current
+            && entries.iter().any(|entry| entry.path == *manifest_path)
+        {
+            let bytes = download_metadata(backend, link, manifest_path, 16 * 1024 * 1024).await?;
+            let (actual, _) = hash_reader(bytes.as_slice())?;
+            ensure!(
+                actual == *manifest_sha256,
+                "current pack manifest hash mismatch"
+            );
+            let manifest: PackManifest = serde_json::from_slice(&bytes)?;
+            manifest.validate()?;
+            ensure!(
+                manifest.pack_id == pack,
+                "current manifest is for a different pack"
+            );
+            Some(manifest)
+        } else {
+            None
+        };
+        let listing = entries
+            .into_iter()
+            .map(|entry| (entry.path, entry.plaintext_size))
+            .collect();
+        Ok(Self {
+            root,
+            listing,
+            current,
+            prior,
+        })
+    }
+
+    fn normalized(&self, mut manifest: PackManifest) -> PackManifest {
+        if let Some(prior) = &self.prior
+            && prior.files == manifest.files
+            && prior.archives == manifest.archives
+            && prior.nsfw_mods == manifest.nsfw_mods
+            && prior.mod_files == manifest.mod_files
+        {
+            manifest.version.clone_from(&prior.version);
+        }
+        manifest
+    }
+
+    async fn changes(
+        &self,
+        backend: &impl ProtonBackend,
+        link: &str,
+        manifest: &PackManifest,
+        state: &ReleaseState,
+    ) -> Result<ReviewChanges> {
+        let previously_verified: BTreeSet<_> = self
+            .prior
+            .iter()
+            .flat_map(|prior| &prior.files)
+            .map(|file| (&file.sha256, file.size_bytes))
+            .collect();
+        let mut checked = BTreeSet::new();
+        let mut reusable = BTreeSet::new();
+        let mut verified_sizes = BTreeMap::new();
+        for file in &manifest.files {
+            let path = file.payload_path();
+            if checked.insert(&file.sha256)
+                && let Some(size) = self.listing.get(&path)
+                && ((*size == Some(file.size_bytes)
+                    && previously_verified.contains(&(&file.sha256, file.size_bytes)))
+                    || remote_matches(backend, link, &path, &file.sha256).await?)
+            {
+                reusable.insert(file.sha256.clone());
+                verified_sizes.insert(path, file.size_bytes);
+            }
+        }
+        let payloads = plan_payloads(&manifest.files, &reusable, &verified_sizes)?;
+        let destinations: BTreeSet<_> = manifest
+            .files
+            .iter()
+            .map(|file| (file.root, file.destination.to_uppercase()))
+            .collect();
+        let removed = self
+            .prior
+            .iter()
+            .flat_map(|prior| &prior.files)
+            .filter(|file| !destinations.contains(&(file.root, file.destination.to_uppercase())))
+            .cloned()
+            .collect();
+        let unchanged = self
+            .current
+            .as_ref()
+            .is_some_and(|record| record.state == *state);
+        Ok(ReviewChanges {
+            previous: self.current.clone(),
+            staging_bytes: payloads
+                .upload
+                .iter()
+                .map(|file| file.size_bytes)
+                .max()
+                .unwrap_or(0),
+            upload_bytes: payloads.upload_bytes,
+            no_changes: unchanged && self.prior.is_some() && payloads.upload.is_empty(),
+            metadata_only: !unchanged
+                && self
+                    .prior
+                    .as_ref()
+                    .is_some_and(|prior| prior.files == manifest.files),
+            uploads: payloads.upload.into_iter().cloned().collect(),
+            reused: payloads.reuse.into_iter().cloned().collect(),
+            removed,
+        })
+    }
+}
+
+pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<()> {
+    let _lock = store::lock_catalog(seed_file)?;
+    let access = ShareAccess::from_env();
+    access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
+    let (manifest, _) = pack_manifest::build(draft_path)?;
+    let mut seed = crate::read_pack_seed(seed_file)?;
+    let public_key = SignedRelease::public_key_for_seed(&seed);
+    seed.fill(0);
+    let mut backend = CliBackend::new(access.password());
+    let link = &access.link;
+    let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
+    let normalized = remote.normalized(manifest.clone());
+    let (state, _) = release_state(&normalized)?;
+    let changes = remote.changes(&backend, link, &normalized, &state).await?;
+    check_staging_space(changes.staging_bytes)?;
+    serde_json::to_writer(io::stdout().lock(), &PublishReview { manifest, changes })?;
+    println!();
+    Ok(())
+}
 
 pub async fn run(
     draft_path: &Path,
@@ -21,79 +215,154 @@ pub async fn run(
     let _lock = store::lock_catalog(seed_file)?;
     let access = ShareAccess::from_env();
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
-    let reviewed: PackManifest = store::read_json(reviewed_path)?;
-    let (mut manifest, draft) = pack_manifest::build(draft_path)?;
+    let reviewed: Reviewed = store::read_json(reviewed_path)?;
+    let (manifest, draft) = pack_manifest::build(draft_path)?;
+    let (approved, approved_changes) = match &reviewed {
+        Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
+        Reviewed::Manifest(manifest) => (manifest, None),
+    };
     ensure!(
-        manifest == reviewed,
+        manifest == *approved,
         "pack files changed since review; generate and review the manifest again"
     );
-
     let mut seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
-    let root = backend
-        .verify_publish_destination(root, &access.link)
-        .await?;
     let link = &access.link;
-    let listing: BTreeMap<_, _> = backend
-        .list_shared_folder(link)
-        .await?
-        .into_iter()
-        .map(|entry| (entry.path, entry.plaintext_size))
-        .collect();
-    let previous = if listing.contains_key(CURRENT_RELEASE_PATH) {
-        let bytes = download_metadata(&backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
-        let record: SignedRelease = serde_json::from_slice(&bytes)?;
-        Some(record.verify_with_hex_key(&public_key, &manifest.pack_id, None)?)
-    } else {
-        None
-    };
-
-    let journal_path = journal_path(seed_file, &root, &manifest.pack_id)?;
+    let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
+    let root = &remote.root;
+    let previous = &remote.current;
+    let journal_path = journal_path(seed_file, root, &manifest.pack_id)?;
     let mut journal = load_journal(&journal_path)?;
     journal.observe(previous.as_ref())?;
     store::write_json(&journal_path, &journal, true)?;
-
-    let mut prior_payloads = BTreeMap::new();
-    if let Some(CurrentRelease {
-        state:
-            ReleaseState::Available {
-                manifest_path,
-                manifest_sha256,
-                ..
-            },
+    let manifest = remote.normalized(manifest);
+    let (state, manifest_bytes) = release_state(&manifest)?;
+    let ReleaseState::Available {
+        manifest_path,
+        manifest_sha256,
         ..
-    }) = &previous
-        && listing.contains_key(manifest_path)
-    {
-        let bytes = download_metadata(&backend, link, manifest_path, 16 * 1024 * 1024).await?;
-        let (actual, _) = hash_reader(bytes.as_slice())?;
+    } = &state
+    else {
+        unreachable!("a pack manifest is available");
+    };
+    let changes = remote.changes(&backend, link, &manifest, &state).await?;
+    if let Some(approved) = approved_changes {
         ensure!(
-            actual == *manifest_sha256,
-            "current pack manifest hash mismatch"
-        );
-        let prior: PackManifest = serde_json::from_slice(&bytes)?;
-        prior.validate()?;
-        ensure!(
-            prior.pack_id == manifest.pack_id,
-            "current manifest is for a different pack"
-        );
-        if prior.files == manifest.files
-            && prior.archives == manifest.archives
-            && prior.nsfw_mods == manifest.nsfw_mods
-            && prior.mod_files == manifest.mod_files
-        {
-            manifest.version.clone_from(&prior.version);
-        }
-        prior_payloads.extend(
-            prior
-                .files
-                .into_iter()
-                .map(|file| (file.sha256, file.size_bytes)),
+            changes.no_changes
+                || (approved.previous == changes.previous
+                    && changes
+                        .uploads
+                        .iter()
+                        .all(|file| approved.uploads.contains(file))
+                    && approved.removed == changes.removed),
+            "The remote publish plan changed. Review the draft again before publishing."
         );
     }
+    let unchanged = previous
+        .as_ref()
+        .is_some_and(|record| record.state == state);
+    let publication = previous.as_ref().map_or(0, |record| record.publication);
+    let release = CurrentRelease {
+        pack_id: manifest.pack_id.clone(),
+        publication: if unchanged {
+            publication
+        } else {
+            publication
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("publication number exhausted"))?
+        },
+        state: state.clone(),
+    };
+    if let Some(pending) = &journal.pending {
+        ensure!(
+            pending.intended == release,
+            "an earlier promotion is pending; retry the same draft"
+        );
+    }
+    let signed = SignedRelease::sign_with_seed(&release, &seed);
+    seed.fill(0);
+    let signed = signed?;
+    check_staging_space(changes.staging_bytes)?;
+    let mut uploads: BTreeSet<_> = changes.uploads.iter().map(|file| &file.sha256).collect();
+    let parent = draft_path.parent().unwrap_or(Path::new("."));
+    for (file, source) in manifest.files.iter().zip(draft.files) {
+        if !uploads.remove(&file.sha256) {
+            continue;
+        }
+        let remote = file.payload_path();
+        let snapshot = VerifiedSnapshot::create_named(
+            &parent.join(source.source),
+            file.sha256.as_ref(),
+            &file.sha256,
+            file.size_bytes,
+        )?;
+        backend
+            .upload_file(
+                &snapshot.path,
+                &format!("{root}/pack/payloads"),
+                ConflictStrategy::Replace,
+            )
+            .await?;
+        ensure!(
+            remote_matches(&backend, link, &remote, &file.sha256).await?,
+            "payload verification failed: {remote}"
+        );
+    }
+    if (!unchanged || remote.prior.is_none())
+        && (!remote.listing.contains_key(manifest_path)
+            || !remote_matches(&backend, link, manifest_path, manifest_sha256).await?)
+    {
+        upload_metadata(&backend, root, manifest_path, &manifest_bytes).await?;
+        ensure!(
+            remote_matches(&backend, link, manifest_path, manifest_sha256).await?,
+            "manifest verification failed"
+        );
+    }
+    if unchanged {
+        println!("Publication {publication} is already current.");
+        return Ok(());
+    }
+    journal.pending = Some(Pending {
+        expected: previous.clone(),
+        intended: release.clone(),
+    });
+    store::write_json(&journal_path, &journal, true)?;
+    promote(
+        &backend,
+        root,
+        link,
+        &public_key,
+        &release,
+        previous.as_ref(),
+        &signed,
+    )
+    .await?;
+    journal.observe(Some(&release))?;
+    store::write_json(&journal_path, &journal, true)?;
+    println!(
+        "Published pack {} as publication {}.",
+        manifest.version, release.publication
+    );
+    Ok(())
+}
 
-    let manifest_bytes = serde_json::to_vec(&manifest)?;
+fn check_staging_space(required: u64) -> Result<()> {
+    if required > 0 {
+        let staging = store::upload_staging()?;
+        let available = fs2::available_space(staging.path())?;
+        ensure!(
+            available >= required,
+            "Pack staging needs {} free. Free another {} and try again.",
+            brahmin_core::size::format_bytes(required),
+            brahmin_core::size::format_bytes(required.saturating_sub(available))
+        );
+    }
+    Ok(())
+}
+
+fn release_state(manifest: &PackManifest) -> Result<(ReleaseState, Vec<u8>)> {
+    let manifest_bytes = serde_json::to_vec(manifest)?;
     let (manifest_sha256, _) = hash_reader(manifest_bytes.as_slice())?;
     let manifest_path = format!("pack/releases/{manifest_sha256}.json");
     let state = ReleaseState::Available {
@@ -113,100 +382,7 @@ pub async fn run(
         }
         .into(),
     };
-    let unchanged = previous
-        .as_ref()
-        .is_some_and(|record| record.state == state);
-    let publication = previous.as_ref().map_or(0, |record| record.publication);
-    let release = CurrentRelease {
-        pack_id: manifest.pack_id.clone(),
-        publication: if unchanged {
-            publication
-        } else {
-            publication
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("publication number exhausted"))?
-        },
-        state,
-    };
-    if let Some(pending) = &journal.pending {
-        ensure!(
-            pending.intended == release,
-            "an earlier promotion is pending; retry the same draft"
-        );
-    }
-    let signed = SignedRelease::sign_with_seed(&release, &seed);
-    seed.fill(0);
-    let signed = signed?;
-    let mut verified = std::collections::BTreeSet::new();
-    let parent = draft_path.parent().unwrap_or(Path::new("."));
-    for (file, source) in manifest.files.iter().zip(draft.files) {
-        if !verified.insert(&file.sha256) {
-            continue;
-        }
-        let remote = file.payload_path();
-        if prior_payloads.get(&file.sha256) == Some(&file.size_bytes)
-            && listing.get(&remote) == Some(&Some(file.size_bytes))
-        {
-            continue;
-        }
-        if listing.contains_key(&remote)
-            && remote_matches(&backend, link, &remote, &file.sha256).await?
-        {
-            continue;
-        }
-        let snapshot = VerifiedSnapshot::create_named(
-            &parent.join(source.source),
-            file.sha256.as_ref(),
-            &file.sha256,
-            file.size_bytes,
-        )?;
-        backend
-            .upload_file(
-                &snapshot.path,
-                &format!("{root}/pack/payloads"),
-                ConflictStrategy::Replace,
-            )
-            .await?;
-        ensure!(
-            remote_matches(&backend, link, &remote, &file.sha256).await?,
-            "payload verification failed: {remote}"
-        );
-    }
-    if !listing.contains_key(&manifest_path)
-        || !remote_matches(&backend, link, &manifest_path, &manifest_sha256).await?
-    {
-        upload_metadata(&backend, &root, &manifest_path, &manifest_bytes).await?;
-        ensure!(
-            remote_matches(&backend, link, &manifest_path, &manifest_sha256).await?,
-            "manifest verification failed"
-        );
-    }
-    if unchanged {
-        println!("Publication {publication} is already current.");
-        return Ok(());
-    }
-    journal.pending = Some(Pending {
-        expected: previous.clone(),
-        intended: release.clone(),
-    });
-    store::write_json(&journal_path, &journal, true)?;
-    promote(
-        &backend,
-        &root,
-        link,
-        &public_key,
-        &release,
-        previous.as_ref(),
-        &signed,
-    )
-    .await?;
-    journal.observe(Some(&release))?;
-    store::write_json(&journal_path, &journal, true)?;
-    println!(
-        "Published pack {} as publication {}.",
-        manifest.version, release.publication
-    );
-    Ok(())
+    Ok((state, manifest_bytes))
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -589,6 +765,62 @@ mod tests {
             writer.write_all(&self.0.borrow())?;
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn preview_lists_upload_reuse_and_removed_destinations() -> Result<()> {
+        use brahmin_core::pack::InstallRoot;
+
+        let file = |destination: &str, content: &[u8]| -> Result<PackFile> {
+            let (sha256, size_bytes) = hash_reader(content)?;
+            Ok(PackFile {
+                root: InstallRoot::Game,
+                destination: destination.into(),
+                sha256,
+                size_bytes,
+            })
+        };
+        let kept = file("Data/kept.ba2", b"keep")?;
+        let removed = file("Data/removed.ba2", b"old")?;
+        let added = file("Data/added.ba2", b"new")?;
+        let prior = PackManifest {
+            schema_version: 1,
+            pack_id: "test".into(),
+            version: "1".into(),
+            files: vec![kept.clone(), removed.clone()],
+            archives: Default::default(),
+            nsfw_mods: Default::default(),
+            mod_files: Default::default(),
+            legacy_xscal: (),
+        };
+        let (state, _) = release_state(&prior)?;
+        let remote = RemotePack {
+            root: "/fixture".into(),
+            current: Some(CurrentRelease {
+                pack_id: "test".into(),
+                publication: 1,
+                state,
+            }),
+            prior: Some(prior.clone()),
+            listing: BTreeMap::from([
+                (kept.payload_path(), Some(kept.size_bytes)),
+                (added.payload_path(), None),
+            ]),
+        };
+        let incoming = PackManifest {
+            files: vec![kept.clone(), added.clone()],
+            version: "2".into(),
+            ..prior
+        };
+        let (state, _) = release_state(&incoming)?;
+        let drive = LostReply(RefCell::new(b"bad".to_vec()));
+        let changes = remote.changes(&drive, "fixture", &incoming, &state).await?;
+        assert_eq!(changes.upload_bytes, added.size_bytes);
+        assert_eq!(changes.uploads, vec![added]);
+        assert_eq!(changes.reused, vec![kept]);
+        assert_eq!(changes.removed, vec![removed]);
+        assert!(!changes.metadata_only && !changes.no_changes);
+        Ok(())
     }
 
     #[tokio::test]

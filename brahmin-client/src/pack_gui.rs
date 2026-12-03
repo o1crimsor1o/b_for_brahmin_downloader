@@ -10,6 +10,7 @@ use brahmin_core::{presentation, startup};
 use eframe::egui;
 
 use crate::{
+    pack_check::{self, InstallMode, InstallOffer},
     pack_config,
     pack_install::{self, ConfigPolicy, ConfigReview},
     storefront::{self, Game},
@@ -81,6 +82,7 @@ pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
                 review: None,
                 preview: None,
                 config_review: None,
+                install_offer: None,
             }))
         }),
     )
@@ -98,12 +100,18 @@ struct Installer {
     rider: Option<egui::TextureHandle>,
     herd: presentation::Herd,
     status: String,
-    task: Option<Receiver<Result<()>>>,
+    task: Option<Receiver<Result<InstallResult>>>,
+    install_offer: Option<InstallOffer>,
     preview: Option<pack_config::Preview>,
     config_review: Option<ConfigReview>,
     optional: Vec<String>,
     choices: BTreeSet<String>,
     review: Option<Receiver<Result<Vec<String>>>>,
+}
+
+enum InstallResult {
+    Preview(InstallOffer),
+    Applied,
 }
 
 impl Installer {
@@ -158,7 +166,7 @@ impl Installer {
         });
     }
 
-    fn install(&mut self, configs: ConfigPolicy) {
+    fn install(&mut self, configs: Option<ConfigPolicy>) {
         let (sender, receiver) = mpsc::channel();
         let (pack, key, base, game, documents) = (
             self.pack.clone(),
@@ -168,22 +176,35 @@ impl Installer {
             PathBuf::from(&self.documents),
         );
         let choices = self.choices.clone();
-        let save = serde_json::to_vec(&choices)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| {
-                crate::download::write_json(
-                    &base.join("nsfw-choices.json"),
-                    &bytes,
-                    "saving NSFW choices",
-                )
-            });
-        if let Err(error) = save {
-            self.status = format!("{error:#}");
-            return;
+        let approved = self
+            .install_offer
+            .as_ref()
+            .map(|offer| offer.review.clone());
+        if configs.is_some() {
+            let save = serde_json::to_vec(&choices)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| {
+                    crate::download::write_json(
+                        &base.join("nsfw-choices.json"),
+                        &bytes,
+                        "saving NSFW choices",
+                    )
+                });
+            if let Err(error) = save {
+                self.status = format!("{error:#}");
+                return;
+            }
+        } else {
+            self.install_offer = None;
         }
         self.preview = None;
         self.config_review = None;
-        self.status = "Checking the release, downloading missing files, and installing…".into();
+        self.status = if configs.is_some() {
+            "Checking the review, downloading missing files, and installing…"
+        } else {
+            "Checking the current release and install folders…"
+        }
+        .into();
         self.task = Some(receiver);
         std::thread::spawn(move || {
             let result = (|| {
@@ -197,20 +218,37 @@ impl Installer {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                runtime.block_on(crate::pack_check::run(
+                let (preview, found) = mpsc::channel();
+                let applying = configs.is_some();
+                let operation = match configs {
+                    Some(configs) => InstallMode::Apply {
+                        configs,
+                        reviewed: Some(
+                            approved
+                                .as_ref()
+                                .context("Check the current pack before installing.")?,
+                        ),
+                    },
+                    None => InstallMode::Preview(preview),
+                };
+                runtime.block_on(pack_check::run(
                     &pack,
                     &key,
                     &base.join("release.json"),
                     Some(&base.join("payloads")),
-                    Some((&game, &documents, configs)),
+                    Some((&game, &documents, operation)),
                     Some(&choices),
                     None,
                 ))?;
+                if !applying {
+                    return Ok(InstallResult::Preview(found.recv()?));
+                }
                 pack_install::run(
                     &game,
                     &documents,
                     pack_install::Action::Config(pack_config::Action::Snippet),
-                )
+                )?;
+                Ok(InstallResult::Applied)
             })();
             let _ = sender.send(result);
         });
@@ -248,13 +286,30 @@ impl eframe::App for Installer {
             match task.try_recv() {
                 Ok(result) => {
                     self.status = match result {
-                        Ok(()) => "Files installed. Configure Fallout 76 before playing.".into(),
+                        Ok(InstallResult::Preview(offer)) => {
+                            let status = if !offer.review.conflicts.is_empty() {
+                                "Resolve the file conflicts before installing."
+                            } else if offer.review.up_to_date {
+                                "You're up to date."
+                            } else {
+                                "Review the pack before installing."
+                            };
+                            self.install_offer = Some(offer);
+                            status.into()
+                        }
+                        Ok(InstallResult::Applied) => {
+                            self.install_offer = None;
+                            "Files installed. Configure Fallout 76 before playing.".into()
+                        }
                         Err(error) => match error.downcast::<ConfigReview>() {
                             Ok(review) => {
                                 self.config_review = Some(review);
                                 "Your edited configs are ready for review.".into()
                             }
-                            Err(error) => format!("{error:#}"),
+                            Err(error) => {
+                                self.install_offer = None;
+                                format!("{error:#}")
+                            }
                         },
                     };
                     self.task = None;
@@ -302,12 +357,12 @@ impl eframe::App for Installer {
                 });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Keep My Edits").clicked() {
-                    self.install(ConfigPolicy::Keep);
+                    self.install(Some(ConfigPolicy::Keep));
                 }
                 if ui.button("Replace and Back Up").clicked()
                     && let Some(review) = self.config_review.clone()
                 {
-                    self.install(ConfigPolicy::Replace(review));
+                    self.install(Some(ConfigPolicy::Replace(review)));
                 }
                 if ui.button("Cancel Update").clicked() {
                     self.config_review = None;
@@ -316,7 +371,18 @@ impl eframe::App for Installer {
             });
             return;
         }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.collapsing("Help with this pack", |ui| {
+                ui.label("Close Fallout 76, choose Steam or Xbox / Game Pass, then select Check Current Pack. You can see what will download or be removed before you install.");
+                ui.label("If a file you already have is in the way, move it somewhere safe and check again. For edited settings, Keep My Edits preserves your copy.");
+                ui.label("After installing, use Do It for Me to review and save the game settings. Reopen this installer whenever your pack maker publishes an update.");
+            });
         ui.add_enabled_ui(self.task.is_none() && self.review.is_none(), |ui| {
+            let previous_selection = (
+                self.game.clone(),
+                self.documents.clone(),
+                self.choices.clone(),
+            );
             ui.label("Fallout 76 game folder");
             if !self.games.is_empty() {
                 egui::ComboBox::from_id_salt("detected-storefront")
@@ -352,11 +418,11 @@ impl eframe::App for Installer {
             if ui
                 .add_enabled(
                     !self.game.is_empty() && !self.documents.is_empty(),
-                    egui::Button::new("Install Current Pack"),
+                    egui::Button::new("Check Current Pack"),
                 )
                 .clicked()
             {
-                self.install(ConfigPolicy::Review);
+                self.install(None);
             }
             if ui.button("Review optional NSFW mods").clicked() {
                 self.review_optional();
@@ -371,7 +437,56 @@ impl eframe::App for Installer {
                     }
                 }
             }
+            if previous_selection
+                != (
+                    self.game.clone(),
+                    self.documents.clone(),
+                    self.choices.clone(),
+                )
+            {
+                self.install_offer = None;
+            }
+            if let Some(offer) = &self.install_offer {
+                let review = &offer.review;
+                ui.label(match &review.installed {
+                    Some(version) => format!("Installed {version} · Available {}", review.incoming),
+                    None => format!("Available {}", review.incoming),
+                });
+                if !review.conflicts.is_empty() || !review.removals.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for path in &review.conflicts {
+                                ui.label(format!("Conflict · {path}"));
+                            }
+                            for path in &review.removals {
+                                ui.label(format!("Will remove · {path}"));
+                            }
+                        });
+                }
+                if !review.up_to_date && review.conflicts.is_empty() {
+                    ui.label(format!(
+                        "Download {}",
+                        brahmin_core::size::format_bytes(offer.download_bytes)
+                    ));
+                    if review.backup_bytes != 0 {
+                        ui.label(format!(
+                            "Replacing edited settings may need {} for backups.",
+                            brahmin_core::size::format_bytes(review.backup_bytes)
+                        ));
+                    }
+                    let label = if review.installed.is_some() {
+                        "Update Pack"
+                    } else {
+                        "Install Current Pack"
+                    };
+                    if ui.button(label).clicked() {
+                        self.install(Some(ConfigPolicy::Review));
+                    }
+                }
+            }
             if ui.button("Undo Last Install").clicked() {
+                self.install_offer = None;
                 self.preview = None;
                 match self.perform(pack_install::Action::Undo) {
                     Ok(()) => self.config(
@@ -425,6 +540,7 @@ impl eframe::App for Installer {
                     self.preview = None;
                 }
             }
+        });
         });
     }
 }

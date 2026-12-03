@@ -33,6 +33,10 @@ use crate::{
 
 const HELP: &[(&str, &str)] = &[
     (
+        "Send a mod pack to friends",
+        "In Manager, choose Make mod pack to review which files will upload, be reused, or leave the pack. In the Publisher desktop window, open Pack releases to manage what friends can install. Under Windows installer, build the signed EXE and open its folder. Friends can reopen that same EXE when you publish an update.",
+    ),
+    (
         "Set up your Proton Drive folder",
         "In Proton Drive, open sharing for the folder that will hold your downloads. Give anyone with the link Viewer access and copy the whole link, including the part after #.",
     ),

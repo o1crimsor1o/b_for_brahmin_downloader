@@ -466,13 +466,14 @@ dependencies = [
 
 [[package]]
 name = "brahmin-admin"
-version = "0.27.1"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "brahmin-core",
  "crossterm",
  "directories",
  "eframe",
+ "fs2",
  "libc",
  "ratatui",
  "reqwest",
@@ -485,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-client"
-version = "0.27.1"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "brahmin-core",
@@ -497,11 +498,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "brahmin-core"
-version = "0.27.1"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "crossterm",

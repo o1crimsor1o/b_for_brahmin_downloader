@@ -166,6 +166,7 @@ async fn main() -> Result<()> {
                 manifest: &manifest,
                 cache: Path::new(cache),
                 configs: pack_install::ConfigPolicy::Keep,
+                reviewed: None,
             },
         )?;
         println!("Pack files installed.");
@@ -193,7 +194,10 @@ async fn main() -> Result<()> {
             Some((
                 Path::new(game),
                 Path::new(documents),
-                pack_install::ConfigPolicy::Keep,
+                pack_check::InstallMode::Apply {
+                    configs: pack_install::ConfigPolicy::Keep,
+                    reviewed: None,
+                },
             )),
             None,
             None,

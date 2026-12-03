@@ -14,14 +14,29 @@ use brahmin_core::{
 };
 use tempfile::NamedTempFile;
 
-use crate::pack_install::{self, ConfigPolicy};
+use crate::pack_install::{self, ConfigPolicy, InstallPreview};
+
+#[cfg(feature = "gui")]
+pub struct InstallOffer {
+    pub review: InstallPreview,
+    pub download_bytes: u64,
+}
+
+pub enum InstallMode<'a> {
+    #[cfg(feature = "gui")]
+    Preview(std::sync::mpsc::Sender<InstallOffer>),
+    Apply {
+        configs: ConfigPolicy,
+        reviewed: Option<&'a InstallPreview>,
+    },
+}
 
 pub async fn run(
     pack: &str,
     key: &str,
     state: &Path,
     cache: Option<&Path>,
-    install: Option<(&Path, &Path, ConfigPolicy)>,
+    install: Option<(&Path, &Path, InstallMode<'_>)>,
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
@@ -96,23 +111,66 @@ pub async fn run(
                 return Ok(());
             }
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
-            if install.is_some() {
-                pack_install::check_game_closed()?;
-            }
-            if let Some(cache) = cache {
-                stage_payloads(&backend, &access.link, &manifest, cache).await?;
-                if let Some((game, documents, configs)) = install {
-                    pack_install::run(
-                        game,
-                        documents,
-                        pack_install::Action::Apply {
-                            manifest: &manifest,
-                            cache,
-                            configs,
-                        },
-                    )?;
-                    println!("Pack files installed.");
+            if let Some((game, documents, operation)) = install {
+                let (send, receive) = std::sync::mpsc::channel();
+                pack_install::run(
+                    game,
+                    documents,
+                    pack_install::Action::Preview {
+                        manifest: &manifest,
+                        output: send,
+                    },
+                )?;
+                let review = receive.recv()?;
+                let cache = cache.context("Choose a download cache directory.")?;
+                match operation {
+                    #[cfg(feature = "gui")]
+                    InstallMode::Preview(output) => {
+                        let download_bytes = if review.up_to_date || !review.conflicts.is_empty() {
+                            0
+                        } else {
+                            let bytes = check_cache(&manifest, cache)?;
+                            review.check_download_space(game, documents, cache, bytes)?;
+                            bytes
+                        };
+                        output.send(InstallOffer {
+                            review,
+                            download_bytes,
+                        })?;
+                        return Ok(());
+                    }
+                    InstallMode::Apply { configs, reviewed } => {
+                        ensure!(
+                            reviewed.is_none_or(|approved| approved == &review),
+                            "The pack or local files changed. Check the current pack again."
+                        );
+                        ensure!(
+                            review.conflicts.is_empty(),
+                            "Move the conflicting files out of the install folders, then check the pack again: {}",
+                            review.conflicts.join(", ")
+                        );
+                        if review.up_to_date {
+                            println!("Pack is up to date.");
+                            return Ok(());
+                        }
+                        let download_bytes = check_cache(&manifest, cache)?;
+                        review.check_download_space(game, documents, cache, download_bytes)?;
+                        stage_payloads(&backend, &access.link, &manifest, cache).await?;
+                        pack_install::run(
+                            game,
+                            documents,
+                            pack_install::Action::Apply {
+                                manifest: &manifest,
+                                cache,
+                                configs,
+                                reviewed: Some(&review),
+                            },
+                        )?;
+                        println!("Pack files installed.");
+                    }
                 }
+            } else if let Some(cache) = cache {
+                stage_payloads(&backend, &access.link, &manifest, cache).await?;
             }
             println!(
                 "Verified pack {version}, publication {}.",
@@ -165,16 +223,9 @@ impl Write for MetadataBuffer {
     }
 }
 
-/// Stage content by its hash. This prototype never writes to the game folder.
-async fn stage_payloads(
-    backend: &impl ProtonBackend,
-    link: &str,
-    manifest: &PackManifest,
-    cache: &Path,
-) -> Result<()> {
-    use std::{collections::BTreeSet, fs::File};
-
-    fs::create_dir_all(cache)?;
+fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
+    use std::fs::File;
+    fs::create_dir_all(cache).context("Creating the download cache")?;
     let mut needed = std::collections::BTreeMap::new();
     for file in &manifest.files {
         let path = cache.join(&file.sha256);
@@ -185,8 +236,24 @@ async fn stage_payloads(
             needed.insert(file.sha256.clone(), file.size_bytes);
         }
     }
-    let required = crate::pack_install::bytes_required(needed.into_values().map(Ok))?;
-    crate::pack_install::check_space(cache, required, "download cache drive")?;
+    let required = pack_install::bytes_required(needed.into_values().map(Ok))?;
+    if required > 0 {
+        NamedTempFile::new_in(cache)
+            .context("Cannot write to the download cache. Check its permissions.")?;
+    }
+    pack_install::check_space(cache, required, "download cache drive")?;
+    Ok(required)
+}
+
+/// Stage content by its hash in the download cache.
+async fn stage_payloads(
+    backend: &impl ProtonBackend,
+    link: &str,
+    manifest: &PackManifest,
+    cache: &Path,
+) -> Result<()> {
+    use std::{collections::BTreeSet, fs::File};
+    check_cache(manifest, cache)?;
     let mut seen = BTreeSet::new();
     for file in &manifest.files {
         if !seen.insert(&file.sha256) {

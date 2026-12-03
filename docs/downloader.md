@@ -1,5 +1,7 @@
 # Windows and Linux downloader
 
+If a friend sent you a file called **B for Brahmin Pack Installer**, follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). This page covers choosing individual mods from a shared list.
+
 The downloader reads a Proton Drive Viewer link without an account. It uses
 the existing B-for-Brahmin mod library when it finds one. Pass `--mods-dir`
 with an existing directory to choose the destination explicitly, or enter

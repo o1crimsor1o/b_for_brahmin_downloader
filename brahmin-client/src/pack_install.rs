@@ -60,11 +60,44 @@ pub enum ConfigPolicy {
     Replace(ConfigReview),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallPreview {
+    pub installed: Option<String>,
+    pub incoming: String,
+    pub up_to_date: bool,
+    pub removals: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub backup_bytes: u64,
+    fingerprint: String,
+    required_space: [u64; 2],
+}
+
+impl InstallPreview {
+    pub fn check_download_space(
+        &self,
+        game: &Path,
+        documents: &Path,
+        cache: &Path,
+        download: u64,
+    ) -> Result<()> {
+        check_volumes([
+            (game, self.required_space[0], "game drive"),
+            (documents, self.required_space[1], "Documents drive"),
+            (cache, download, "download cache drive"),
+        ])
+    }
+}
+
 pub enum Action<'a> {
+    Preview {
+        manifest: &'a PackManifest,
+        output: std::sync::mpsc::Sender<InstallPreview>,
+    },
     Apply {
         manifest: &'a PackManifest,
         cache: &'a Path,
         configs: ConfigPolicy,
+        reviewed: Option<&'a InstallPreview>,
     },
     Undo,
     Config(crate::pack_config::Action),
@@ -156,11 +189,17 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         );
     }
 
+    if let Action::Preview { manifest, output } = action {
+        output.send(inspect(roots, &store, record.current.as_ref(), manifest)?)?;
+        return Ok(());
+    }
+
     let (next, configs) = match action {
         Action::Apply {
             manifest,
             cache,
             configs,
+            reviewed,
         } => {
             validate(manifest)?;
             ensure!(
@@ -170,37 +209,23 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
                     .is_none_or(|old| old.pack_id == manifest.pack_id),
                 "a different pack is already installed"
             );
-            if record.current.as_ref() == Some(manifest) {
+            if let Some(reviewed) = reviewed {
+                let actual = inspect(roots, &store, record.current.as_ref(), manifest)?;
+                ensure!(
+                    &actual == reviewed,
+                    "The pack or local files changed. Check the current pack again."
+                );
+            }
+            if record.current.as_ref() == Some(manifest)
+                && manifest.files.iter().try_fold(true, |present, file| {
+                    Ok::<_, anyhow::Error>(
+                        present && existing_regular_file(&target(roots, file, false)?)?,
+                    )
+                })?
+            {
                 return Ok(());
             }
-            let missing = bytes_required(manifest.files.iter().filter_map(|file| {
-                match matches(&store.join(&file.sha256), file) {
-                    Ok(true) => None,
-                    Ok(false) => Some(Ok(file.size_bytes)),
-                    Err(error) => Some(Err(error)),
-                }
-            }))?;
-            let replacements = manifest
-                .files
-                .iter()
-                .map(|file| file.size_bytes)
-                .max()
-                .unwrap_or(0);
-            check_space(
-                &game,
-                missing
-                    .checked_add(replacements)
-                    .context("pack size overflow")?,
-                "game drive",
-            )?;
-            let documents_replacement = manifest
-                .files
-                .iter()
-                .filter(|file| file.root == InstallRoot::Documents)
-                .map(|file| file.size_bytes)
-                .max()
-                .unwrap_or(0);
-            check_space(&documents, documents_replacement, "Documents drive")?;
+            check_install_space(roots, &store, manifest)?;
             for file in &manifest.files {
                 let staged = store.join(&file.sha256);
                 if !matches(&staged, file)? {
@@ -216,7 +241,9 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
             );
             (record.undo.clone(), ConfigPolicy::Keep)
         }
-        Action::Config(_) => unreachable!("configuration handled above"),
+        Action::Config(_) | Action::Preview { .. } => {
+            unreachable!("read-only actions handled above")
+        }
     };
     let (kept, backed_up_previous) = preflight(
         roots,
@@ -257,6 +284,195 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
     let previous = std::mem::replace(&mut record.current, next);
     record.undo = pending.backed_up_previous.or(previous);
     save(&record_path, &record)
+}
+
+fn inspect(
+    roots: [&PathBuf; 2],
+    store: &Path,
+    current: Option<&PackManifest>,
+    incoming: &PackManifest,
+) -> Result<InstallPreview> {
+    validate(incoming)?;
+    ensure!(
+        current.is_none_or(|old| old.pack_id == incoming.pack_id),
+        "A different pack is installed in this game folder. Undo it before installing this pack."
+    );
+    let mut preview = InstallPreview {
+        installed: current.map(|pack| pack.version.clone()),
+        incoming: incoming.version.clone(),
+        up_to_date: current == Some(incoming),
+        removals: Vec::new(),
+        conflicts: Vec::new(),
+        backup_bytes: 0,
+        fingerprint: String::new(),
+        required_space: [0; 2],
+    };
+    let mut folders = BTreeSet::new();
+    let mut local = Vec::new();
+    for (old, new) in changes(current, Some(incoming)).into_values() {
+        let file = old.or(new).expect("a change has a file");
+        let path = target(roots, file, false)?;
+        let actual = if existing_regular_file(&path)? {
+            Some(hash_reader(File::open(&path)?)?)
+        } else {
+            None
+        };
+        let name = format!(
+            "{} / {}",
+            match file.root {
+                InstallRoot::Game => "Game",
+                InstallRoot::Documents => "Documents",
+            },
+            file.destination
+        );
+        if new.is_some() && actual.is_none() {
+            preview.up_to_date = false;
+        }
+        let edited_config = old.is_some() && is_pack_config(&file.destination);
+        if let Some((hash, size)) = &actual {
+            if old.is_none_or(|old| &old.sha256 != hash || old.size_bytes != *size) {
+                if edited_config {
+                    if new.is_some_and(|new| {
+                        Some(new) != old && (&new.sha256 != hash || new.size_bytes != *size)
+                    }) {
+                        preview.backup_bytes = preview
+                            .backup_bytes
+                            .checked_add(*size)
+                            .context("pack backup size overflow")?;
+                    }
+                    local.push(actual);
+                    continue;
+                }
+                preview.conflicts.push(name.clone());
+            } else if new.is_none() {
+                preview.removals.push(name.clone());
+            }
+        }
+        local.push(actual);
+        if current != Some(incoming) || !preview.up_to_date {
+            let mut parent = path.parent().context("install file has no parent")?;
+            while !parent.is_dir() {
+                parent = parent
+                    .parent()
+                    .context("install directory does not exist")?;
+            }
+            folders.insert(parent.to_path_buf());
+            #[cfg(windows)]
+            if path.is_file() && fs::metadata(&path)?.permissions().readonly() {
+                preview.conflicts.push(format!(
+                    "{name} is read-only. Clear the read-only setting before proceeding."
+                ));
+            }
+        }
+    }
+    if !preview.up_to_date && preview.conflicts.is_empty() {
+        for folder in folders {
+            NamedTempFile::new_in(&folder).with_context(|| {
+                format!(
+                    "Cannot write in {}. Choose a writable folder or fix its permissions.",
+                    folder.display()
+                )
+            })?;
+        }
+        preview.required_space = check_install_space(roots, store, incoming)?;
+    }
+    preview.fingerprint =
+        hash_reader(serde_json::to_vec(&(roots, current, incoming, local))?.as_slice())?.0;
+    Ok(preview)
+}
+
+fn check_install_space(
+    roots: [&PathBuf; 2],
+    store: &Path,
+    manifest: &PackManifest,
+) -> Result<[u64; 2]> {
+    let mut seen = BTreeSet::new();
+    let missing = bytes_required(manifest.files.iter().filter_map(|file| {
+        if !seen.insert(&file.sha256) {
+            return None;
+        }
+        match matches(&store.join(&file.sha256), file) {
+            Ok(true) => None,
+            Ok(false) => Some(Ok(file.size_bytes)),
+            Err(error) => Some(Err(error)),
+        }
+    }))?;
+    let largest = |root| {
+        manifest
+            .files
+            .iter()
+            .filter(|file| file.root == root)
+            .map(|file| file.size_bytes)
+            .max()
+            .unwrap_or(0)
+    };
+    let game = missing
+        .checked_add(largest(InstallRoot::Game))
+        .context("pack size overflow")?;
+    let documents = largest(InstallRoot::Documents);
+    check_volumes([
+        (roots[0].as_path(), game, "game drive"),
+        (roots[1].as_path(), documents, "Documents drive"),
+    ])?;
+    Ok([game, documents])
+}
+
+fn check_volumes<'a>(locations: impl IntoIterator<Item = (&'a Path, u64, &'a str)>) -> Result<()> {
+    let mut volumes = BTreeMap::new();
+    for (path, required, label) in locations {
+        if required == 0 {
+            continue;
+        }
+        if let Some(volume) = volume_key(path) {
+            let (_, total, labels) = volumes.entry(volume).or_insert((path, 0_u64, Vec::new()));
+            *total = total.checked_add(required).context("pack size overflow")?;
+            labels.push(label);
+        } else {
+            check_space(path, required, label)?;
+        }
+    }
+    for (path, total, labels) in volumes.into_values() {
+        check_space(path, total, &labels.join(" / "))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn volume_key(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::metadata(path).ok()?.dev().to_string())
+}
+
+#[cfg(windows)]
+fn volume_key(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    };
+    let path: Vec<_> = path
+        .canonicalize()
+        .ok()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut mount = vec![0; path.len().max(260)];
+    // Both pointers refer to live, null-terminated or zero-filled UTF-16 buffers.
+    if unsafe { GetVolumePathNameW(path.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) } == 0 {
+        return None;
+    }
+    let mut name = [0; 64];
+    let volume = if unsafe {
+        GetVolumeNameForVolumeMountPointW(mount.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    } != 0
+    {
+        &name[..]
+    } else {
+        // Network shares can supply a mount path without a local volume GUID.
+        &mount[..]
+    };
+    let end = volume.iter().position(|unit| *unit == 0)?;
+    Some(String::from_utf16_lossy(&volume[..end]).to_lowercase())
 }
 
 pub(crate) fn bytes_required(sizes: impl IntoIterator<Item = Result<u64>>) -> Result<u64> {
@@ -576,6 +792,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn previews_removals_and_conflicts_and_rejects_an_outdated_review() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let game = temp.path().join("game");
+        let documents = temp.path().join("documents");
+        let cache = temp.path().join("cache");
+        for folder in [&game, &documents, &cache] {
+            fs::create_dir(folder)?;
+        }
+        let payload = |name: &str, bytes: &[u8]| -> Result<PackFile> {
+            let (sha256, size_bytes) = hash_reader(bytes)?;
+            fs::write(cache.join(&sha256), bytes)?;
+            Ok(PackFile {
+                root: InstallRoot::Game,
+                destination: name.into(),
+                sha256,
+                size_bytes,
+            })
+        };
+        let original = PackManifest {
+            schema_version: 1,
+            pack_id: "fixture".into(),
+            version: "1".into(),
+            files: vec![payload("Data/old.ba2", b"old")?],
+            archives: Default::default(),
+            nsfw_mods: Default::default(),
+            mod_files: Default::default(),
+            legacy_xscal: (),
+        };
+        let loadorder = b"# original xScal comments\r\nPlugin-B.dll\r\nPlugin-A.dll\r\n";
+        let incoming = PackManifest {
+            version: "2".into(),
+            files: vec![
+                payload("dxgi.dll", b"bundled dll")?,
+                payload("Data/XSCAL/Plugins/loadorder.txt", loadorder)?,
+            ],
+            ..original.clone()
+        };
+        let apply = |manifest, reviewed| {
+            run(
+                &game,
+                &documents,
+                Action::Apply {
+                    manifest,
+                    cache: &cache,
+                    configs: ConfigPolicy::Keep,
+                    reviewed,
+                },
+            )
+        };
+        let review = |manifest| -> Result<InstallPreview> {
+            let (output, result) = std::sync::mpsc::channel();
+            run(&game, &documents, Action::Preview { manifest, output })?;
+            Ok(result.recv()?)
+        };
+        apply(&original, None)?;
+        assert!(review(&original)?.up_to_date);
+        fs::write(game.join("dxgi.dll"), b"local dll")?;
+        let blocked = review(&incoming)?;
+        assert_eq!(blocked.conflicts, ["Game / dxgi.dll"]);
+        assert_eq!(blocked.removals, ["Game / Data/old.ba2"]);
+        fs::remove_file(game.join("dxgi.dll"))?;
+        assert!(apply(&incoming, Some(&blocked)).is_err());
+        assert!(game.join("Data/old.ba2").exists());
+        let approved = review(&incoming)?;
+        assert!(approved.conflicts.is_empty());
+        apply(&incoming, Some(&approved))?;
+        assert!(!game.join("Data/old.ba2").exists());
+        assert_eq!(
+            fs::read(game.join("Data/XSCAL/Plugins/loadorder.txt"))?,
+            loadorder
+        );
+        Ok(())
+    }
+
+    #[test]
     fn keeps_configs_or_replaces_only_reviewed_bytes_and_restores_the_backup() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let game = temp.path().join("game");
@@ -613,6 +904,7 @@ mod tests {
                     manifest,
                     cache: &cache,
                     configs,
+                    reviewed: None,
                 },
             )
         };
@@ -691,6 +983,7 @@ mod tests {
                     manifest,
                     cache: cache.path(),
                     configs: ConfigPolicy::Keep,
+                    reviewed: None,
                 },
             )
         };
