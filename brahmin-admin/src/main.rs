@@ -40,6 +40,10 @@ const HELP: &str = "Usage:
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--preset] [--apply]
   brahmin-admin pack-publish <draft.json> <reviewed-manifest.json> <private-seed-file> <shared-drive-root>
+  brahmin-admin pack-release <history|retire> <pack-id> <private-seed-file> <shared-drive-root>
+  brahmin-admin pack-release forget <pack-id> <private-seed-file> <shared-drive-root> <publication>
+  brahmin-admin pack-release cleanup <pack-id> <private-seed-file> <shared-drive-root> [--trash]
+  brahmin-admin pack-release rollback <pack-id> <private-seed-file> <shared-drive-root> <publication>
   brahmin-admin pack-manifest <draft.json>
   brahmin-admin pack-sign <release.json> <private-seed-file>\n  brahmin-admin pack-preview <manifest.json> <verified-hashes.json>
   brahmin-admin generate-json <catalog.json> <mod-directory>
@@ -94,6 +98,38 @@ async fn main() -> Result<()> {
         return Ok(());
     };
     match command.to_str() {
+        Some("pack-release") => {
+            use pack_publish::ReleaseAction;
+            let [operation, pack, seed, root, extra @ ..] = args else {
+                bail!("{HELP}")
+            };
+            let action = match (operation.to_str(), extra) {
+                (Some("history"), []) => ReleaseAction::History,
+                (Some("retire"), []) => ReleaseAction::Retire,
+                (Some("forget"), [number]) => ReleaseAction::Forget(
+                    number
+                        .to_str()
+                        .context("publication must be a number")?
+                        .parse()?,
+                ),
+                (Some("cleanup"), []) => ReleaseAction::Cleanup(false),
+                (Some("cleanup"), [flag]) if flag == "--trash" => ReleaseAction::Cleanup(true),
+                (Some("rollback"), [number]) => ReleaseAction::Rollback(
+                    number
+                        .to_str()
+                        .context("publication must be a number")?
+                        .parse()?,
+                ),
+                _ => bail!("{HELP}"),
+            };
+            pack_publish::manage(
+                Path::new(seed),
+                root.to_str().context("Drive path must be Unicode")?,
+                pack.to_str().context("pack ID must be Unicode")?,
+                action,
+            )
+            .await?;
+        }
         Some("pack-publish") => {
             let [draft, reviewed, seed, root] = args else {
                 bail!("{HELP}")

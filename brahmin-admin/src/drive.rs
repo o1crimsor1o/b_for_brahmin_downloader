@@ -115,7 +115,6 @@ impl CliBackend {
 
     /// Moves each `(path, uid)` to Trash after checking that both the Viewer
     /// link and the authenticated folder still resolve it to that node.
-    #[cfg(any(feature = "gui", feature = "tui"))]
     pub async fn trash_public_files(
         &mut self,
         root: &str,

@@ -91,6 +91,9 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
     ) {
         validate(manifest)?;
     }
+    if record.pending.is_some() || !matches!(&action, Action::Config(_)) {
+        check_game_closed()?;
+    }
     if let Some(pending) = &record.pending {
         reconcile(
             roots,
@@ -134,6 +137,34 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
             if record.current.as_ref() == Some(manifest) {
                 return Ok(());
             }
+            let missing = bytes_required(manifest.files.iter().filter_map(|file| {
+                match matches(&store.join(&file.sha256), file) {
+                    Ok(true) => None,
+                    Ok(false) => Some(Ok(file.size_bytes)),
+                    Err(error) => Some(Err(error)),
+                }
+            }))?;
+            let replacements = manifest
+                .files
+                .iter()
+                .map(|file| file.size_bytes)
+                .max()
+                .unwrap_or(0);
+            check_space(
+                &game,
+                missing
+                    .checked_add(replacements)
+                    .context("pack size overflow")?,
+                "game drive",
+            )?;
+            let documents_replacement = manifest
+                .files
+                .iter()
+                .filter(|file| file.root == InstallRoot::Documents)
+                .map(|file| file.size_bytes)
+                .max()
+                .unwrap_or(0);
+            check_space(&documents, documents_replacement, "Documents drive")?;
             for file in &manifest.files {
                 let staged = store.join(&file.sha256);
                 if !matches(&staged, file)? {
@@ -180,6 +211,7 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         }
     }
 
+    check_game_closed()?;
     record.pending = Some(Transaction { next });
     save(&record_path, &record)?;
     let next = record
@@ -200,6 +232,51 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
     }
     record.undo = std::mem::replace(&mut record.current, next);
     save(&record_path, &record)
+}
+
+pub(crate) fn bytes_required(sizes: impl IntoIterator<Item = Result<u64>>) -> Result<u64> {
+    sizes.into_iter().try_fold(0u64, |total, size| {
+        total.checked_add(size?).context("pack size overflow")
+    })
+}
+
+pub(crate) fn check_space(path: &Path, required: u64, location: &str) -> Result<()> {
+    if required != 0 {
+        let available = fs2::available_space(path)
+            .with_context(|| format!("checking free space on the {location}"))?;
+        ensure!(
+            available >= required,
+            "Free up {} bytes on the {location}, then try again.",
+            required.saturating_sub(available)
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_game_closed() -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let output = std::process::Command::new("tasklist.exe")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .context("checking whether Fallout 76 is running")?;
+        ensure!(
+            output.status.success(),
+            "Windows could not check whether Fallout 76 is running"
+        );
+        let running = String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+            line.split(',').next().is_some_and(|name| {
+                let name = name.trim_matches('"');
+                name.eq_ignore_ascii_case("Fallout76.exe")
+                    || name.eq_ignore_ascii_case("Project76_GamePass.exe")
+            })
+        });
+        ensure!(!running, "Close Fallout 76, then try again.");
+    }
+    Ok(())
 }
 
 fn remember_archives(known: &mut ArchiveLists, selection: &ArchiveLists) {
@@ -355,6 +432,7 @@ mod tests {
                 version: version.into(),
                 archives: Default::default(),
                 nsfw_mods: Default::default(),
+                xscal: Vec::new(),
                 files: vec![PackFile {
                     root: InstallRoot::Game,
                     destination: "Data/fixture.ba2".into(),

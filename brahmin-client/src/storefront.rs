@@ -193,3 +193,34 @@ mod tests {
         Ok(())
     }
 }
+
+pub fn resolve_dependencies(
+    manifest: brahmin_core::pack::PackManifest,
+    game: &Path,
+) -> anyhow::Result<brahmin_core::pack::PackManifest> {
+    use anyhow::{Context, ensure};
+    manifest.validate_xscal_coverage()?;
+    if manifest.xscal.is_empty() {
+        return Ok(manifest);
+    }
+    let game =
+        identify(game).context("Choose a Fallout 76 installation to check its xScal support.")?;
+    let (storefront, executable) = match game.storefront {
+        Storefront::Steam => ("steam", "Fallout76.exe"),
+        Storefront::Xbox => ("xbox", "Project76_GamePass.exe"),
+    };
+    ensure!(
+        cfg!(windows),
+        "xScal executable version checks require Windows."
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", "$v=(Get-Item -LiteralPath $env:BRAHMIN_GAME_EXECUTABLE -ErrorAction Stop).VersionInfo; '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart"])
+        .env("BRAHMIN_GAME_EXECUTABLE", game.root.join(executable))
+        .output()
+        .context("reading the Fallout 76 executable version")?;
+    ensure!(
+        output.status.success(),
+        "Could not read the Fallout 76 executable version for xScal."
+    );
+    manifest.resolve_xscal(storefront, String::from_utf8_lossy(&output.stdout).trim())
+}

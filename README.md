@@ -45,6 +45,10 @@ The Linux publisher prototype generates and reviews a pack manifest, uploads onl
 
 To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The output is `brahmin-pack-installer.exe` under `target/windows-pack/`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
 
+For the current implementation status and what remains before distribution, see the [0.24.0 checkpoint](plan.md#resume-from-the-0240-checkpoint).
+
+Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
+
 The Publisher and Downloader share a pink two-headed mascot from the sibling B for Brahmin branding repo. The terminal title bars use a compact ANSI badge. At 35 columns by 38 rows or larger, the status area animates the pink brahmin carrying a rider in a cow costume. Smaller terminals use the compact walking animation.
 
 ## Publish and browse presets

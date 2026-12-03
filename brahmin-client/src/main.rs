@@ -159,6 +159,7 @@ async fn main() -> Result<()> {
     {
         let manifest = serde_json::from_reader(std::fs::File::open(manifest)?)?;
         let manifest = brahmin_core::pack::PackManifest::select(manifest, &Default::default())?;
+        let manifest = storefront::resolve_dependencies(manifest, Path::new(game))?;
         pack_install::run(
             Path::new(game),
             Path::new(documents),

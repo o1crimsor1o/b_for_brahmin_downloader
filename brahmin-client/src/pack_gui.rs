@@ -188,6 +188,7 @@ impl Installer {
                         "Choose the folder containing Fallout76.exe or Project76_GamePass.exe.",
                     )?
                     .root;
+                pack_install::check_game_closed()?;
                 std::fs::create_dir_all(&documents)?;
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -329,6 +330,16 @@ impl eframe::App for Installer {
                     } else {
                         self.choices.remove(name);
                     }
+                }
+            }
+            if ui.button("Undo Last Install").clicked() {
+                self.preview = None;
+                match self.perform(pack_install::Action::Undo) {
+                    Ok(()) => self.config(
+                        pack_config::Action::Snippet,
+                        "Pack files restored. Review or apply the config cleanup below.",
+                    ),
+                    Err(error) => self.status = format!("{error:#}"),
                 }
             }
             ui.separator();

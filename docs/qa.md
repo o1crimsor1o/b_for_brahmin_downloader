@@ -11,6 +11,16 @@
 
 The fixture-directory test covers installation, updating, rollback of an interrupted file operation, undo, and preservation of a locally edited file. It passed on Linux. The prototype accepts explicit game and Documents paths. A fixture verifies a Steam library outside its default root and an Xbox/Game Pass installation on another drive. The GUI offers a folder picker and keeps both storefronts selectable when detected. Native QA should confirm Steam writes Fallout76Custom.ini and Xbox/Game Pass writes Project76Custom.ini without changing the other file. Native Windows verification remains pending. The Linux config fixture confirms an INI edit made after preview is rejected and a successful apply saves a backup.
 
+## Remaining release work
+
+The 0.24.0 checkpoint passed 50 workspace tests, including storefront/build-to-library selection and simulated lost-promotion recovery. The manager and Windows GUI passed compile checks. These results cover fixtures and compilation. Live retention cleanup, actual Windows executable metadata, and game loads still need native testing.
+
+The local publisher regression simulates a successful remote promotion with a lost response and verifies that recovery retains a single publication. Native Windows running-game and disk-space checks and live Proton release operations remain unverified.
+
+- Test matching, mismatched, and unreadable executable versions on Steam and Xbox, plus address-library metadata that disagrees with the filename. Skip a mod while retaining a dependency another mod still uses. Verify that incompatible updates preserve the installed pack unless removal is confirmed.
+- Test a running game, insufficient space on each affected volume, a player-edited config, and known and unknown ReShade DLLs. Interrupt a DLL move and interrupt after file writes but before finalizing the record. Relaunch to verify recovery, then verify that GUI undo cleans up the correct storefront INI while preserving unrelated entries.
+- Simulate Proton accepting a promotion and losing the response. Verify that retry records one publication. Test rollback, retirement, shared payload retention, the seven-day grace period, and cleanup refusal when history or manifest verification is incomplete.
+
 ## Curated pack release gate
 
 - Verify incremental publishing with a same-size, same-timestamp archive edit and a config-only edit in a large pack. Confirm only changed payloads and release metadata upload and the config-only Windows update downloads no BA2 files.

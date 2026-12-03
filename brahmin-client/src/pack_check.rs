@@ -94,6 +94,12 @@ pub async fn run(
                 return Ok(());
             }
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
+            let manifest = if let Some((game, _)) = install {
+                crate::pack_install::check_game_closed()?;
+                crate::storefront::resolve_dependencies(manifest, game)?
+            } else {
+                manifest
+            };
             if let Some(cache) = cache {
                 stage_payloads(&backend, &access.link, &manifest, cache).await?;
                 if let Some((game, documents)) = install {
@@ -169,6 +175,18 @@ async fn stage_payloads(
     use std::{collections::BTreeSet, fs::File};
 
     fs::create_dir_all(cache)?;
+    let mut needed = std::collections::BTreeMap::new();
+    for file in &manifest.files {
+        let path = cache.join(&file.sha256);
+        if !needed.contains_key(&file.sha256)
+            && !(crate::download::existing_regular_file(&path)?
+                && hash_reader(File::open(path)?)? == (file.sha256.clone(), file.size_bytes))
+        {
+            needed.insert(file.sha256.clone(), file.size_bytes);
+        }
+    }
+    let required = crate::pack_install::bytes_required(needed.into_values().map(Ok))?;
+    crate::pack_install::check_space(cache, required, "download cache drive")?;
     let mut seen = BTreeSet::new();
     for file in &manifest.files {
         if !seen.insert(&file.sha256) {

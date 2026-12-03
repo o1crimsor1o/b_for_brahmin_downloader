@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     integrity::hash_reader,
-    pack::{ArchiveLists, InstallRoot, PackFile, PackManifest},
+    pack::{ArchiveLists, InstallRoot, PackFile, PackManifest, XscalBundle},
 };
 use serde::Deserialize;
 
@@ -22,6 +22,8 @@ pub(crate) struct Draft {
     archives: ArchiveLists,
     #[serde(default)]
     nsfw_mods: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    xscal: Vec<XscalBundle>,
 }
 
 #[derive(Deserialize)]
@@ -78,7 +80,9 @@ pub(crate) fn build(path: &Path) -> Result<(PackManifest, Draft)> {
         files,
         archives: std::mem::take(&mut draft.archives),
         nsfw_mods: std::mem::take(&mut draft.nsfw_mods),
+        xscal: std::mem::take(&mut draft.xscal),
     };
     manifest.validate()?;
+    manifest.validate_xscal_coverage()?;
     Ok((manifest, draft))
 }
