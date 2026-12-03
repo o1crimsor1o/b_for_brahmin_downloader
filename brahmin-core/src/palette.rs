@@ -1,5 +1,5 @@
 //! The Brahmin family palette shared with B for Brahmin Bot (its `src/theme.py` is the reference), the
-//! B-for-Brahmin mod manager, and B for Item Search.
+//! B for Brahmin mod manager, and B for Brahmin Item Search.
 //!
 //! Every group is a titled box: a header strip with an accent edge and an uppercase title, outlined in [`BOX`].
 //! Fields are outlined in [`BOX`] too. Selection is the [`ACCENT`] bar with [`INK`] text. [`LINE`] is only for
