@@ -1,6 +1,7 @@
 mod apps;
 mod cache;
 mod download;
+mod help;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod interface;
 mod pack_check;
@@ -36,6 +37,7 @@ const HELP: &str = "Usage:
   brahmin-client app <app-id> [--apps-dir <directory>]
   brahmin-client uninstall <mod-id> [<mod-id> ...] [--mods-dir <directory>]
   brahmin-client clear-kept [--mods-dir <directory>]
+  brahmin-client pack-help
   brahmin-client pack-gui <pack-id> <public-key-hex> <state-directory>
   brahmin-client pack-apply <manifest.json> <cache-directory> <game-directory> <fallout-documents-directory>
   brahmin-client pack-undo <game-directory> <fallout-documents-directory>
@@ -48,7 +50,9 @@ const HELP: &str = "Usage:
   brahmin-client pack-stage <pack-id> <public-key-hex> <state-file> <cache-directory>
   brahmin-client --version
 
-Set BRAHMIN_SHARE_URL to the full Proton Drive Viewer link.
+If a friend sent you brahmin-pack-installer.exe, open that file and choose
+Help with this pack. Run pack-help to read the same steps in a terminal.
+For the individual-mod catalog, set BRAHMIN_SHARE_URL to the full Viewer link.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
 The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
 Without --mods-dir, the client uses the existing B-for-Brahmin library.
@@ -62,7 +66,18 @@ When the share can't be reached, list shows the last catalog it loaded.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    run().await.map_err(|error| {
+        let message = ShareAccess::from_env().redact(&format!("{error:#}"));
+        anyhow::anyhow!("{}", pack_check::share_access().redact(&message))
+    })
+}
+
+async fn run() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "pack-help" {
+        help::print_pack();
+        return Ok(());
+    }
     #[cfg(all(windows, feature = "gui"))]
     if args.is_empty()
         && matches!(

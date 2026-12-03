@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.29.0**.
+Current workspace version **0.30.0**.
 
 **Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
@@ -8,32 +8,17 @@ Current workspace version **0.29.0**.
 
 **Browsing a shared list of individual mods?** Open Downloader and use the Viewer link from the person who shared it. Individual mods can be downloaded and removed from that catalog. [Downloader guide](docs/downloader.md)
 
-Two animated Brahmins walk across the full-width status bar in the desktop
-and terminal interfaces. Open **About** in the desktop interface or press
-**V** in the terminal for build target, profile, Rust compiler, Git revision,
-memory, and catalog information.
-The publisher keeps its error log above the status bar. The downloader shows
-live status and errors below the catalog.
+## Quick help
 
-Open **Settings** in either app (**S** in the terminal) and paste the full
-Proton Drive folder **Viewer link**, including the part after `#`. Enter a
-share password only if you set one separately in Proton Drive. The publisher
-also needs the authenticated path to that same folder. Applying publisher
-settings runs the Proton Drive setup checks. Use **Check Proton Drive**
-(**C** in the terminal) to rerun them. Use **Error log**
-(**L** in the terminal) for the cause of a failed upload or download.
-Settings changes and error history apply to the current session.
-The TUI opens Settings automatically if no Viewer link is configured.
-Paste into the highlighted field, press **Tab** to move, and press **Enter**
-to apply or **Esc** to return to the main screen.
-Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
-publishing or downloading, and troubleshooting. Desktop text fields use
-larger type and taller boxes, with extra room for links and paths.
+- **Someone sent you a pack installer.** Open it and choose **Help with this pack**. You can also run `brahmin-client pack-help`.
+- **Someone sent you a Proton Drive Viewer link.** Open Downloader, go to **Settings**, paste the whole link, and choose **Apply**. Open **Help** for the download steps or **Error log** if you get stuck.
+- **You're sharing a pack.** Start in Manager to choose the files. Use Publisher to send the changes to Proton Drive, make a recovery backup, and build the EXE.
 
+Press **H** for help in either terminal app. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-client` or `man brahmin-admin`.
 
 ## Curated mod packs and shared artwork
 
-The Linux publisher prototype generates and reviews a pack manifest, uploads only changed or missing payloads, and promotes a signed release after verification. The client prototype can verify and stage a release, apply or undo pack-owned files in explicitly selected directories, and preview the Fallout 76 INI merge. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, the rider animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
+Publisher shows what will change before it uploads. It sends only the files the share needs and checks the result before making the pack available. The installer checks downloads, can undo its last pack change, and lets you review the Fallout 76 settings before saving. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, the rider animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
 
 To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The default output is `target/windows-pack/x86_64-pc-windows-msvc/release/brahmin-pack-installer.exe`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
 

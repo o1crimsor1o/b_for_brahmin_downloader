@@ -7,6 +7,14 @@ terminal publisher. Each target also builds the matching downloader.
 `make install` installs the separate `brahmin-admin-gui` and
 `brahmin-admin-tui` binaries in `/usr/local/bin` by default.
 
+## If this is your first time
+
+1. Sign in to Proton Drive on the Linux machine where you run Publisher.
+2. Share a folder with **Viewer** access. Put the full link and the matching Drive folder into **Settings**.
+3. Use **Check Proton Drive** before you publish. Open **Help** for the controls or **Error log** when there is a problem.
+
+Run `man brahmin-admin` to read the installed Linux manual.
+
 ## Status and About
 
 The full-width bottom bar shows the current publisher task, its result,

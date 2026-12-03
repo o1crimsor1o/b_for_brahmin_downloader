@@ -31,6 +31,16 @@ pub enum InstallMode<'a> {
     },
 }
 
+pub(crate) fn share_access() -> ShareAccess {
+    match option_env!("BRAHMIN_INSTALLER_VIEWER_LINK") {
+        Some(link) => ShareAccess {
+            link: link.into(),
+            password: String::new(),
+        },
+        None => ShareAccess::from_env(),
+    }
+}
+
 pub async fn run(
     pack: &str,
     key: &str,
@@ -40,13 +50,7 @@ pub async fn run(
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
-    let access = match option_env!("BRAHMIN_INSTALLER_VIEWER_LINK") {
-        Some(link) => ShareAccess {
-            link: link.into(),
-            password: String::new(),
-        },
-        None => ShareAccess::from_env(),
-    };
+    let access = share_access();
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
     let backend = PublicLinkBackend::new(access.password());
 

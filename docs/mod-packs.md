@@ -1,6 +1,6 @@
 # Send a Fallout 76 mod pack to friends
 
-If someone sent you **B for Brahmin Pack Installer**, start with [Install or update a pack](#install-or-update-a-pack). You only need the installer and a copy of Fallout 76 on Windows.
+If someone sent you **B for Brahmin Pack Installer**, start with [Install or update a pack](#install-or-update-a-pack). You need the installer and a copy of Fallout 76 on Windows. Open **Help with this pack** for the steps inside the installer, or run `brahmin-client pack-help` to read them in a terminal.
 
 ## Install or update a pack
 

@@ -1,5 +1,7 @@
 # Shared Rust core
 
+This page is for people working on the apps. The shared code reads the list of files, checks downloads, and keeps track of what was installed. If you just want to install a pack, use the [player guide](mod-packs.md#install-or-update-a-pack).
+
 ## Published manifest
 
 The client reads `fallout76_mods_versions.json` from the root of the public

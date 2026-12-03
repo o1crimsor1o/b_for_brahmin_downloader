@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{
     backend::{ProtonBackend, PublicLinkBackend, is_share_path},
     integrity::{HashingWriter, is_sha256},
+    share_settings::ShareAccess,
 };
 use tempfile::NamedTempFile;
 
@@ -26,6 +27,12 @@ enum Action<'a> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    run().await.map_err(|error| {
+        anyhow::anyhow!("{}", ShareAccess::from_env().redact(&format!("{error:#}")))
+    })
+}
+
+async fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let action = match args.as_slice() {
         [version] if version == "--version" || version == "-V" => {

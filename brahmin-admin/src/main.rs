@@ -92,6 +92,15 @@ The default private archive is /my-files/Fallout76_Private_Archive.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    run().await.map_err(|error| {
+        anyhow::anyhow!(
+            "{}",
+            brahmin_core::share_settings::ShareAccess::from_env().redact(&format!("{error:#}"))
+        )
+    })
+}
+
+async fn run() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
     if (args.is_empty() || (args.len() == 2 && args[0] != "pack-manifest"))
         && let Some(interface) = default_interface()

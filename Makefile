@@ -4,6 +4,7 @@ CARGO ?= cargo
 TARGET_DIR ?= target
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
+MANDIR ?= $(PREFIX)/share/man
 DESTDIR ?=
 INSTALL ?= install
 WINDOWS_TARGET ?= x86_64-pc-windows-msvc
@@ -35,6 +36,13 @@ install: linux
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-tui"
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-gui"
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-tui"
+	$(INSTALL) -d "$(DESTDIR)$(MANDIR)/man1"
+	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin.1"
+	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin-gui.1"
+	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin-tui.1"
+	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client.1"
+	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client-gui.1"
+	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client-tui.1"
 
 windows: windows-client
 

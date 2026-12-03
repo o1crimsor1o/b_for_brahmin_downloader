@@ -118,7 +118,7 @@ impl Installer {
     fn config(&mut self, action: pack_config::Action, message: &str) {
         self.status = match self.perform(pack_install::Action::Config(action)) {
             Ok(()) => message.into(),
-            Err(error) => format!("{error:#}"),
+            Err(error) => pack_check::share_access().redact(&format!("{error:#}")),
         };
     }
 
@@ -269,7 +269,7 @@ impl eframe::App for Installer {
                                 "Choose any optional NSFW mods to install.".into()
                             }
                         }
-                        Err(error) => format!("{error:#}"),
+                        Err(error) => pack_check::share_access().redact(&format!("{error:#}")),
                     };
                     self.review = None;
                 }
@@ -308,7 +308,7 @@ impl eframe::App for Installer {
                             }
                             Err(error) => {
                                 self.install_offer = None;
-                                format!("{error:#}")
+                                pack_check::share_access().redact(&format!("{error:#}"))
                             }
                         },
                     };
@@ -373,174 +373,179 @@ impl eframe::App for Installer {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.collapsing("Help with this pack", |ui| {
-                ui.label("Close Fallout 76, choose Steam or Xbox / Game Pass, then select Check Current Pack. You can see what will download or be removed before you install.");
-                ui.label("If a file you already have is in the way, move it somewhere safe and check again. For edited settings, Keep My Edits preserves your copy.");
-                ui.label("After installing, use Do It for Me to review and save the game settings. Reopen this installer whenever your pack maker publishes an update.");
+                for (title, text) in crate::help::PACK {
+                    ui.strong(*title);
+                    ui.label(*text);
+                }
             });
-        ui.add_enabled_ui(self.task.is_none() && self.review.is_none(), |ui| {
-            let previous_selection = (
-                self.game.clone(),
-                self.documents.clone(),
-                self.choices.clone(),
-            );
-            ui.label("Fallout 76 game folder");
-            if !self.games.is_empty() {
-                egui::ComboBox::from_id_salt("detected-storefront")
-                    .selected_text(
-                        storefront::identify(Path::new(&self.game))
-                            .map_or("Choose detected installation", |game| {
-                                game.storefront.label()
-                            }),
-                    )
-                    .show_ui(ui, |ui| {
-                        for game in &self.games {
-                            let path = game.root.to_string_lossy().into_owned();
-                            ui.selectable_value(
-                                &mut self.game,
-                                path.clone(),
-                                format!("{} · {path}", game.storefront.label()),
-                            );
-                        }
-                    });
-            }
-            ui.text_edit_singleline(&mut self.game);
-            let config_name = storefront::identify(Path::new(&self.game))
-                .map_or("Fallout76Custom.ini", |game| game.storefront.config_name());
-            if cfg!(windows) && ui.button("Choose Game Folder").clicked() {
-                match choose_game_folder() {
-                    Ok(Some(path)) => self.game = path,
-                    Ok(None) => {}
-                    Err(error) => self.status = format!("{error:#}"),
-                }
-            }
-            ui.label("Fallout 76 Documents folder");
-            ui.text_edit_singleline(&mut self.documents);
-            if ui
-                .add_enabled(
-                    !self.game.is_empty() && !self.documents.is_empty(),
-                    egui::Button::new("Check Current Pack"),
-                )
-                .clicked()
-            {
-                self.install(None);
-            }
-            if ui.button("Review optional NSFW mods").clicked() {
-                self.review_optional();
-            }
-            for name in &self.optional {
-                let mut selected = self.choices.contains(name);
-                if ui.checkbox(&mut selected, name).changed() {
-                    if selected {
-                        self.choices.insert(name.clone());
-                    } else {
-                        self.choices.remove(name);
-                    }
-                }
-            }
-            if previous_selection
-                != (
+            ui.add_enabled_ui(self.task.is_none() && self.review.is_none(), |ui| {
+                let previous_selection = (
                     self.game.clone(),
                     self.documents.clone(),
                     self.choices.clone(),
-                )
-            {
-                self.install_offer = None;
-            }
-            if let Some(offer) = &self.install_offer {
-                let review = &offer.review;
-                ui.label(match &review.installed {
-                    Some(version) => format!("Installed {version} · Available {}", review.incoming),
-                    None => format!("Available {}", review.incoming),
-                });
-                if !review.conflicts.is_empty() || !review.removals.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .max_height(120.0)
-                        .show(ui, |ui| {
-                            for path in &review.conflicts {
-                                ui.label(format!("Conflict · {path}"));
-                            }
-                            for path in &review.removals {
-                                ui.label(format!("Will remove · {path}"));
+                );
+                ui.label("Fallout 76 game folder");
+                if !self.games.is_empty() {
+                    egui::ComboBox::from_id_salt("detected-storefront")
+                        .selected_text(
+                            storefront::identify(Path::new(&self.game))
+                                .map_or("Choose detected installation", |game| {
+                                    game.storefront.label()
+                                }),
+                        )
+                        .show_ui(ui, |ui| {
+                            for game in &self.games {
+                                let path = game.root.to_string_lossy().into_owned();
+                                ui.selectable_value(
+                                    &mut self.game,
+                                    path.clone(),
+                                    format!("{} · {path}", game.storefront.label()),
+                                );
                             }
                         });
                 }
-                if !review.up_to_date && review.conflicts.is_empty() {
-                    ui.label(format!(
-                        "Download {}",
-                        brahmin_core::size::format_bytes(offer.download_bytes)
-                    ));
-                    if review.backup_bytes != 0 {
-                        ui.label(format!(
-                            "Replacing edited settings may need {} for backups.",
-                            brahmin_core::size::format_bytes(review.backup_bytes)
-                        ));
-                    }
-                    let label = if review.installed.is_some() {
-                        "Update Pack"
-                    } else {
-                        "Install Current Pack"
-                    };
-                    if ui.button(label).clicked() {
-                        self.install(Some(ConfigPolicy::Review));
+                ui.text_edit_singleline(&mut self.game);
+                let config_name = storefront::identify(Path::new(&self.game))
+                    .map_or("Fallout76Custom.ini", |game| game.storefront.config_name());
+                if cfg!(windows) && ui.button("Choose Game Folder").clicked() {
+                    match choose_game_folder() {
+                        Ok(Some(path)) => self.game = path,
+                        Ok(None) => {}
+                        Err(error) => self.status = format!("{error:#}"),
                     }
                 }
-            }
-            if ui.button("Undo Last Install").clicked() {
-                self.install_offer = None;
-                self.preview = None;
-                match self.perform(pack_install::Action::Undo) {
-                    Ok(()) => self.config(
-                        pack_config::Action::Snippet,
-                        "Pack files restored. Review or apply the config cleanup below.",
-                    ),
-                    Err(error) => self.status = format!("{error:#}"),
+                ui.label("Fallout 76 Documents folder");
+                ui.text_edit_singleline(&mut self.documents);
+                if ui
+                    .add_enabled(
+                        !self.game.is_empty() && !self.documents.is_empty(),
+                        egui::Button::new("Check Current Pack"),
+                    )
+                    .clicked()
+                {
+                    self.install(None);
                 }
-            }
-            ui.separator();
-            if ui.button("Copy Ready-to-Paste Config").clicked() {
-                match self.get_preview() {
-                    Ok(preview) => {
-                        ui.ctx().copy_text(preview.text);
-                        self.status =
-                            format!("Config copied. Paste it into {config_name} and save.");
+                if ui.button("Review optional NSFW mods").clicked() {
+                    self.review_optional();
+                }
+                for name in &self.optional {
+                    let mut selected = self.choices.contains(name);
+                    if ui.checkbox(&mut selected, name).changed() {
+                        if selected {
+                            self.choices.insert(name.clone());
+                        } else {
+                            self.choices.remove(name);
+                        }
                     }
-                    Err(error) => self.status = format!("{error:#}"),
                 }
-            }
-            if ui.button("Do It for Me").clicked() {
-                match self.get_preview() {
-                    Ok(preview) => self.preview = Some(preview),
-                    Err(error) => self.status = format!("{error:#}"),
+                if previous_selection
+                    != (
+                        self.game.clone(),
+                        self.documents.clone(),
+                        self.choices.clone(),
+                    )
+                {
+                    self.install_offer = None;
                 }
-            }
-            if ui.button("Check My Config").clicked() {
-                self.config(pack_config::Action::Check, "Config verified.");
-            }
-            if cfg!(windows)
-                && ui.button(format!("Open {config_name}")).clicked()
-                && let Err(error) = open_config(Path::new(&self.documents), config_name)
-            {
-                self.status = format!("{error:#}");
-            }
-            if let Some(preview) = &mut self.preview {
-                ui.label("Review the merged config. Saving backs up your current file.");
-                egui::ScrollArea::vertical()
-                    .max_height(130.0)
-                    .show(ui, |ui| {
-                        ui.add(egui::TextEdit::multiline(&mut preview.text.as_str()).code_editor());
+                if let Some(offer) = &self.install_offer {
+                    let review = &offer.review;
+                    ui.label(match &review.installed {
+                        Some(version) => {
+                            format!("Installed {version} · Available {}", review.incoming)
+                        }
+                        None => format!("Available {}", review.incoming),
                     });
-                if ui.button("Confirm and Save").clicked() {
-                    let hash = preview.original_hash.clone();
-                    self.preview = None;
-                    self.config(
-                        pack_config::Action::Apply(hash),
-                        "Config saved. Click Check My Config to verify it.",
-                    );
-                } else if ui.button("Cancel").clicked() {
-                    self.preview = None;
+                    if !review.conflicts.is_empty() || !review.removals.is_empty() {
+                        egui::ScrollArea::vertical()
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                for path in &review.conflicts {
+                                    ui.label(format!("Conflict · {path}"));
+                                }
+                                for path in &review.removals {
+                                    ui.label(format!("Will remove · {path}"));
+                                }
+                            });
+                    }
+                    if !review.up_to_date && review.conflicts.is_empty() {
+                        ui.label(format!(
+                            "Download {}",
+                            brahmin_core::size::format_bytes(offer.download_bytes)
+                        ));
+                        if review.backup_bytes != 0 {
+                            ui.label(format!(
+                                "Replacing edited settings may need {} for backups.",
+                                brahmin_core::size::format_bytes(review.backup_bytes)
+                            ));
+                        }
+                        let label = if review.installed.is_some() {
+                            "Update Pack"
+                        } else {
+                            "Install Current Pack"
+                        };
+                        if ui.button(label).clicked() {
+                            self.install(Some(ConfigPolicy::Review));
+                        }
+                    }
                 }
-            }
-        });
+                if ui.button("Undo Last Install").clicked() {
+                    self.install_offer = None;
+                    self.preview = None;
+                    match self.perform(pack_install::Action::Undo) {
+                        Ok(()) => self.config(
+                            pack_config::Action::Snippet,
+                            "Pack files restored. Review or apply the config cleanup below.",
+                        ),
+                        Err(error) => self.status = format!("{error:#}"),
+                    }
+                }
+                ui.separator();
+                if ui.button("Copy Ready-to-Paste Config").clicked() {
+                    match self.get_preview() {
+                        Ok(preview) => {
+                            ui.ctx().copy_text(preview.text);
+                            self.status =
+                                format!("Config copied. Paste it into {config_name} and save.");
+                        }
+                        Err(error) => self.status = format!("{error:#}"),
+                    }
+                }
+                if ui.button("Do It for Me").clicked() {
+                    match self.get_preview() {
+                        Ok(preview) => self.preview = Some(preview),
+                        Err(error) => self.status = format!("{error:#}"),
+                    }
+                }
+                if ui.button("Check My Config").clicked() {
+                    self.config(pack_config::Action::Check, "Config verified.");
+                }
+                if cfg!(windows)
+                    && ui.button(format!("Open {config_name}")).clicked()
+                    && let Err(error) = open_config(Path::new(&self.documents), config_name)
+                {
+                    self.status = format!("{error:#}");
+                }
+                if let Some(preview) = &mut self.preview {
+                    ui.label("Review the merged config. Saving backs up your current file.");
+                    egui::ScrollArea::vertical()
+                        .max_height(130.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut preview.text.as_str()).code_editor(),
+                            );
+                        });
+                    if ui.button("Confirm and Save").clicked() {
+                        let hash = preview.original_hash.clone();
+                        self.preview = None;
+                        self.config(
+                            pack_config::Action::Apply(hash),
+                            "Config saved. Click Check My Config to verify it.",
+                        );
+                    } else if ui.button("Cancel").clicked() {
+                        self.preview = None;
+                    }
+                }
+            });
         });
     }
 }

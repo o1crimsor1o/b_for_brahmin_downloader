@@ -2,10 +2,14 @@
 
 If a friend sent you a file called **B for Brahmin Pack Installer**, follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). This page covers choosing individual mods from a shared list.
 
-The downloader reads a Proton Drive Viewer link without an account. It uses
-the existing B-for-Brahmin mod library when it finds one. Pass `--mods-dir`
-with an existing directory to choose the destination explicitly, or enter
-the path in the desktop interface.
+## Pick and download a mod
+
+1. Ask the publisher for the full Proton Drive Viewer link. Include the part after `#`.
+2. Open **Settings**, paste it, and choose **Apply**. Enter a password only if you were given one separately. You do not need a Proton account.
+3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
+4. Pick a mod and choose **Download selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
+
+In the terminal, **H** opens Help and **S** opens Settings. You can run `brahmin-client pack-help` for the Windows pack steps, or `man brahmin-client` if you installed the Linux manual pages.
 
 ## Presets and catalog refresh
 

@@ -1,5 +1,7 @@
 # Proton Drive QA
 
+Use this checklist when you're trying a release before sending it to friends. Use a separate Proton Drive folder and a test copy of Fallout 76. The dated notes further down record what was checked on older versions.
+
 ## Shared branding QA
 
 - With the branding and app repositories checked out side by side, run `python3 ../b_for_brahmin_branding/tools/build_assets.py --workspace .. --check` from the downloader root.

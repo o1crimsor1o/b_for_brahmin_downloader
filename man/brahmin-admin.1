@@ -1,0 +1,48 @@
+.TH BRAHMIN-ADMIN 1 "" "B for Brahmin 0.30.0" "User Commands"
+.SH NAME
+brahmin-admin, brahmin-admin-gui, brahmin-admin-tui \- share Fallout 76 mods from Linux
+.SH SYNOPSIS
+.B brahmin-admin-gui
+.br
+.B brahmin-admin-tui
+.SH START HERE
+Use Publisher on Linux if you want other people to download your mods.
+Use B for Brahmin Manager to choose what goes into a mod pack.
+Friends who receive a pack can use a single Windows installer for future pack updates.
+.SH CONNECT PROTON DRIVE
+Sign in on your Linux machine with
+.BR "proton-drive auth login" .
+In Proton Drive, share the folder as Viewer.
+In Publisher, open
+.B Settings
+and enter the full Viewer link and the matching folder in your Proton Drive account.
+Choose
+.B "Check Proton Drive"
+if you want to test the connection again.
+.SH SHARE A PACK
+In Manager, choose
+.BR "Make mod pack" .
+Read the review to see which files will upload, which will be reused, and which will leave the pack.
+After publishing, open
+.B "Pack releases"
+in Publisher to view releases, roll back to an earlier pack, or retire the current pack.
+Use
+.B "Windows installer"
+on that screen to build and sign the EXE once your signing setup is ready.
+.SH KEEP A RECOVERY COPY
+Open
+.B "Pack recovery backup"
+under
+.BR "Pack releases" .
+Choose a private folder and save a recovery copy before sharing the EXE.
+It includes your signing seed, saved release history, and the details needed to find the pack in Proton Drive.
+Keep it somewhere only you can read.
+.SH HELP
+Open
+.B Help
+in the desktop app or press H in the terminal.
+Run
+.B "brahmin-admin \-\-help"
+for the full command list.
+.SH SEE ALSO
+.BR brahmin-client (1)

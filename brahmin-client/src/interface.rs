@@ -32,44 +32,40 @@ pub use tui::run as tui;
 
 const HELP: &[(&str, &str)] = &[
     (
-        "Get the Viewer link",
-        "Ask the publisher for the full Proton Drive folder link, including the part after #. You can use it without a Proton account.",
+        "Did someone send you a pack?",
+        "If you received brahmin-pack-installer.exe, open that file and choose Help with this pack. This Downloader window lets you pick individual mods from a shared list.",
     ),
     (
-        "Connect in Settings (S in the terminal)",
-        "Paste the link into Proton Drive Viewer link. Fill in Share password only if the publisher sent a separate password. Choose Apply (Enter) to load the list of mods. Settings stay in this session.",
+        "Open a shared list",
+        "Ask for the full Proton Drive Viewer link, including the part after #. Open Settings (S in the terminal), paste the link, and choose Apply. Enter a password only if the pack maker gave you a separate one. You can browse without a Proton account.",
     ),
     (
-        "Choose where downloads go",
-        "Use the detected B-for-Brahmin library or choose an existing folder under Mods directory in Settings. You can leave it blank to browse the catalog.",
+        "Choose where mods are saved",
+        "Use the B for Brahmin library the app found, or choose an existing folder under Mods directory in Settings. You can leave it blank if you only want to look.",
     ),
     (
-        "Browse presets and download a mod",
-        "Choose a publisher preset above the catalog (Left or Right in the terminal). Move through its mods with Up or Down, check the listed prerequisites, and choose Download selected mod (Enter). The downloader verifies the selected mod files before installation and keeps existing files marked for preservation.",
+        "Find and download a mod",
+        "Choose a preset, which is a list the publisher put together. Use Left or Right in the terminal to change presets. Pick a mod, check what it needs to work, then choose Download selected mod (Enter). The Downloader checks the files before saving them.",
     ),
     (
-        "Queue several mods",
-        "Press Space (Add to queue) to queue the selected mod, or A (Queue missing and outdated) to queue every mod in the preset that isn't installed or has an update. Download queue (D) installs them one after another; the status shows which mod is downloading. A mod leaves the queue once it is installed. If one fails, the rest still download and it stays queued; see Error log. Cancel stops the queue and keeps the remaining mods queued. The queue is saved in the mods directory, so it is still there after a restart. Empty queue (E) clears it.",
+        "Download several mods",
+        "Use Add to queue (Space) to pick one mod, or Queue missing and outdated (A) for the whole preset. Choose Download queue (D) to start. A failed mod stays in the queue and the next one starts. The queue is remembered after you close the app. Empty queue (E) clears it.",
     ),
     (
-        "B-for-Brahmin apps",
-        "Switch to Apps (Tab in the terminal) to see the B-for-Brahmin apps the publisher shares. Save selected app (Enter) downloads this platform's build, checks its SHA-256, and saves it in the apps folder shown above the list: \"B-for-Brahmin apps\" in your Downloads folder unless BRAHMIN_APPS_DIR or --apps-dir names another. Apps show Saved or Update available. Saving an update replaces the earlier build. A file of the same name that this downloader didn't save is never replaced. On Windows, close the app before saving its update.",
+        "Save another Brahmin app",
+        "Open Apps (Tab in the terminal), pick an app and choose Save selected app (Enter). The app is saved in the folder shown above the list. On Windows, close that app before saving its update.",
     ),
     (
-        "Updates and uninstalling",
-        "Mods this downloader installed show Installed, or Update available when the publisher changed them. Downloading an update also removes the files its new version no longer has. Uninstall selected mod (U) removes a mod's files. Installed mods the publisher no longer shares are listed above the catalog; Remove unpublished mods (X) uninstalls them. Files you changed, and files another installed mod also uses, are always kept. Mods installed by version 0.20 or earlier show as installed after you download them once more.",
+        "Update or remove a mod",
+        "Refresh catalog (R) checks for changes. Download a mod marked Update available to replace the old version. Uninstall selected mod (U) removes a mod. Remove unpublished mods (X) removes mods that the publisher took off the list. Files you edited and files another installed mod still needs are kept.",
     ),
     (
-        "Check for catalog updates",
-        "Choose Refresh catalog (R) to fetch the latest published presets and mods. The status reports whether the catalog changed. The downloader keeps the last catalog it loaded from each link and shows it at startup while it checks for updates, so you can browse it even when the share can't be reached.",
+        "Cancel or free up space",
+        "Cancel download (C) stops the current download or queue. Files that finished and passed the check can be reused next time. Clear kept downloads (K) frees space when those files are no longer needed to finish an interrupted install.",
     ),
     (
-        "Pause, cancel, and free space",
-        "Choose Cancel download (C) to stop. Files that finished downloading and verifying are kept and reused by the next download. Choose Clear kept downloads (K) to delete them and free disk space. Clearing is refused while an interrupted install still needs them.",
-    ),
-    (
-        "If the catalog or download fails",
-        "Recent errors appear below the catalog as they happen. Open Error log (L) for more room. If the catalog cannot load, confirm the link and optional password with the publisher.",
+        "If something goes wrong",
+        "Open Error log (L) to see what failed. If the list won't load, check the link and any separate password. The Downloader can show the last list it loaded if Proton Drive is temporarily unavailable.",
     ),
 ];
 

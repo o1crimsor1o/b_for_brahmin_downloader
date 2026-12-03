@@ -1,5 +1,7 @@
 # Current plan — one curated Fallout 76 pack
 
+Here is the plan behind the apps. Players can start with the [pack installer guide](docs/mod-packs.md#install-or-update-a-pack). If you make packs, use the [publisher guide](docs/mod-packs.md#make-a-pack-on-linux). The historical plan further down keeps the older design notes.
+
 Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it to install or update the current pack on Steam or Xbox/Game Pass. Pack changes do not require a new EXE. Release a new EXE for installer fixes or features. The historical plan below documents the existing catalog tools. Reuse their Proton backend, hashing, and native UI components.
 
 ## B for Brahmin
