@@ -48,14 +48,14 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 
 The publisher CLI journals promotions, supports history, rollback and retirement, and previews or trashes eligible payloads after the seven-day grace period.
 
-Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. Continue with backed-up config replacement, confirmed ReShade moves with recovery, and live release verification.
+Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer preserves edited pack configs by default and can back them up before a reviewed replacement. Continue with confirmed ReShade moves with recovery and live release verification.
 
 ## Remaining release work
 
 ### Installer preflight and recovery
 
 - Check both game processes and free space on each affected volume for missing downloads, backups, and temporary replacements. Recheck activity and destinations before writing. Show a clear next action for each blocker.
-- Explain conflicts before applying. Keep player-edited configs by default, with a confirmed backed-up replacement option. Offer to move dxgi.dll to d3d11.dll only if a known ReShade hash identifies it and the destination is free. Preserve unknown DLLs and offer to skip affected mods when possible.
+- Explain conflicts before applying. Offer to move dxgi.dll to d3d11.dll only if a known ReShade hash identifies it and the destination is free. Preserve unknown DLLs and offer to skip affected mods when possible.
 - Journal replacements and DLL moves before applying them. Recover interrupted work before a new operation. Add **Undo Last Install** to the GUI, preserving later player edits. Offer config cleanup and **Check My Config** against the selected storefront INI.
 
 ### Publisher history, rollback, and cleanup

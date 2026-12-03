@@ -28,15 +28,43 @@ struct Record {
     pending: Option<Transaction>,
 }
 
-#[derive(Serialize, Deserialize)]
+type DestinationKey = (InstallRoot, String);
+
+#[derive(Default, Serialize, Deserialize)]
 struct Transaction {
     next: Option<PackManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backed_up_previous: Option<PackManifest>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    kept: BTreeSet<DestinationKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigReview {
+    manifest_hash: String,
+    pub files: Vec<PackFile>,
+}
+
+impl std::fmt::Display for ConfigReview {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Review your edited configs before applying the update.")
+    }
+}
+
+impl std::error::Error for ConfigReview {}
+
+#[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
+pub enum ConfigPolicy {
+    Keep,
+    Review,
+    Replace(ConfigReview),
 }
 
 pub enum Action<'a> {
     Apply {
         manifest: &'a PackManifest,
         cache: &'a Path,
+        configs: ConfigPolicy,
     },
     Undo,
     Config(crate::pack_config::Action),
@@ -87,7 +115,7 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         record
             .pending
             .iter()
-            .filter_map(|pending| pending.next.as_ref()),
+            .flat_map(|pending| pending.next.iter().chain(&pending.backed_up_previous)),
     ) {
         validate(manifest)?;
     }
@@ -99,7 +127,11 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
             roots,
             &store,
             pending.next.as_ref(),
-            record.current.as_ref(),
+            pending
+                .backed_up_previous
+                .as_ref()
+                .or(record.current.as_ref()),
+            &pending.kept,
         )
         .context("recovering the interrupted pack operation")?;
         record.pending = None;
@@ -124,8 +156,12 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         );
     }
 
-    let next = match action {
-        Action::Apply { manifest, cache } => {
+    let (next, configs) = match action {
+        Action::Apply {
+            manifest,
+            cache,
+            configs,
+        } => {
             validate(manifest)?;
             ensure!(
                 record
@@ -171,66 +207,55 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
                     copy_verified(&cache.join(&file.sha256), &staged, file)?;
                 }
             }
-            Some(manifest.clone())
+            (Some(manifest.clone()), configs)
         }
         Action::Undo => {
             ensure!(
                 record.current.is_some(),
                 "there is no installed pack to undo"
             );
-            record.undo.clone()
+            (record.undo.clone(), ConfigPolicy::Keep)
         }
         Action::Config(_) => unreachable!("configuration handled above"),
     };
-    // Preflight all affected destinations and require every recovery payload.
-    for (old, new) in changes(record.current.as_ref(), next.as_ref()).into_values() {
-        #[cfg(not(windows))]
-        if let (Some(old), Some(new)) = (old, new) {
-            ensure!(
-                old.destination == new.destination,
-                "case-only renames require Windows"
-            );
-        }
-        let file = old.or(new).expect("a change has a file");
-        let path = target(roots, file, false)?;
-        if existing_regular_file(&path)? {
-            ensure!(
-                old.map(|old| matches(&path, old))
-                    .transpose()?
-                    .unwrap_or(false),
-                "existing file conflicts with the pack: {}",
-                file.destination
-            );
-        }
-        for file in old.into_iter().chain(new) {
-            ensure!(
-                matches(&store.join(&file.sha256), file)?,
-                "missing verified recovery data for {}",
-                file.destination
-            );
-        }
-    }
-
+    let (kept, backed_up_previous) = preflight(
+        roots,
+        &store,
+        record.current.as_ref(),
+        next.as_ref(),
+        configs,
+    )?;
     check_game_closed()?;
-    record.pending = Some(Transaction { next });
+    record.pending = Some(Transaction {
+        next,
+        backed_up_previous,
+        kept,
+    });
     save(&record_path, &record)?;
-    let next = record
-        .pending
+    let pending = record.pending.as_ref().expect("saved pending transaction");
+    let previous = pending
+        .backed_up_previous
         .as_ref()
-        .and_then(|pending| pending.next.as_ref());
-    if let Err(error) = reconcile(roots, &store, record.current.as_ref(), next) {
-        reconcile(roots, &store, next, record.current.as_ref()).with_context(|| {
+        .or(record.current.as_ref());
+    let next = pending.next.as_ref();
+    if let Err(error) = reconcile(roots, &store, previous, next, &pending.kept) {
+        reconcile(roots, &store, next, previous, &pending.kept).with_context(|| {
             format!("pack apply failed and recovery needs attention: {error:#}")
         })?;
         record.pending = None;
         save(&record_path, &record)?;
         return Err(error);
     }
-    let next = record.pending.take().and_then(|pending| pending.next);
+    let pending = record
+        .pending
+        .take()
+        .expect("completed pending transaction");
+    let next = pending.next;
     for pack in record.current.iter().chain(&next) {
         remember_archives(&mut record.known_archives, &pack.archives);
     }
-    record.undo = std::mem::replace(&mut record.current, next);
+    let previous = std::mem::replace(&mut record.current, next);
+    record.undo = pending.backed_up_previous.or(previous);
     save(&record_path, &record)
 }
 
@@ -322,7 +347,7 @@ type Change<'a> = (Option<&'a PackFile>, Option<&'a PackFile>);
 fn changes<'a>(
     old: Option<&'a PackManifest>,
     new: Option<&'a PackManifest>,
-) -> BTreeMap<(InstallRoot, String), Change<'a>> {
+) -> BTreeMap<DestinationKey, Change<'a>> {
     let mut changes = BTreeMap::<_, Change<'_>>::new();
     for file in old.into_iter().flat_map(|manifest| &manifest.files) {
         changes
@@ -339,13 +364,145 @@ fn changes<'a>(
     changes
 }
 
+fn preflight(
+    roots: [&PathBuf; 2],
+    store: &Path,
+    previous: Option<&PackManifest>,
+    next: Option<&PackManifest>,
+    configs: ConfigPolicy,
+) -> Result<(BTreeSet<DestinationKey>, Option<PackManifest>)> {
+    let mut kept = BTreeSet::new();
+    let mut edited = Vec::new();
+    for (key, (old, new)) in changes(previous, next) {
+        #[cfg(not(windows))]
+        if let (Some(old), Some(new)) = (old, new) {
+            ensure!(
+                old.destination == new.destination,
+                "case-only renames require Windows"
+            );
+        }
+        let file = old.or(new).expect("a change has a file");
+        let path = target(roots, file, false)?;
+        if existing_regular_file(&path)? {
+            let (sha256, size_bytes) = hash_reader(File::open(&path)?)?;
+            if old.is_none_or(|old| old.sha256 != sha256 || old.size_bytes != size_bytes) {
+                ensure!(
+                    old.is_some() && is_pack_config(&file.destination),
+                    "existing file conflicts with the pack: {}",
+                    file.destination
+                );
+                if matches!(configs, ConfigPolicy::Keep)
+                    || new.is_none()
+                    || old == new
+                    || new.is_some_and(|new| new.sha256 == sha256 && new.size_bytes == size_bytes)
+                {
+                    kept.insert(key);
+                    continue;
+                }
+                edited.push(PackFile {
+                    sha256,
+                    size_bytes,
+                    ..file.clone()
+                });
+            }
+        }
+        for file in old.into_iter().chain(new) {
+            ensure!(
+                matches(&store.join(&file.sha256), file)?,
+                "missing verified recovery data for {}",
+                file.destination
+            );
+        }
+    }
+
+    if edited.is_empty() && !matches!(configs, ConfigPolicy::Replace(_)) {
+        return Ok((kept, None));
+    }
+    let review = ConfigReview {
+        manifest_hash: hash_reader(serde_json::to_vec(&next)?.as_slice())?.0,
+        files: edited,
+    };
+    match configs {
+        ConfigPolicy::Review => Err(review.into()),
+        ConfigPolicy::Replace(approved) if approved != review && !review.files.is_empty() => {
+            Err(review.into())
+        }
+        ConfigPolicy::Replace(approved) => {
+            ensure!(
+                approved == review,
+                "The config review changed. Start the update again."
+            );
+            let mut seen = BTreeSet::new();
+            let bytes = bytes_required(review.files.iter().filter_map(|file| {
+                if !seen.insert(&file.sha256) {
+                    return None;
+                }
+                match matches(&store.join(&file.sha256), file) {
+                    Ok(true) => None,
+                    Ok(false) => Some(Ok(file.size_bytes)),
+                    Err(error) => Some(Err(error)),
+                }
+            }))?;
+            let replacement = next
+                .into_iter()
+                .flat_map(|pack| &pack.files)
+                .filter(|file| file.root == InstallRoot::Game)
+                .map(|file| file.size_bytes)
+                .max()
+                .unwrap_or(0);
+            check_space(
+                roots[0],
+                bytes
+                    .checked_add(replacement)
+                    .context("pack size overflow")?,
+                "game drive for config backups and replacements",
+            )?;
+            let mut snapshot = previous
+                .cloned()
+                .context("missing prior config ownership")?;
+            for edited in review.files {
+                let path = target(roots, &edited, false)?;
+                let backup = store.join(&edited.sha256);
+                if !matches(&backup, &edited)? {
+                    copy_verified(&path, &backup, &edited)
+                        .with_context(|| format!("backing up {}", edited.destination))?;
+                }
+                let file = snapshot
+                    .files
+                    .iter_mut()
+                    .find(|file| file.root == edited.root && file.destination == edited.destination)
+                    .context("missing prior config")?;
+                *file = edited;
+            }
+            Ok((kept, Some(snapshot)))
+        }
+        ConfigPolicy::Keep => unreachable!("kept configs do not need review"),
+    }
+}
+
+fn is_pack_config(destination: &str) -> bool {
+    Path::new(destination)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "ini" | "json" | "toml" | "yaml" | "yml" | "cfg"
+            )
+        })
+}
+
 fn reconcile(
     roots: [&PathBuf; 2],
     store: &Path,
     from: Option<&PackManifest>,
     to: Option<&PackManifest>,
+    kept: &BTreeSet<DestinationKey>,
 ) -> Result<()> {
-    for (old, new) in changes(from, to).into_values() {
+    for (key, (old, new)) in changes(from, to) {
+        if kept.contains(&key) {
+            continue;
+        }
         let file = new.or(old).expect("a change has a file");
         let path = target(roots, file, false)?;
         if let Some(new) = new {
@@ -419,6 +576,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keeps_configs_or_replaces_only_reviewed_bytes_and_restores_the_backup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let game = temp.path().join("game");
+        let documents = temp.path().join("documents");
+        let cache = temp.path().join("cache");
+        for directory in [&game, &documents, &cache] {
+            fs::create_dir(directory)?;
+        }
+        let name = "plugin.ini";
+        let config = documents.join(name);
+        let manifest = |version: &str, bytes: &[u8]| -> Result<PackManifest> {
+            let (sha256, size_bytes) = hash_reader(bytes)?;
+            fs::write(cache.join(&sha256), bytes)?;
+            Ok(PackManifest {
+                schema_version: 1,
+                pack_id: "fixture".into(),
+                version: version.into(),
+                files: vec![PackFile {
+                    root: InstallRoot::Documents,
+                    destination: name.into(),
+                    sha256,
+                    size_bytes,
+                }],
+                archives: Default::default(),
+                nsfw_mods: Default::default(),
+                mod_files: Default::default(),
+                legacy_xscal: (),
+            })
+        };
+        let apply = |manifest, configs| {
+            run(
+                &game,
+                &documents,
+                Action::Apply {
+                    manifest,
+                    cache: &cache,
+                    configs,
+                },
+            )
+        };
+        let first = manifest("1", b"first published config")?;
+        let second = manifest("2", b"second published config")?;
+        let third = manifest("3", b"third published config")?;
+        apply(&first, ConfigPolicy::Keep)?;
+        fs::write(&config, b"edited config")?;
+        apply(&second, ConfigPolicy::Keep)?;
+        assert_eq!(fs::read(&config)?, b"edited config");
+
+        let review = apply(&third, ConfigPolicy::Review)
+            .unwrap_err()
+            .downcast::<ConfigReview>()?;
+        assert_eq!(review.files.len(), 1);
+        assert_eq!(fs::read(&config)?, b"edited config");
+        fs::write(&config, b"edited after review")?;
+        let fresh = apply(&third, ConfigPolicy::Replace(review))
+            .unwrap_err()
+            .downcast::<ConfigReview>()?;
+        assert_eq!(fs::read(&config)?, b"edited after review");
+
+        apply(&third, ConfigPolicy::Replace(fresh))?;
+        assert_eq!(fs::read(&config)?, b"third published config");
+        let record_path = game.join(STATE_DIR).join("state.json");
+        let mut record: Record = serde_json::from_reader(File::open(&record_path)?)?;
+        let backup = record.undo.clone();
+        run(&game, &documents, Action::Undo)?;
+        assert_eq!(fs::read(&config)?, b"edited after review");
+
+        // Simulate an interruption after replacing the config, before committing the update.
+        record.current = Some(second.clone());
+        record.pending = Some(Transaction {
+            next: Some(third.clone()),
+            backed_up_previous: backup,
+            ..Transaction::default()
+        });
+        save(&record_path, &record)?;
+        fs::write(&config, b"third published config")?;
+        apply(&second, ConfigPolicy::Keep)?;
+        assert_eq!(fs::read(&config)?, b"edited after review");
+        Ok(())
+    }
+
+    #[test]
     fn installs_updates_recovers_and_undoes_in_fixture_directories() -> Result<()> {
         let game = tempfile::tempdir()?;
         let documents = tempfile::tempdir()?;
@@ -451,6 +690,7 @@ mod tests {
                 Action::Apply {
                     manifest,
                     cache: cache.path(),
+                    configs: ConfigPolicy::Keep,
                 },
             )
         };
@@ -466,6 +706,7 @@ mod tests {
         let mut record: Record = serde_json::from_reader(File::open(&path)?)?;
         record.pending = Some(Transaction {
             next: Some(second.clone()),
+            ..Transaction::default()
         });
         save(&path, &record)?;
         fs::write(&target, b"second")?;

@@ -14,12 +14,14 @@ use brahmin_core::{
 };
 use tempfile::NamedTempFile;
 
+use crate::pack_install::{self, ConfigPolicy};
+
 pub async fn run(
     pack: &str,
     key: &str,
     state: &Path,
     cache: Option<&Path>,
-    install: Option<(&Path, &Path)>,
+    install: Option<(&Path, &Path, ConfigPolicy)>,
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
@@ -95,17 +97,18 @@ pub async fn run(
             }
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
             if install.is_some() {
-                crate::pack_install::check_game_closed()?;
+                pack_install::check_game_closed()?;
             }
             if let Some(cache) = cache {
                 stage_payloads(&backend, &access.link, &manifest, cache).await?;
-                if let Some((game, documents)) = install {
-                    crate::pack_install::run(
+                if let Some((game, documents, configs)) = install {
+                    pack_install::run(
                         game,
                         documents,
-                        crate::pack_install::Action::Apply {
+                        pack_install::Action::Apply {
                             manifest: &manifest,
                             cache,
+                            configs,
                         },
                     )?;
                     println!("Pack files installed.");

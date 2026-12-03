@@ -10,7 +10,8 @@ use brahmin_core::{presentation, startup};
 use eframe::egui;
 
 use crate::{
-    pack_config, pack_install,
+    pack_config,
+    pack_install::{self, ConfigPolicy, ConfigReview},
     storefront::{self, Game},
 };
 
@@ -79,6 +80,7 @@ pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
                 choices,
                 review: None,
                 preview: None,
+                config_review: None,
             }))
         }),
     )
@@ -98,6 +100,7 @@ struct Installer {
     status: String,
     task: Option<Receiver<Result<()>>>,
     preview: Option<pack_config::Preview>,
+    config_review: Option<ConfigReview>,
     optional: Vec<String>,
     choices: BTreeSet<String>,
     review: Option<Receiver<Result<Vec<String>>>>,
@@ -155,7 +158,7 @@ impl Installer {
         });
     }
 
-    fn install(&mut self) {
+    fn install(&mut self, configs: ConfigPolicy) {
         let (sender, receiver) = mpsc::channel();
         let (pack, key, base, game, documents) = (
             self.pack.clone(),
@@ -179,6 +182,7 @@ impl Installer {
             return;
         }
         self.preview = None;
+        self.config_review = None;
         self.status = "Checking the release, downloading missing files, and installing…".into();
         self.task = Some(receiver);
         std::thread::spawn(move || {
@@ -198,7 +202,7 @@ impl Installer {
                     &key,
                     &base.join("release.json"),
                     Some(&base.join("payloads")),
-                    Some((&game, &documents)),
+                    Some((&game, &documents, configs)),
                     Some(&choices),
                     None,
                 ))?;
@@ -245,7 +249,13 @@ impl eframe::App for Installer {
                 Ok(result) => {
                     self.status = match result {
                         Ok(()) => "Files installed. Configure Fallout 76 before playing.".into(),
-                        Err(error) => format!("{error:#}"),
+                        Err(error) => match error.downcast::<ConfigReview>() {
+                            Ok(review) => {
+                                self.config_review = Some(review);
+                                "Your edited configs are ready for review.".into()
+                            }
+                            Err(error) => format!("{error:#}"),
+                        },
                     };
                     self.task = None;
                 }
@@ -276,6 +286,35 @@ impl eframe::App for Installer {
                 ui.add_space((width - artwork) * progress);
                 ui.image((rider.id(), egui::vec2(artwork, artwork * 0.65)));
             });
+        }
+        if let Some(review) = &self.config_review {
+            ui.label("The pack includes new versions of these configs. Keep your edits or back them up and install the published copies.");
+            egui::ScrollArea::vertical()
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    for file in &review.files {
+                        let root = match file.root {
+                            brahmin_core::pack::InstallRoot::Game => "Game",
+                            brahmin_core::pack::InstallRoot::Documents => "Documents",
+                        };
+                        ui.label(format!("{root} / {}", file.destination));
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Keep My Edits").clicked() {
+                    self.install(ConfigPolicy::Keep);
+                }
+                if ui.button("Replace and Back Up").clicked()
+                    && let Some(review) = self.config_review.clone()
+                {
+                    self.install(ConfigPolicy::Replace(review));
+                }
+                if ui.button("Cancel Update").clicked() {
+                    self.config_review = None;
+                    self.status = "Update cancelled.".into();
+                }
+            });
+            return;
         }
         ui.add_enabled_ui(self.task.is_none() && self.review.is_none(), |ui| {
             ui.label("Fallout 76 game folder");
@@ -317,7 +356,7 @@ impl eframe::App for Installer {
                 )
                 .clicked()
             {
-                self.install();
+                self.install(ConfigPolicy::Review);
             }
             if ui.button("Review optional NSFW mods").clicked() {
                 self.review_optional();

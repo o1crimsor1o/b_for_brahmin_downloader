@@ -165,6 +165,7 @@ async fn main() -> Result<()> {
             pack_install::Action::Apply {
                 manifest: &manifest,
                 cache: Path::new(cache),
+                configs: pack_install::ConfigPolicy::Keep,
             },
         )?;
         println!("Pack files installed.");
@@ -189,7 +190,11 @@ async fn main() -> Result<()> {
             key.to_str().context("public key must be Unicode")?,
             Path::new(state),
             Some(Path::new(cache)),
-            Some((Path::new(game), Path::new(documents))),
+            Some((
+                Path::new(game),
+                Path::new(documents),
+                pack_install::ConfigPolicy::Keep,
+            )),
             None,
             None,
         )
