@@ -14,9 +14,9 @@ use super::{Browser, HELP, Tab};
 
 pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
     let icon = egui::IconData {
-        rgba: startup::LOGO_RGBA.to_vec(),
-        width: 64,
-        height: 64,
+        rgba: startup::GUI_LOGO_RGBA.to_vec(),
+        width: startup::GUI_LOGO_SIZE as u32,
+        height: startup::GUI_LOGO_SIZE as u32,
     };
     eframe::run_native(
         "B-for-Brahmin Downloader",
@@ -30,8 +30,11 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
             presentation::gui_style(&context.egui_ctx);
             let logo = context.egui_ctx.load_texture(
                 "brahmin-logo",
-                egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
-                egui::TextureOptions::NEAREST,
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [startup::GUI_LOGO_SIZE; 2],
+                    startup::GUI_LOGO_RGBA,
+                ),
+                egui::TextureOptions::LINEAR,
             );
             let application = Application {
                 browser: Browser::new(root, apps_dir),

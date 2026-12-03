@@ -11,7 +11,7 @@ WINDOWS_CARGO ?= $(CARGO) xwin
 
 LINUX_PACKAGES = -p brahmin-admin -p brahmin-client
 
-.PHONY: all linux linux-tui linux-gui linux-admin linux-client install windows windows-client windows-gui windows-tui
+.PHONY: all linux linux-tui linux-gui linux-admin linux-client install windows windows-client windows-gui windows-tui windows-pack-installer
 
 all: linux windows
 
@@ -47,3 +47,8 @@ windows-gui:
 windows-tui:
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features tui --target-dir "$(TARGET_DIR)/windows-tui"
 	cp "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client-tui.exe"
+
+windows-pack-installer:
+	@test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set the installer pack ID, public key, and Viewer link first."; exit 1; }
+	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)/windows-pack"
+	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe"

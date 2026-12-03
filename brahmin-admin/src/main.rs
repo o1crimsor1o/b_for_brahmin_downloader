@@ -5,6 +5,8 @@ mod extra;
 mod history;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod nexus_search;
+mod pack_manifest;
+mod pack_publish;
 mod plan;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod presets;
@@ -37,6 +39,9 @@ const HELP: &str = "Usage:
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
   brahmin-admin import <catalog.json> <export.json> [--root <mod-directory>] [--preset] [--apply]
+  brahmin-admin pack-publish <draft.json> <reviewed-manifest.json> <private-seed-file> <shared-drive-root>
+  brahmin-admin pack-manifest <draft.json>
+  brahmin-admin pack-sign <release.json> <private-seed-file>\n  brahmin-admin pack-preview <manifest.json> <verified-hashes.json>
   brahmin-admin generate-json <catalog.json> <mod-directory>
   brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root> [--dry-run]
   brahmin-admin plan <catalog.json> <mod-directory> [<published-manifest.json>]
@@ -79,7 +84,7 @@ The default private archive is /my-files/Fallout76_Private_Archive.";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
-    if (args.is_empty() || args.len() == 2)
+    if (args.is_empty() || (args.len() == 2 && args[0] != "pack-manifest"))
         && let Some(interface) = default_interface()
     {
         args.insert(0, interface.into());
@@ -89,6 +94,34 @@ async fn main() -> Result<()> {
         return Ok(());
     };
     match command.to_str() {
+        Some("pack-publish") => {
+            let [draft, reviewed, seed, root] = args else {
+                bail!("{HELP}")
+            };
+            pack_publish::run(
+                Path::new(draft),
+                Path::new(reviewed),
+                Path::new(seed),
+                root.to_str().context("Drive path must be Unicode")?,
+            )
+            .await?;
+        }
+        Some("pack-manifest") => {
+            let [draft] = args else { bail!("{HELP}") };
+            pack_manifest::print(Path::new(draft))?;
+        }
+        Some("pack-sign") => {
+            let [release, seed] = args else {
+                bail!("{HELP}")
+            };
+            sign_pack_record(Path::new(release), Path::new(seed))?;
+        }
+        Some("pack-preview") => {
+            let [files, verified] = args else {
+                bail!("{HELP}")
+            };
+            preview_pack(Path::new(files), Path::new(verified)).await?;
+        }
         Some("--help" | "-h") => println!("{HELP}"),
         Some("--version" | "-V") => println!("brahmin-admin {}", env!("CARGO_PKG_VERSION")),
         #[cfg(any(feature = "tui", feature = "gui"))]
@@ -405,4 +438,70 @@ fn app_change(options: &[OsString]) -> Result<apps::AppChange> {
         }
     }
     Ok(change)
+}
+
+/// Read-only preview for the curated publisher prototype.
+async fn preview_pack(files: &Path, verified: &Path) -> Result<()> {
+    use brahmin_core::{
+        backend::{ProtonBackend, PublicLinkBackend},
+        pack::{PackManifest, plan_payloads},
+    };
+    use std::{fs::File, io::BufReader};
+
+    let manifest: PackManifest = serde_json::from_reader(BufReader::new(File::open(files)?))?;
+    manifest.validate()?;
+    let verified = serde_json::from_reader(BufReader::new(File::open(verified)?))?;
+    let url = env::var("BRAHMIN_SHARE_URL").context("set BRAHMIN_SHARE_URL")?;
+    let backend = PublicLinkBackend::new(env::var("BRAHMIN_SHARE_PASSWORD").ok());
+    let sizes = backend
+        .list_shared_folder(&url)
+        .await?
+        .into_iter()
+        .filter_map(|entry| Some((entry.path, entry.plaintext_size?)))
+        .collect();
+    let plan = plan_payloads(&manifest.files, &verified, &sizes)?;
+    println!(
+        "{} payloads to upload, {} to reuse, {} bytes to upload",
+        plan.upload.len(),
+        plan.reuse.len(),
+        plan.upload_bytes
+    );
+    Ok(())
+}
+
+fn sign_pack_record(release: &Path, seed: &Path) -> Result<()> {
+    use brahmin_core::release::{CurrentRelease, SignedRelease};
+    use std::{
+        fs::File,
+        io::{self, BufReader},
+    };
+
+    let release: CurrentRelease = serde_json::from_reader(BufReader::new(File::open(release)?))?;
+    let mut seed = read_pack_seed(seed)?;
+    let signed = SignedRelease::sign_with_seed(&release, &seed);
+    seed.fill(0);
+    serde_json::to_writer_pretty(io::stdout().lock(), &signed?)?;
+    println!();
+    Ok(())
+}
+
+fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
+    use std::{fs::File, io::Read};
+    let mut file = File::open(seed).context("opening the pack signing seed")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            file.metadata()?.permissions().mode() & 0o077 == 0,
+            "the pack signing seed must be private to its owner"
+        );
+    }
+    let mut seed = [0u8; 32];
+    file.read_exact(&mut seed)
+        .context("reading a 32-byte signing seed")?;
+    ensure!(
+        file.read(&mut [0u8; 1])? == 0,
+        "expected a 32-byte signing seed"
+    );
+    Ok(seed)
 }

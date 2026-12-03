@@ -3,6 +3,12 @@ mod cache;
 mod download;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod interface;
+mod pack_check;
+mod pack_config;
+#[cfg(feature = "gui")]
+mod pack_gui;
+mod pack_install;
+mod storefront;
 
 use std::{
     env,
@@ -30,10 +36,21 @@ const HELP: &str = "Usage:
   brahmin-client app <app-id> [--apps-dir <directory>]
   brahmin-client uninstall <mod-id> [<mod-id> ...] [--mods-dir <directory>]
   brahmin-client clear-kept [--mods-dir <directory>]
+  brahmin-client pack-gui <pack-id> <public-key-hex> <state-directory>
+  brahmin-client pack-apply <manifest.json> <cache-directory> <game-directory> <fallout-documents-directory>
+  brahmin-client pack-undo <game-directory> <fallout-documents-directory>
+  brahmin-client pack-config <snippet|preview|check> <game-directory> <fallout-documents-directory>
+  brahmin-client pack-config apply <game-directory> <fallout-documents-directory> <reviewed-config-token>
+  brahmin-client pack-snippet <manifest.json>
+  brahmin-client pack-config-preview <manifest.json> <Fallout76Custom.ini> [<previous-manifest.json>]
+  brahmin-client pack-check <pack-id> <public-key-hex> <state-file>
+  brahmin-client pack-install <pack-id> <public-key-hex> <state-file> <cache-directory> <game-directory> <fallout-documents-directory>
+  brahmin-client pack-stage <pack-id> <public-key-hex> <state-file> <cache-directory>
   brahmin-client --version
 
 Set BRAHMIN_SHARE_URL to the full Proton Drive Viewer link.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
+The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
 Without --mods-dir, the client uses the existing B-for-Brahmin library.
 list marks mods this downloader installed there and those with updates.
 Updating a mod removes the files its new version no longer has.
@@ -46,6 +63,167 @@ When the share can't be reached, list shows the last catalog it loaded.";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(windows, feature = "gui"))]
+    if args.is_empty()
+        && matches!(
+            env::current_exe()?
+                .file_stem()
+                .and_then(|name| name.to_str()),
+            Some("brahmin-pack-installer")
+        )
+    {
+        let pack =
+            option_env!("BRAHMIN_INSTALLER_PACK_ID").context("installer build has no pack ID")?;
+        let key = option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY")
+            .context("installer build has no public key")?;
+        ensure!(
+            option_env!("BRAHMIN_INSTALLER_VIEWER_LINK").is_some(),
+            "installer build has no Viewer link"
+        );
+        let state = PathBuf::from(
+            env::var_os("LOCALAPPDATA").context("Windows Local AppData is unavailable")?,
+        )
+        .join("B for Brahmin")
+        .join("Pack Installer");
+        return pack_gui::run(pack.into(), key.into(), state);
+    }
+    if let [command, pack, key, state] = args.as_slice()
+        && command == "pack-check"
+    {
+        return pack_check::run(
+            pack.to_str().context("pack ID must be Unicode")?,
+            key.to_str().context("public key must be Unicode")?,
+            Path::new(state),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    }
+    if let [command, manifest] = args.as_slice()
+        && command == "pack-snippet"
+    {
+        let manifest: brahmin_core::pack::PackManifest =
+            serde_json::from_reader(std::fs::File::open(manifest)?)?;
+        manifest.validate()?;
+        print!("{}", manifest.archives.snippet());
+        return Ok(());
+    }
+    if let [command, pack, key, state, cache] = args.as_slice()
+        && command == "pack-stage"
+    {
+        return pack_check::run(
+            pack.to_str().context("pack ID must be Unicode")?,
+            key.to_str().context("public key must be Unicode")?,
+            Path::new(state),
+            Some(Path::new(cache)),
+            None,
+            None,
+            None,
+        )
+        .await;
+    }
+    if let [command, manifest, ini, previous @ ..] = args.as_slice()
+        && command == "pack-config-preview"
+    {
+        use brahmin_core::pack::{ArchiveLists, PackManifest};
+        let manifest: PackManifest = serde_json::from_reader(std::fs::File::open(manifest)?)?;
+        manifest.validate()?;
+        let previous = match previous {
+            [] => ArchiveLists::default(),
+            [path] => {
+                let previous: PackManifest = serde_json::from_reader(std::fs::File::open(path)?)?;
+                previous.validate()?;
+                ensure!(
+                    previous.pack_id == manifest.pack_id,
+                    "previous manifest is for a different pack"
+                );
+                previous.archives
+            }
+            _ => bail!("{HELP}"),
+        };
+        let ini = match std::fs::read_to_string(ini) {
+            Ok(ini) => ini,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        print!(
+            "{}",
+            pack_config::merge(&ini, &previous, &manifest.archives)?
+        );
+        return Ok(());
+    }
+    if let [command, manifest, cache, game, documents] = args.as_slice()
+        && command == "pack-apply"
+    {
+        let manifest = serde_json::from_reader(std::fs::File::open(manifest)?)?;
+        let manifest = brahmin_core::pack::PackManifest::select(manifest, &Default::default())?;
+        pack_install::run(
+            Path::new(game),
+            Path::new(documents),
+            pack_install::Action::Apply {
+                manifest: &manifest,
+                cache: Path::new(cache),
+            },
+        )?;
+        println!("Pack files installed.");
+        return Ok(());
+    }
+    if let [command, game, documents] = args.as_slice()
+        && command == "pack-undo"
+    {
+        pack_install::run(
+            Path::new(game),
+            Path::new(documents),
+            pack_install::Action::Undo,
+        )?;
+        println!("Pack file operation undone.");
+        return Ok(());
+    }
+    if let [command, pack, key, state, cache, game, documents] = args.as_slice()
+        && command == "pack-install"
+    {
+        return pack_check::run(
+            pack.to_str().context("pack ID must be Unicode")?,
+            key.to_str().context("public key must be Unicode")?,
+            Path::new(state),
+            Some(Path::new(cache)),
+            Some((Path::new(game), Path::new(documents))),
+            None,
+            None,
+        )
+        .await;
+    }
+    if let [command, operation, game, documents, extra @ ..] = args.as_slice()
+        && command == "pack-config"
+    {
+        use pack_config::Action;
+        let action = match (operation.to_str(), extra) {
+            (Some("snippet"), []) => Action::Snippet,
+            (Some("preview"), []) => Action::Preview(None),
+            (Some("check"), []) => Action::Check,
+            (Some("apply"), [hash]) => {
+                Action::Apply(hash.to_str().context("hash must be ASCII")?.to_owned())
+            }
+            _ => bail!("{HELP}"),
+        };
+        return pack_install::run(
+            Path::new(game),
+            Path::new(documents),
+            pack_install::Action::Config(action),
+        );
+    }
+    #[cfg(feature = "gui")]
+    if let [command, pack, key, state] = args.as_slice()
+        && command == "pack-gui"
+    {
+        return pack_gui::run(
+            pack.to_str().context("pack ID must be Unicode")?.into(),
+            key.to_str().context("public key must be Unicode")?.into(),
+            PathBuf::from(state),
+        );
+    }
     let apps_dir = take_flag(&mut args, "--apps-dir")?;
     if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
         && let Some(interface) = default_interface()

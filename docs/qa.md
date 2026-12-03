@@ -1,5 +1,31 @@
 # Proton Drive QA
 
+## Shared branding QA
+
+- With the branding and app repositories checked out side by side, run `python3 ../b_for_brahmin_branding/tools/build_assets.py --workspace .. --check` from the downloader root.
+- Open Publisher and Downloader GUIs and check the shared pink badge in each title bar and window icon. Once the pack installer progress screen is implemented, check that it uses the approved rider illustration.
+- Open both TUIs at 35×38 or larger and verify the coloured rider moves across the status area without obscuring the status text. Resize below either threshold and verify the compact walking animation returns. Check the narrow title bar's text-only fallback.
+- Asset sync and 45 downloader workspace tests passed locally. Interactive colour, resize, and native Windows checks remain pending.
+
+## Local pack installation prototype
+
+The fixture-directory test covers installation, updating, rollback of an interrupted file operation, undo, and preservation of a locally edited file. It passed on Linux. The prototype accepts explicit game and Documents paths. A fixture verifies a Steam library outside its default root and an Xbox/Game Pass installation on another drive. The GUI offers a folder picker and keeps both storefronts selectable when detected. Native QA should confirm Steam writes Fallout76Custom.ini and Xbox/Game Pass writes Project76Custom.ini without changing the other file. Native Windows verification remains pending. The Linux config fixture confirms an INI edit made after preview is rejected and a successful apply saves a backup.
+
+## Curated pack release gate
+
+- Verify incremental publishing with a same-size, same-timestamp archive edit and a config-only edit in a large pack. Confirm only changed payloads and release metadata upload and the config-only Windows update downloads no BA2 files.
+- Rename an archive, reorder mods, change NSFW or dependency metadata, and remove and re-add a retained payload. Confirm reuse of identical bytes. Publish the same draft twice and verify a single release. Remove an object from an otherwise unchanged release and verify repair without a duplicate release.
+- Check insufficient staging space, concurrent publish and cleanup, interrupted uploads, and a timeout after successful promotion. Confirm retry reuses staged and verified bytes and recognizes the already-promoted publication number. Ensure cleanup preserves referenced payloads.
+- Update a mod config with and without player edits. Confirm the unedited copy is backed up and replaced, and the edited copy is kept unless the player chooses the published copy.
+
+- Before building the full UI, prove a writable native Steam and Xbox/Game Pass install as a standard user. Use one real-name BA2, one xScal plugin and matching address library, and an INI merge. Publish A on Linux, install with the prototype EXE, publish B, then reopen the same EXE to update on each storefront.
+- Use a disposable Viewer share. Poll while promoting the signed current record after verifying the payloads. Test interrupted publication, stale and tampered records, deliberate rollback with a higher publication number, retirement, altered payloads, an unavailable share, and a minimum installer version mismatch.
+- Verify Mods-list settings persist, shared bundles and both archive lists resolve correctly, changed binaries require review, private files are excluded, and publish retry reuses verified uploads.
+- Test game running, concurrent installs, low disk space, unwritable folders, path escapes, incompatible xScal, ReShade conflicts, interruption during a DLL move, and recovery on relaunch.
+- Test NSFW off, partial opt-in, opt-out, and updates with new NSFW mods. Verify undo preserves later edits and shared files. Cover redirected Documents, both config choices, intervening INI edits, and config verification.
+- Have one friend on each storefront install and update unaided. Confirm keyboard access and display scaling, clear redacted errors, and successful launch with expected archives and plugins.
+
+
 Run these live checks during Phase 4 QA. Record the platform, CLI version, fixture paths, and results for each check. Keep the share link, fragment, password, and account details out of QA records.
 
 ## Anonymous listing and download

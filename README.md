@@ -38,6 +38,15 @@ Open **Help** (**H** in the terminal) for an in-app walkthrough of setup,
 publishing or downloading, and troubleshooting. Desktop text fields use
 larger type and taller boxes, with extra room for links and paths.
 
+
+## Curated mod packs and shared artwork
+
+The Linux publisher prototype generates and reviews a pack manifest, uploads only changed or missing payloads, and promotes a signed release after verification. The client prototype can verify and stage a release, apply or undo pack-owned files in explicitly selected directories, and preview the Fallout 76 INI merge. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, the rider animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
+
+To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The output is `brahmin-pack-installer.exe` under `target/windows-pack/`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
+
+The Publisher and Downloader share a pink two-headed mascot from the sibling B for Brahmin branding repo. The terminal title bars use a compact ANSI badge. At 35 columns by 38 rows or larger, the status area animates the pink brahmin carrying a rider in a cow costume. Smaller terminals use the compact walking animation.
+
 ## Publish and browse presets
 
 To publish a saved B-for-Brahmin profile, export it from Profiles in the mod

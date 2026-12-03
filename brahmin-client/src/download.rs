@@ -989,7 +989,7 @@ impl<W: Write> Write for ProgressWriter<'_, W> {
     }
 }
 
-fn destination(root: &Path, filename: &str, create: bool) -> Result<PathBuf> {
+pub(crate) fn destination(root: &Path, filename: &str, create: bool) -> Result<PathBuf> {
     let mut components = filename.split('/').peekable();
     let mut path = root.to_owned();
     while let Some(component) = components.next() {
@@ -1001,7 +1001,7 @@ fn destination(root: &Path, filename: &str, create: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn ensure_directory(path: &Path, create: bool) -> Result<()> {
+pub(crate) fn ensure_directory(path: &Path, create: bool) -> Result<()> {
     let mut metadata = metadata(path)?;
     if metadata.is_none() && create {
         match fs::create_dir(path) {

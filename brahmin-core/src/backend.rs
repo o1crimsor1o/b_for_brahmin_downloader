@@ -6,13 +6,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use proton_drive_rs::{Node, ProtonDrivePublicLinkClient};
+use proton_drive_rs::{Node, NodeKind, ProtonDrivePublicLinkClient};
 use proton_sdk::config::ProtonClientConfiguration;
 
 #[derive(Debug)]
 pub struct RemoteEntry {
     pub path: String,
     pub uid: String,
+    pub plaintext_size: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +167,12 @@ impl ProtonBackend for PublicLinkBackend {
             .map(|(path, node)| RemoteEntry {
                 path,
                 uid: node.uid.to_string(),
+                plaintext_size: match node.kind {
+                    NodeKind::File { claimed_size, .. } => {
+                        claimed_size.and_then(|size| u64::try_from(size).ok())
+                    }
+                    NodeKind::Folder => None,
+                },
             })
             .collect())
     }

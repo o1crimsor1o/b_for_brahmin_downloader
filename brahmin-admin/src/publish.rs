@@ -893,6 +893,7 @@ mod tests {
                 .cloned()
                 .map(|path| RemoteEntry {
                     uid: path.clone(),
+                    plaintext_size: None,
                     path,
                 })
                 .collect())

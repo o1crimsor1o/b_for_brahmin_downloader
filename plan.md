@@ -1,3 +1,57 @@
+# Current plan — one curated Fallout 76 pack
+
+Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it to install or update the current pack on Steam or Xbox/Game Pass. Pack changes do not require a new EXE. Release a new EXE for installer fixes or features. The historical plan below documents the existing catalog tools. Reuse their Proton backend, hashing, and native UI components.
+
+## B for Brahmin
+
+- Replace Share and Export on the Mods screen with **Make mod pack** in the Linux GUI and TUI. Save an **NSFW** toggle and **Pack Files** settings per mod across restarts and profiles. Existing mods start unmarked. Capture currently installed and enabled mods in the manager's master load order, resolving deployment aliases to real archive names and preserving each archive's list assignment.
+- In **Pack Files**, show managed archives, **Add File** for mod-specific configs, and **Add Dependency** for shared bundles. Confirm install destinations. For example, attach the VATS Priority JSON to its mod and link the reusable xScal loader and address-library bundle. Preview consumers of each dependency.
+- Discover candidate xScal files in the configured game folder and offer browsing. Identify dxgi.dll before treating it as xScal. Save explicit bundles of plugins, signatures, configs, and data. Exclude logs, cache, saved state, and authentication data by default. Record tested loader and plugin versions and compatible game builds and storefronts.
+- Reopen the saved publishing setup, refresh the enabled mod selection, and show changes since publication. Preview default and NSFW selections, download sizes, archive lists and their length checks, sources, destinations, and dependencies. Link issues to **Pack Files**. Offer **Open Publisher Setup** if Proton checks fail. Keep routine publishing in Make mod pack.
+
+## Incremental Linux publishing
+
+- Check available staging space and show space required before taking a snapshot. Show **Checking local files** separately from uploading. Hash staged bytes with SHA-256, including files whose sizes and timestamps are unchanged. Review and upload the same snapshot. Retain it for retry and clean it up after completion or when an abandoned draft is discarded.
+- Store payloads by full SHA-256. Keep real filenames and Windows destinations in the manifest. Compare hashes, destinations, archive order and list assignments, NSFW flags, dependencies, and compatibility before assigning a release number. Ignore local source paths and generated timestamps. Preview uploads, reused files, removals, metadata-only changes, and total upload bytes.
+- Upload only new, changed, or missing payloads. Check the Viewer listing and size for previously verified objects. Fully hash new, repaired, or suspect objects through the Viewer link. Reuse retained payloads for renames and re-added mods. An identical, intact release reports **No changes to publish**. Repair missing objects for an unchanged release without issuing a duplicate release.
+- Serialize publishing and cleanup for the pack. Retain payloads referenced by the current release, rollback releases, or pending publishes. If a required payload cannot be repaired from the snapshot, stop before promotion.
+
+## Linux publisher and trusted current release
+
+- Pass a versioned JSON handoff directly to brahmin-admin with mod IDs, NSFW flags, ordered archive names and list assignments, sources, typed destinations, dependencies, and compatibility. Block missing required files and Windows destination collisions. Flag possible personal data. Record source, version, and redistribution status. Require individual approval for executable files and reuse it only for the same hash and destination. Upload a staged snapshot and return changed files for review.
+- Use one permanent pack ID. Publish immutable versioned manifests and payloads with sizes and SHA-256 hashes. Verify through the recipient's Viewer link, then replace one signed current-release record as the last remote write. Sign the pack ID, monotonically increasing publication number, release version, manifest path and hash, and minimum installer version or an unavailable state. Persist the highest verified publication number on Windows and reject older records. An intentional rollback publishes a higher number pointing to a retained known-good release.
+- Keep signing credentials on Linux and back up the private key. Embed the verification key and long-lived read-only share link in the EXE. Document key and link recovery, including when a replacement EXE is needed. Keep previous releases needed for rollback. Retiring the current release publishes a signed unavailable record or promotes a known-good release.
+- Show checking, upload, verification, and publication progress. Persist the intended promotion and verified progress. After a timeout, fetch and verify the signed current record. If it matches the intended promotion, mark the publish complete with the same publication number. Otherwise resume from the last verified step. Build the Windows template through the installer release workflow, code-sign the final EXE when configured, and show signing status and **Open EXE Folder**.
+
+## Windows installer
+
+- Open to the current pack with **Install Current Pack**, **Update Pack**, or **You're Up to Date**. Detect Steam and Xbox/Game Pass and offer a folder picker. Check build, write access, space for staging and backups, a running game, and concurrent installers before downloading. Use normal user permissions. Explain each blocker and provide a next action. If Proton is unavailable, leave the installed pack usable. If the installer is too old, explain before downloading payloads.
+- Verify the signed record, manifest hash, and selected payload hashes before changing files. Reuse verified downloads and matching local files. Download only missing or changed bytes and apply metadata-only updates without downloading identical payloads. For an updated mod config, compare local bytes with the last installed hash. Back up and replace an unedited copy. Keep a player-edited copy by default and offer to apply the published copy. Treat NSFW choices as install preferences. Keep them off by default, remember surviving choices on updates, leave new NSFW mods unchecked, and require explicit opt-in for NSFW dependencies. Resolve shared bundles once.
+- Limit destinations to validated game and Fallout 76 Documents paths, checking Windows path collisions and symlink or junction escapes. Install archives in Data. Install xScal's dxgi.dll and xscal.ini beside the executable, plugins in Data/XSCAL/Plugins, and the storefront and build-matched address library in Data/XSCAL/AddressLibrary. Filter supplied loadorder.txt to selected plugins while preserving unrelated entries. Offer to skip mods blocked by incompatible dependencies when the rest can install.
+- Install packaged ReShade as d3d11.dll. Offer to move an identified ReShade dxgi.dll only if its destination is free, with confirmation and a backup. Show unknown DLL conflicts before applying. Send clean installs directly to progress and ask before replacements, removals, or known changes to load-order winners.
+- Show stage and byte progress with a Brahmin carrying cargo. Save recovery records and backups before writing. Roll back failures and recover on relaunch before retrying. Track pack ownership for updates, NSFW opt-out, and **Undo Last Install**. Preserve player-edited files and dependencies still needed. Provide **Copy Error Details** with version, storefront, build, failed step, and next action, omitting secrets, usernames, and full paths.
+
+## Finish or undo the config
+
+- Write one EDIT_ME_ModPack_Archive.ini beside the storefront’s custom INI in the actual Windows Documents/My Games/Fallout 76 folder, including redirected Documents. Include [Archive], bInvalidateOlderFiles=1, and the populated sResourceArchive2List and sResourceIndexFileList for the installed selection, using real names in master order.
+- Offer **Copy Ready-to-Paste Config**, **Open Custom INI**, and **Open Config Folder**. Use the default text editor with Notepad fallback and offer **Create and Open** if absent. Read the current INI each time. Preserve unrelated keys and archives, remove stale pack entries, and give an example and exact manual edits for ambiguous files.
+- **Do It for Me** previews the same merge and asks for confirmation. Refresh the preview if the file changed, back up the INI, and save atomically. **Check My Config** reports missing or stale entries, incorrect order or list assignment, and duplicate sections. After undo, offer both config choices to restore prior pack entries or remove only the undone entries while preserving later edits.
+
+## Current implementation status
+
+- Linux publisher prototype builds and previews manifests, signs releases, and uploads and verifies changed payloads before promoting the current record. Production retry records, rollback and cleanup controls, and live Proton QA remain pending.
+- B for Brahmin GUI exports a draft with real archive names and both load-order lists. Per-mod NSFW flags persist in the manager GUI and are exported. The reviewed publish handoff works when configured through the publisher environment. The manager GUI has a dedicated editor for reusable dependency bundles with explicit file destinations and linked mods. Shared files are included once and follow the selected consuming mods. Build-aware xScal compatibility rules remain pending.
+- The client verifies signed release records and stages missing payloads in a cache. The CLI can apply, update, recover, and undo pack-owned files in explicitly selected game and Documents directories. The prototype pack GUI checks Steam registry roots and library manifests, secondary-drive Xbox locations, Xbox install-root markers, and registered packages. It offers a folder picker and lets players choose when both editions are detected. Config actions use the selected storefront’s INI. It supports individual NSFW opt-ins, the branded rider animation, and the archive snippet, merge preview, backup, apply, and config check. The reusable EXE has a build target. Code-signing automation, build-aware dependency handling, and native verification remain pending.
+- Publisher and Downloader GUIs use the shared high-resolution badge generated by the sibling branding repository. The approved illustration of a cow-costumed rider draped over the pink brahmin is available for the planned installer progress screen. Terminal title bars use the compact half-block badge. At 35 columns by 38 rows or larger, their status area animates the 35-column coloured rider sprite. Smaller layouts use the compact walking animation. See the sibling branding plan for the app-by-app rollout.
+
+## Implementation order
+
+Prove the native Windows install and same-EXE update on both storefronts and the signed record promotion on a disposable Proton share before building the full UI. Then implement the Linux authoring and publish flow, Windows installer and config workflow, and unaided friend tests. See [QA](docs/qa.md).
+
+---
+
+# Historical catalog distribution plan
+
 # AI-to-AI Implementation Plan: B-for-Brahmin Mod & App Distribution Ecosystem
 
 > **DIRECTIVE TO IMPLEMENTING AGENT (Claude / ChatGPT):**

@@ -7,11 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(feature = "gui")]
+use brahmin_core::startup;
 use brahmin_core::{
     catalog::{AdminCatalog, CatalogMod},
     presentation::{self, ErrorLog, Herd, Screen, SettingsForm},
     share_settings::ShareAccess,
-    startup,
 };
 #[cfg(feature = "tui")]
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -21,7 +22,7 @@ use eframe::egui;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
-    style::{Color, Style},
+    style::Style,
     widgets::{List, ListState, Paragraph, Wrap},
 };
 
@@ -1489,11 +1490,18 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         } else {
             (frame.area().height / 5).clamp(4, 8)
         }),
-        Constraint::Length(3),
+        Constraint::Length(presentation::tui_status_height(
+            frame.area().width,
+            frame.area().height,
+        )),
     ])
     .areas(frame.area());
     frame.render_widget(
-        Paragraph::new(brand_lines("B-for-Brahmin • Publisher")).style(Style::new().fg(accent)),
+        Paragraph::new(presentation::tui_brand(
+            "B-for-Brahmin • Publisher",
+            banner.width,
+        ))
+        .style(Style::new().fg(accent)),
         banner,
     );
     let status = app
@@ -1502,7 +1510,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
         .map_or(app.status.as_str(), |picker| &picker.status);
     let status = if status.is_empty() { "Ready" } else { status };
     frame.render_widget(
-        presentation::tui_status(herd, status, status_bar.width),
+        presentation::tui_status(herd, status, status_bar.width, status_bar.height),
         status_bar,
     );
     if !expanded_errors {
@@ -1917,35 +1925,13 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     );
 }
 
-#[cfg(feature = "tui")]
-fn brand_lines(title: &str) -> Vec<ratatui::text::Line<'static>> {
-    startup::terminal_logo()
-        .into_iter()
-        .enumerate()
-        .map(|(index, pixels)| {
-            use ratatui::text::{Line, Span};
-            let mut spans: Vec<_> = pixels
-                .into_iter()
-                .map(|pixel| match pixel {
-                    Some((r, g, b)) => Span::styled(" ", Style::new().bg(Color::Rgb(r, g, b))),
-                    None => Span::raw(" "),
-                })
-                .collect();
-            if index == 1 {
-                spans.push(Span::raw(format!("  {title}")));
-            }
-            Line::from(spans)
-        })
-        .collect()
-}
-
 #[cfg(feature = "gui")]
 pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
     let app = Sharing::open(catalog, mods_root)?;
     let icon = egui::IconData {
-        rgba: startup::LOGO_RGBA.to_vec(),
-        width: 64,
-        height: 64,
+        rgba: startup::GUI_LOGO_RGBA.to_vec(),
+        width: startup::GUI_LOGO_SIZE as u32,
+        height: startup::GUI_LOGO_SIZE as u32,
     };
     eframe::run_native(
         "B-for-Brahmin Publisher",
@@ -1970,8 +1956,11 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
                     "brahmin-logo",
-                    egui::ColorImage::from_rgba_unmultiplied([64, 64], startup::LOGO_RGBA),
-                    egui::TextureOptions::NEAREST,
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [startup::GUI_LOGO_SIZE; 2],
+                        startup::GUI_LOGO_RGBA,
+                    ),
+                    egui::TextureOptions::LINEAR,
                 ),
             }))
         }),

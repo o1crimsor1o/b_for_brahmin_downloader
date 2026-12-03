@@ -298,7 +298,7 @@ pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
         ui.separator();
         ui.hyperlink_to("Project repository", REPOSITORY);
         ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
-        ui.label("MIT License · o1crimsor1o");
+        ui.label("MIT License · o1CRiMSON1o");
     });
 }
 
@@ -372,19 +372,31 @@ pub fn tui_about(
         String::new(),
         REPOSITORY.into(),
         FAMILY.into(),
-        "MIT License · o1crimsor1o".into(),
+        "MIT License · o1CRiMSON1o".into(),
     ]);
     settings::tui_document("About", lines.join("\n"), area, scroll)
 }
 
 #[cfg(feature = "tui")]
-pub fn tui_status(herd: &Herd, status: &str, width: u16) -> ratatui::widgets::Paragraph<'static> {
+pub fn tui_status(
+    herd: &Herd,
+    status: &str,
+    width: u16,
+    height: u16,
+) -> ratatui::widgets::Paragraph<'static> {
     use ratatui::{
         style::{Color, Stylize},
         text::{Line, Span},
         widgets::{Paragraph, Wrap},
     };
     let width = usize::from(width);
+    if height >= 7 && width >= TERMINAL_RIDER_WIDTH {
+        let (_, position, left) = herd.steps()[0];
+        let offset = (position * (width - TERMINAL_RIDER_WIDTH) as f32) as usize;
+        let mut lines = terminal_rider(offset, left);
+        lines.push(Line::from(terminal_text(status)));
+        return Paragraph::new(lines).bg(tui_color(palette::BACKGROUND));
+    }
     let mut track = vec![Span::raw(" "); width];
     let travel = width.saturating_sub(8);
     for (frame, position, left) in herd.steps() {
@@ -413,3 +425,101 @@ pub fn tui_status(herd: &Herd, status: &str, width: u16) -> ratatui::widgets::Pa
 
 mod settings;
 pub use settings::*;
+
+/// Render a compact, hand-drawn half-block badge with a text-only narrow layout.
+#[cfg(feature = "tui")]
+pub fn tui_brand(title: &str, width: u16) -> Vec<ratatui::text::Line<'static>> {
+    use ratatui::{
+        style::{Color, Style},
+        text::{Line, Span},
+    };
+
+    const ART: &str = include_str!("../assets/brahmin-terminal-badge.txt");
+    const WIDTH: usize = 12;
+    if usize::from(width) < WIDTH + 2 + title.chars().count() {
+        return vec![Line::raw(title.to_owned())];
+    }
+    let color = |pixel: u8| match pixel {
+        b'H' => Some(Color::LightMagenta),
+        b'E' => Some(Color::DarkGray),
+        b'M' => Some(Color::White),
+        b'R' => Some(Color::Magenta),
+        b'T' => Some(Color::Cyan),
+        _ => None,
+    };
+    let rows: Vec<_> = ART.lines().map(str::as_bytes).collect();
+    rows.chunks_exact(2)
+        .enumerate()
+        .map(|(row, pair)| {
+            let mut spans: Vec<_> = pair[0]
+                .iter()
+                .zip(pair[1])
+                .map(|(&upper, &lower)| match (color(upper), color(lower)) {
+                    (Some(top), Some(bottom)) => Span::styled("▀", Style::new().fg(top).bg(bottom)),
+                    (Some(top), None) => Span::styled("▀", Style::new().fg(top)),
+                    (None, Some(bottom)) => Span::styled("▄", Style::new().fg(bottom)),
+                    (None, None) => Span::raw(" "),
+                })
+                .collect();
+            if row == 1 {
+                spans.push(Span::raw(format!("  {title}")));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+#[cfg(feature = "tui")]
+const TERMINAL_RIDER_WIDTH: usize = 35;
+
+/// Reserve more room for the rider when the terminal can still show the lists.
+#[cfg(feature = "tui")]
+pub fn tui_status_height(width: u16, height: u16) -> u16 {
+    if usize::from(width) >= TERMINAL_RIDER_WIDTH && height >= 38 {
+        7
+    } else {
+        3
+    }
+}
+
+#[cfg(feature = "tui")]
+fn terminal_rider(offset: usize, left: bool) -> Vec<ratatui::text::Line<'static>> {
+    use ratatui::{
+        style::{Color, Stylize},
+        text::{Line, Span},
+    };
+
+    const ART: &str = include_str!("../assets/brahmin-terminal-rider.txt");
+    let color = |pixel| match pixel {
+        b'c' => Some(Color::Rgb(248, 223, 174)),
+        b'p' => Some(Color::Rgb(255, 159, 203)),
+        b'P' => Some(Color::Rgb(188, 100, 149)),
+        b'm' => Some(Color::Rgb(223, 84, 140)),
+        b'M' => Some(Color::Rgb(161, 54, 105)),
+        b'e' => Some(Color::Rgb(41, 19, 35)),
+        b'w' => Some(Color::Rgb(255, 217, 228)),
+        b'k' => Some(Color::Rgb(112, 82, 100)),
+        _ => None,
+    };
+    let rows: Vec<_> = ART.lines().map(str::as_bytes).collect();
+    rows.chunks_exact(2)
+        .map(|pair| {
+            let mut spans = vec![Span::raw(" ".repeat(offset))];
+            spans.extend((0..TERMINAL_RIDER_WIDTH).map(|column| {
+                let x = if left {
+                    TERMINAL_RIDER_WIDTH - 1 - column
+                } else {
+                    column
+                };
+                let pixel = |row: usize| color(pair[row].get(x).copied().unwrap_or(b' '));
+                match (pixel(0), pixel(1)) {
+                    (Some(top), Some(bottom)) => Span::raw("▀").fg(top).bg(bottom),
+                    (Some(top), None) => Span::raw("▀").fg(top),
+                    (None, Some(bottom)) => Span::raw("▄").fg(bottom),
+                    (None, None) => Span::raw(" "),
+                }
+            }));
+            Line::from(spans)
+        })
+        .collect()
+}

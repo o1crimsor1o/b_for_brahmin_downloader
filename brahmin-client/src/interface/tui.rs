@@ -1,15 +1,11 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
-use brahmin_core::{
-    presentation::{self, Herd, Screen},
-    startup,
-};
+use brahmin_core::presentation::{self, Herd, Screen};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
-    style::{Color, Style},
-    text::{Line, Span},
+    style::Style,
     widgets::{List, ListState, Paragraph, Wrap},
 };
 
@@ -43,29 +39,11 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                     } else {
                         0
                     }),
-                    Constraint::Length(3),
+                    Constraint::Length(presentation::tui_status_height(frame.area().width, frame.area().height)),
                 ])
                 .areas(frame.area());
                 let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
-                let logo = startup::terminal_logo()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, pixels)| {
-                        let mut spans: Vec<_> = pixels
-                            .into_iter()
-                            .map(|pixel| match pixel {
-                                Some((r, g, b)) => {
-                                    Span::styled(" ", Style::new().bg(Color::Rgb(r, g, b)))
-                                }
-                                None => Span::raw(" "),
-                            })
-                            .collect();
-                        if index == 1 {
-                            spans.push(Span::raw("  B-for-Brahmin • Downloader"));
-                        }
-                        Line::from(spans)
-                    })
-                    .collect::<Vec<_>>();
+                let logo = presentation::tui_brand("B-for-Brahmin • Downloader", banner.width);
                 frame.render_widget(Paragraph::new(logo).style(Style::new().fg(accent)), banner);
                 let activity = if browser.status.is_empty() {
                     "Ready"
@@ -73,7 +51,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                     &browser.status
                 };
                 frame.render_widget(
-                    presentation::tui_status(&herd, activity, status.width),
+                    presentation::tui_status(&herd, activity, status.width, status.height),
                     status,
                 );
                 let back = match &mut screen {
