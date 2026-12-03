@@ -59,6 +59,16 @@ Use **Publisher → Pack releases → Windows installer**. Enter the folder wher
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 
+## Back up your pack
+
+In Publisher, open **Pack releases → Pack recovery backup**. Enter an existing private backup folder and choose **Back up pack recovery files**. You can do this before the first publish, then again once you have release history.
+
+Publisher saves a new copy each time. The backup contains your signing seed, any release history files that belong to that seed, and a settings file with the pack ID, Drive folder, and Viewer link. Keep this folder somewhere only you can read. Put a copy on an encrypted backup drive if you want it to survive a Linux disk failure.
+
+To save a fresh recovery copy automatically whenever you publish, roll back, retire, or change which releases are retained, set `BRAHMIN_PACK_BACKUP_DIR` to an existing private folder before starting Manager or Publisher. If the backup fails, Publisher reports it separately from the release result.
+
+When restoring, copy the files in the backup's `signing` folder back together with their original filenames. Use `pack-settings.json` to look up the pack ID, folder, and Viewer link.
+
 ## If a link or signing credential is lost
 
 - **Proton account access.** Recover access to the same account and folder first. Existing installers can keep using the same Viewer link if it remains active.

@@ -22,7 +22,7 @@ pub fn upload_staging() -> Result<tempfile::TempDir> {
     private_staging_in(cache)
 }
 
-fn private_staging_in(directory: &Path) -> Result<tempfile::TempDir> {
+pub(crate) fn private_staging_in(directory: &Path) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("brahmin-");
     #[cfg(unix)]

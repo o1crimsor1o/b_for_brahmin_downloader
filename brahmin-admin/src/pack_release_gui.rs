@@ -17,6 +17,7 @@ pub struct PackReleases {
     cleanup_preview: Option<String>,
     confirm: Option<ReleaseAction>,
     source: String,
+    backup_folder: String,
     signed_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
 }
@@ -24,6 +25,7 @@ pub struct PackReleases {
 enum TaskReport {
     Release { preview: bool, text: String },
     Signed(PathBuf),
+    Backup(String),
 }
 
 impl PackReleases {
@@ -32,6 +34,7 @@ impl PackReleases {
             pack: "fallout76".into(),
             root: std::env::var("BRAHMIN_PACK_DRIVE_ROOT").unwrap_or_else(|_| drive.into()),
             seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_default(),
+            backup_folder: std::env::var("BRAHMIN_PACK_BACKUP_DIR").unwrap_or_default(),
             source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| ".".into()),
             ..Self::default()
         }
@@ -49,6 +52,10 @@ impl PackReleases {
                 Ok(Ok(TaskReport::Signed(folder))) => {
                     self.report = "Signed installer built and verified.".into();
                     self.signed_folder = Some(folder);
+                    self.task = None;
+                }
+                Ok(Ok(TaskReport::Backup(report))) => {
+                    self.report = report;
                     self.task = None;
                 }
                 Ok(Err(error)) => {
@@ -140,6 +147,20 @@ impl PackReleases {
             });
         });
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
+            ui.collapsing("Pack recovery backup", |ui| {
+                let label = ui.label("Private backup folder");
+                ui.add(presentation::gui_text_input(&mut self.backup_folder))
+                    .labelled_by(label.id);
+                let ready = [&self.backup_folder, &self.seed, &self.pack, &self.root]
+                    .iter()
+                    .all(|value| !value.trim().is_empty());
+                if ui
+                    .add_enabled(ready, egui::Button::new("Back up pack recovery files"))
+                    .clicked()
+                {
+                    self.backup(ui, access);
+                }
+            });
             ui.collapsing("Windows installer", |ui| {
                 let label = ui.label("Downloader source checkout");
                 if ui
@@ -230,6 +251,25 @@ impl PackReleases {
             })()
             .map_err(|error| access.redact(&format!("{error:#}")));
             let _ = send.send(result.map(|text| TaskReport::Release { preview, text }));
+            ctx.request_repaint();
+        });
+    }
+
+    fn backup(&mut self, ui: &egui::Ui, access: &ShareAccess) {
+        let seed = PathBuf::from(self.seed.trim());
+        let folder = PathBuf::from(self.backup_folder.trim());
+        let pack = self.pack.trim().to_owned();
+        let root = self.root.trim().to_owned();
+        let access = access.clone();
+        let ctx = ui.ctx().clone();
+        let (send, receive) = mpsc::channel();
+        self.report = "Saving a private recovery backup…".into();
+        self.task = Some(receive);
+        std::thread::spawn(move || {
+            let result = crate::pack_recovery::backup(&seed, &folder, &pack, &root, &access)
+                .map(|saved| TaskReport::Backup(crate::pack_recovery::summary(&saved)))
+                .map_err(|error| access.redact(&format!("{error:#}")));
+            let _ = send.send(result);
             ctx.request_repaint();
         });
     }

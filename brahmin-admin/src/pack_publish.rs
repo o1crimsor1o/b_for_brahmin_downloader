@@ -229,6 +229,7 @@ pub async fn run(
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
     let link = &access.link;
+    let requested_root = root;
     let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
     let root = &remote.root;
     let previous = &remote.current;
@@ -320,6 +321,14 @@ pub async fn run(
         );
     }
     if unchanged {
+        if let Some(message) = crate::pack_recovery::after_release(
+            seed_file,
+            &manifest.pack_id,
+            requested_root,
+            &access,
+        ) {
+            println!("{message}");
+        }
         println!("Publication {publication} is already current.");
         return Ok(());
     }
@@ -340,6 +349,11 @@ pub async fn run(
     .await?;
     journal.observe(Some(&release))?;
     store::write_json(&journal_path, &journal, true)?;
+    if let Some(message) =
+        crate::pack_recovery::after_release(seed_file, &manifest.pack_id, requested_root, &access)
+    {
+        println!("{message}");
+    }
     println!(
         "Published pack {} as publication {}.",
         manifest.version, release.publication
@@ -621,6 +635,11 @@ pub async fn manage(
                 .entry(publication)
                 .or_insert(epoch_seconds()?);
             store::write_json(&path, &journal, true)?;
+            if let Some(message) =
+                crate::pack_recovery::after_release(seed_file, pack, requested_root, access)
+            {
+                writeln!(output, "{message}")?;
+            }
             writeln!(output, "Publication {publication} is no longer retained.")?;
             return Ok(());
         }
@@ -728,6 +747,11 @@ pub async fn manage(
     .await?;
     journal.observe(Some(&intended))?;
     store::write_json(&path, &journal, true)?;
+    if let Some(message) =
+        crate::pack_recovery::after_release(seed_file, pack, requested_root, access)
+    {
+        writeln!(output, "{message}")?;
+    }
     writeln!(
         output,
         "Published release state as publication {}.",
