@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     integrity::hash_reader,
     pack::{ArchiveLists, InstallRoot, PackFile, PackManifest, XscalBundle},
-    xscal::validate_library_build,
+    xscal::validate_library,
 };
 use serde::Deserialize;
 
@@ -23,6 +23,8 @@ pub(crate) struct Draft {
     archives: ArchiveLists,
     #[serde(default)]
     nsfw_mods: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    mod_files: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     xscal: Vec<XscalBundle>,
 }
@@ -75,7 +77,7 @@ pub(crate) fn build(path: &Path) -> Result<(PackManifest, Draft)> {
                             .eq_ignore_ascii_case(&entry.destination)
                     })
                 {
-                    validate_library_build(&mut file, &build.executable_version)
+                    validate_library(&mut file, &build.storefront, &build.executable_version)
                         .with_context(|| format!("checking xScal address library {source:?}"))?;
                     file.rewind()?;
                 }
@@ -97,6 +99,7 @@ pub(crate) fn build(path: &Path) -> Result<(PackManifest, Draft)> {
         files,
         archives: std::mem::take(&mut draft.archives),
         nsfw_mods: std::mem::take(&mut draft.nsfw_mods),
+        mod_files: std::mem::take(&mut draft.mod_files),
         xscal: std::mem::take(&mut draft.xscal),
     };
     manifest.validate()?;

@@ -257,8 +257,12 @@ fn check_xscal_libraries(manifest: &PackManifest, game: &Path, store: &Path) -> 
             matches(&path, library)?,
             "invalid staged xScal address library"
         );
-        let identity = brahmin_core::xscal::library_executable_identity(File::open(path)?)
-            .with_context(|| format!("reading {}", library.destination))?;
+        let identity = brahmin_core::xscal::validate_library(
+            File::open(path)?,
+            &build.storefront,
+            &build.executable_version,
+        )
+        .with_context(|| format!("reading {}", library.destination))?;
         ensure!(
             identity == executable,
             "{} does not match the selected Fallout 76 executable",
@@ -466,6 +470,7 @@ mod tests {
                 version: version.into(),
                 archives: Default::default(),
                 nsfw_mods: Default::default(),
+                mod_files: Default::default(),
                 xscal: Vec::new(),
                 files: vec![PackFile {
                     root: InstallRoot::Game,

@@ -81,6 +81,7 @@ pub async fn run(
         if prior.files == manifest.files
             && prior.archives == manifest.archives
             && prior.nsfw_mods == manifest.nsfw_mods
+            && prior.mod_files == manifest.mod_files
             && prior.xscal == manifest.xscal
         {
             manifest.version.clone_from(&prior.version);
@@ -100,10 +101,10 @@ pub async fn run(
         version: manifest.version.clone(),
         manifest_path: manifest_path.clone(),
         manifest_sha256: manifest_sha256.clone(),
-        minimum_installer_version: if manifest.xscal.is_empty() {
+        minimum_installer_version: if manifest.xscal.is_empty() && manifest.mod_files.is_empty() {
             "0.23.0"
         } else {
-            "0.24.0"
+            "0.25.0"
         }
         .into(),
     };

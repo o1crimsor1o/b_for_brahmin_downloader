@@ -41,6 +41,9 @@ pub struct PackManifest {
     pub archives: ArchiveLists,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nsfw_mods: BTreeMap<String, Vec<String>>,
+    /// Game destinations owned by each mod, including shared dependencies.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mod_files: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xscal: Vec<XscalBundle>,
 }
@@ -99,12 +102,14 @@ impl PackManifest {
                 required.extend(destinations);
             } else {
                 skipped.extend(destinations);
+                self.mod_files.remove(&name);
             }
         }
         skipped.retain(|path| !required.contains(path));
         self.files.retain(|file| {
             file.root != InstallRoot::Game || !skipped.contains(&file.destination.to_uppercase())
         });
+        self.retain_mod_files(|path| !skipped.contains(&path.to_uppercase()));
         self.xscal.retain(|bundle| {
             bundle
                 .files
@@ -148,8 +153,16 @@ impl PackManifest {
         }
         self.files
             .retain(|file| file.root != InstallRoot::Game || keep_library(&file.destination));
+        self.retain_mod_files(keep_library);
         self.validate()?;
         Ok(self)
+    }
+
+    fn retain_mod_files(&mut self, keep: impl Fn(&str) -> bool) {
+        self.mod_files.retain(|_, paths| {
+            paths.retain(|path| keep(path));
+            !paths.is_empty()
+        });
     }
 
     pub fn validate_xscal_coverage(&self) -> Result<()> {
@@ -182,6 +195,20 @@ impl PackManifest {
             .filter(|file| file.root == InstallRoot::Game)
             .map(|file| file.destination.to_uppercase())
             .collect();
+        for (name, paths) in &self.mod_files {
+            ensure!(
+                !name.trim().is_empty() && !paths.is_empty(),
+                "invalid mod file ownership group"
+            );
+            let mut destinations = BTreeSet::new();
+            for path in paths {
+                let destination = path.to_uppercase();
+                ensure!(
+                    game_files.contains(&destination) && destinations.insert(destination),
+                    "{name} must reference distinct existing game files: {path}"
+                );
+            }
+        }
         for (name, paths) in &self.nsfw_mods {
             ensure!(
                 !name.trim().is_empty() && !paths.is_empty(),
@@ -328,6 +355,13 @@ mod tests {
             version: "1".into(),
             archives: Default::default(),
             nsfw_mods: Default::default(),
+            mod_files: BTreeMap::from([
+                (
+                    "First".into(),
+                    ["dxgi.dll", steam, xbox].map(str::to_owned).to_vec(),
+                ),
+                ("Second".into(), vec!["dxgi.dll".into()]),
+            ]),
             files: ["dxgi.dll", steam, xbox]
                 .into_iter()
                 .map(|destination| PackFile {
@@ -358,6 +392,8 @@ mod tests {
         manifest.validate_xscal_coverage()?;
         assert!(manifest.clone().resolve_xscal("xbox", "1.2.3.5").is_err());
         let selected = manifest.resolve_xscal("xbox", "1.2.3.4")?;
+        assert_eq!(selected.mod_files["First"], ["dxgi.dll", xbox]);
+        assert_eq!(selected.mod_files["Second"], ["dxgi.dll"]);
         assert_eq!(selected.xscal[0].builds.len(), 1);
         assert_eq!(selected.xscal[0].builds[0].address_library, xbox);
         assert_eq!(

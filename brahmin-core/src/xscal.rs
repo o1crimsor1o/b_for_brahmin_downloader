@@ -17,17 +17,23 @@ fn read_header(mut reader: impl Read) -> Result<[u8; 72]> {
     Ok(header)
 }
 
-/// Read the PE timestamp and image size recorded by the library producer.
-pub fn library_executable_identity(reader: impl Read) -> Result<(u32, u32)> {
+/// Check declared compatibility and return the PE timestamp and image size.
+pub fn validate_library(
+    reader: impl Read,
+    storefront: &str,
+    expected_build: &str,
+) -> Result<(u32, u32)> {
     let header = read_header(reader)?;
-    Ok((
-        u32::from_le_bytes(header[28..32].try_into()?),
-        u32::from_le_bytes(header[32..36].try_into()?),
-    ))
-}
-
-pub fn validate_library_build(reader: impl Read, expected: &str) -> Result<()> {
-    let header = read_header(reader)?;
+    // Target IDs from upstream's v2 Steam and Game Pass library headers.
+    let target: u32 = match storefront {
+        "steam" => 1,
+        "xbox" => 2,
+        _ => anyhow::bail!("unknown xScal storefront {storefront}"),
+    };
+    ensure!(
+        header[16..20] == target.to_le_bytes(),
+        "embedded xScal storefront disagrees with declared storefront {storefront}"
+    );
     let version = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
     let actual = format!(
         "{}.{}.{}.{}",
@@ -37,10 +43,13 @@ pub fn validate_library_build(reader: impl Read, expected: &str) -> Result<()> {
         version(26)
     );
     ensure!(
-        actual == expected,
-        "embedded build {actual} disagrees with declared build {expected}"
+        actual == expected_build,
+        "embedded build {actual} disagrees with declared build {expected_build}"
     );
-    Ok(())
+    Ok((
+        u32::from_le_bytes(header[28..32].try_into()?),
+        u32::from_le_bytes(header[32..36].try_into()?),
+    ))
 }
 
 #[cfg(test)]
@@ -52,19 +61,23 @@ mod tests {
         let mut header = [0; 72];
         header[..8].copy_from_slice(b"XSCALAL\0");
         header[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        header[16..20].copy_from_slice(&1_u32.to_le_bytes());
         for (bytes, component) in header[20..28].chunks_exact_mut(2).zip([1_u16, 7, 256, 11]) {
             bytes.copy_from_slice(&component.to_le_bytes());
         }
-        assert!(validate_library_build(&header[..], "1.7.256.11").is_ok());
+        assert!(validate_library(&header[..], "steam", "1.7.256.11").is_ok());
         header[28..32].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
         header[32..36].copy_from_slice(&0x8765_4321_u32.to_le_bytes());
         assert_eq!(
-            library_executable_identity(&header[..]).unwrap(),
+            validate_library(&header[..], "steam", "1.7.256.11").unwrap(),
             (0x1234_5678, 0x8765_4321)
         );
-        assert!(validate_library_build(&header[..], "1.7.256.12").is_err());
-        assert!(validate_library_build(&header[..28], "1.7.256.11").is_err());
+        assert!(validate_library(&header[..], "steam", "1.7.256.12").is_err());
+        assert!(validate_library(&header[..28], "steam", "1.7.256.11").is_err());
+        assert!(validate_library(&header[..], "xbox", "1.7.256.11").is_err());
+        header[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(validate_library(&header[..], "xbox", "1.7.256.11").is_ok());
         header[8] = 3;
-        assert!(validate_library_build(&header[..], "1.7.256.11").is_err());
+        assert!(validate_library(&header[..], "xbox", "1.7.256.11").is_err());
     }
 }
