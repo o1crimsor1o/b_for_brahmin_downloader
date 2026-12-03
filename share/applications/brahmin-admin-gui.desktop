@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=B for Brahmin Publisher
+GenericName=Mod Publisher
+Comment=Share Fallout 76 mods and mod packs with friends
+Exec=brahmin-admin-gui
+Icon=brahmin-admin-gui
+Terminal=false
+Categories=Game;
+Keywords=Fallout;Fallout 76;mods;mod pack;publish;
+StartupWMClass=brahmin-admin-gui

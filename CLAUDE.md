@@ -18,11 +18,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --locked -p brahmin-core --bin proton-spike -- --help
 ```
 
-`make linux` builds the admin and client twice, once with `--features tui` (`target/linux-tui/`) and once with `--features gui` (`target/linux-gui/`). `make windows` cross-compiles only the client via `cargo xwin`. Code gated on `gui`/`tui` must compile with each feature alone, so check both `--no-default-features --features tui` and `--features gui` after touching feature-gated code; the default (both features) build hides gating mistakes.
+`make linux` builds the admin and client twice, once with `--features tui` (`target/linux-tui/`) and once with `--features gui` (`target/linux-gui/`). `make windows` cross-compiles only the client via `cargo xwin`. `make deb`/`rpm`/`aur` run `packaging/build-package.sh`, which builds the committed HEAD in a clean copy under `dist/build/` and refuses a `debian/changelog` or spec version that differs from the workspace version; bump those with the workspace version. Code gated on `gui`/`tui` must compile with each feature alone, so check both `--no-default-features --features tui` and `--features gui` after touching feature-gated code; the default (both features) build hides gating mistakes.
 
 ## Versioning
 
-Every milestone or patch bumps `workspace.package.version` in the root `Cargo.toml`; update the three local package versions in `Cargo.lock` and the version line in `README.md` to match. Minor bump for features, patch bump for fixes. Work happens on `development`.
+Every milestone or patch bumps `workspace.package.version` in the root `Cargo.toml`; update the three local package versions in `Cargo.lock`, the version line in `README.md`, both man pages, `debian/changelog`, `packaging/rpm/b-for-brahmin-downloader.spec` and `packaging/arch/PKGBUILD` to match. Minor bump for features, patch bump for fixes. Work happens on `development`.
 
 ## Architecture
 

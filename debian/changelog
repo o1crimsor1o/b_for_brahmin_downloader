@@ -1,0 +1,5 @@
+b-for-brahmin-downloader (0.31.0+local1) unstable; urgency=medium
+
+  * Package the Downloader and Publisher with desktop entries and icons.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Thu, 03 Dec 2026 15:00:00 -0500

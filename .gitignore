@@ -36,3 +36,6 @@ fallout76_mods_versions.json
 # Local outputs from the documented Proton Drive QA checks
 /verified-test.ba2
 /verified-manifest.json
+
+# Package builds (make deb / rpm / aur)
+/dist/

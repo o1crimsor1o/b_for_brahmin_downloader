@@ -1,0 +1,34 @@
+Source: b-for-brahmin-downloader
+Section: utils
+Priority: optional
+Maintainer: o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ pkgconf,
+Rules-Requires-Root: no
+Homepage: https://github.com/o1crimsor1o/b_for_brahmin_downloader
+
+Package: b-for-brahmin-downloader
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ hicolor-icon-theme,
+ libegl1,
+ libgl1,
+ libxkbcommon0,
+Recommends:
+ libwayland-client0,
+ libwayland-cursor0,
+ libwayland-egl1,
+ libx11-6,
+ libxcursor1,
+ libxi6,
+ libxkbcommon-x11-0,
+ libxrandr2,
+Description: Download and share Fallout 76 mods and mod packs
+ B for Brahmin Downloader installs mods and mod packs that a friend shared
+ through a Proton Drive Viewer link, checking every file before it replaces
+ anything. B for Brahmin Publisher, for the person sharing, publishes mods and
+ packs and needs the proton-drive command-line tool. Both come as a desktop
+ and a terminal program.

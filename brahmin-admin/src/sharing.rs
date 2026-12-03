@@ -1943,6 +1943,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1020.0, 730.0])
                 .with_min_inner_size([620.0, 520.0])
+                .with_app_id("brahmin-admin-gui")
                 .with_icon(icon),
             ..Default::default()
         },

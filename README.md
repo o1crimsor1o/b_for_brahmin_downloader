@@ -2,7 +2,7 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.30.4**.
+Current workspace version **0.31.0**.
 
 **Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
@@ -134,6 +134,7 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 | `make windows-tui` | Windows terminal downloader | `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe` |
 | `make all` | Both Linux variants and the Windows client | The platform output directories above |
 | `make install` | Install all four Linux variants | `/usr/local/bin/` |
+| `make deb` / `make rpm` / `make aur` | A Debian, Fedora or Arch package of the committed HEAD | `dist/` |
 
 The Windows target uses `cargo xwin` from Linux and defaults to
 `x86_64-pc-windows-msvc`. On a Windows host with the MSVC toolchain, use
@@ -155,7 +156,18 @@ make install DESTDIR=/path/to/package-root
 
 `BINDIR` overrides the complete binary directory. For a system-wide install,
 run the install target with permissions to write to `/usr/local/bin` and with
-Cargo available in the command's environment.
+Cargo available in the command's environment. The install adds app-menu
+entries and icons for the two desktop programs.
+
+To install a system package instead, build one from the committed checkout.
+Each target needs that distro's packaging tools (`devscripts` and `debhelper`,
+`rpm-build`, or `base-devel`) and rustup, and writes the package to `dist/`:
+
+```sh
+make deb && sudo apt install ./dist/b-for-brahmin-downloader_*.deb      # Debian and Ubuntu
+make rpm && sudo dnf install ./dist/b-for-brahmin-downloader-*.rpm      # Fedora
+make aur && sudo pacman -U dist/b-for-brahmin-downloader-*.pkg.tar.zst  # Arch
+```
 
 ## Local development
 

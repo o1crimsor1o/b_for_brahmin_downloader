@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=B for Brahmin Downloader
+GenericName=Mod Downloader
+Comment=Download Fallout 76 mods and mod packs that a friend shared
+Exec=brahmin-client-gui
+Icon=brahmin-client-gui
+Terminal=false
+Categories=Game;
+Keywords=Fallout;Fallout 76;mods;mod pack;
+StartupWMClass=brahmin-client-gui
