@@ -26,7 +26,8 @@ last loaded catalog if a refresh fails.
 ## Build and run on Windows
 
 From the repository root on Linux, run `make windows` with stable Rust,
-`cargo-xwin`, LLVM, and the `x86_64-pc-windows-msvc` Rust target installed.
+`cargo-xwin`, LLVM (its `llvm-rc` embeds the app icon), and the
+`x86_64-pc-windows-msvc` Rust target installed.
 The two build outputs are:
 
 - GUI at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`

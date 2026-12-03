@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/banner.png" alt="B for Brahmin Downloader: the pink two-headed brahmin badge with a download arrow" width="100%"></p>
+
 # B for Brahmin Downloader
 
-Current workspace version **0.30.3**.
+Current workspace version **0.30.4**.
 
 **Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 

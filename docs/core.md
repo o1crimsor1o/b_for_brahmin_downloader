@@ -107,7 +107,10 @@ existing main screen.
 
 The window icon and title-band logo are the shared family badge exported by
 `b_for_brahmin_branding`. `startup::GUI_LOGO_RGBA` embeds it as a 256×256
-RGBA image.
+RGBA image. On Windows, `brahmin-client/build.rs` embeds
+`brahmin-client/assets/brahmin-client.ico`, the badge with the Downloader's
+download glyph, as the EXE icon. The build fails rather than ship an EXE
+without it.
 
 ## Brahmin family look
 
