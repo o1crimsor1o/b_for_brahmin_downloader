@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
-    io::{self, BufReader, Read, Seek},
+    io::{self, BufReader, Seek},
     path::{Path, PathBuf},
 };
 
@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     integrity::hash_reader,
     pack::{ArchiveLists, InstallRoot, PackFile, PackManifest, XscalBundle},
+    xscal::validate_library_build,
 };
 use serde::Deserialize;
 
@@ -101,50 +102,4 @@ pub(crate) fn build(path: &Path) -> Result<(PackManifest, Draft)> {
     manifest.validate()?;
     manifest.validate_xscal_coverage()?;
     Ok((manifest, draft))
-}
-
-fn validate_library_build(mut reader: impl Read, expected: &str) -> Result<()> {
-    // xScal's v2 format stores its four little-endian runtime version fields
-    // in the unencrypted 72-byte header (src/address/address_library_format.hpp).
-    let mut header = [0; 72];
-    reader
-        .read_exact(&mut header)
-        .context("truncated xScal header")?;
-    ensure!(
-        &header[..8] == b"XSCALAL\0" && header[8..12] == 2_u32.to_le_bytes(),
-        "expected an xScal v2 address library"
-    );
-    let version = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
-    let actual = format!(
-        "{}.{}.{}.{}",
-        version(20),
-        version(22),
-        version(24),
-        version(26)
-    );
-    ensure!(
-        actual == expected,
-        "embedded build {actual} disagrees with declared build {expected}"
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn checks_embedded_build_even_when_the_mapping_looks_valid() {
-        let mut header = [0; 72];
-        header[..8].copy_from_slice(b"XSCALAL\0");
-        header[8..12].copy_from_slice(&2_u32.to_le_bytes());
-        for (bytes, component) in header[20..28].chunks_exact_mut(2).zip([1_u16, 7, 256, 11]) {
-            bytes.copy_from_slice(&component.to_le_bytes());
-        }
-        assert!(validate_library_build(&header[..], "1.7.256.11").is_ok());
-        assert!(validate_library_build(&header[..], "1.7.256.12").is_err());
-        assert!(validate_library_build(&header[..28], "1.7.256.11").is_err());
-        header[8] = 3;
-        assert!(validate_library_build(&header[..], "1.7.256.11").is_err());
-    }
 }

@@ -2,6 +2,7 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
 };
 
@@ -12,6 +13,13 @@ pub enum Storefront {
 }
 
 impl Storefront {
+    fn executable_name(self) -> &'static str {
+        match self {
+            Self::Steam => "Fallout76.exe",
+            Self::Xbox => "Project76_GamePass.exe",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Steam => "Steam",
@@ -165,6 +173,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_pe_identity_and_rejects_incomplete_headers() -> anyhow::Result<()> {
+        let mut executable = [0; 212];
+        executable[..2].copy_from_slice(b"MZ");
+        executable[60..64].copy_from_slice(&128_u32.to_le_bytes());
+        let pe = &mut executable[128..];
+        pe[..4].copy_from_slice(b"PE\0\0");
+        pe[8..12].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+        pe[20..22].copy_from_slice(&240_u16.to_le_bytes());
+        pe[24..26].copy_from_slice(&0x20b_u16.to_le_bytes());
+        pe[80..84].copy_from_slice(&0x8765_4321_u32.to_le_bytes());
+
+        assert_eq!(
+            read_pe_identity(std::io::Cursor::new(executable))?,
+            (0x1234_5678, 0x8765_4321)
+        );
+        assert!(read_pe_identity(std::io::Cursor::new(&executable[..211])).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn finds_steam_library_and_game_pass_on_another_drive() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let steam = temp.path().join("steam");
@@ -205,9 +233,9 @@ pub fn resolve_dependencies(
     }
     let game =
         identify(game).context("Choose a Fallout 76 installation to check its xScal support.")?;
-    let (storefront, executable) = match game.storefront {
-        Storefront::Steam => ("steam", "Fallout76.exe"),
-        Storefront::Xbox => ("xbox", "Project76_GamePass.exe"),
+    let storefront = match game.storefront {
+        Storefront::Steam => "steam",
+        Storefront::Xbox => "xbox",
     };
     ensure!(
         cfg!(windows),
@@ -215,7 +243,7 @@ pub fn resolve_dependencies(
     );
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", "$v=(Get-Item -LiteralPath $env:BRAHMIN_GAME_EXECUTABLE -ErrorAction Stop).VersionInfo; '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart"])
-        .env("BRAHMIN_GAME_EXECUTABLE", game.root.join(executable))
+        .env("BRAHMIN_GAME_EXECUTABLE", game.root.join(game.storefront.executable_name()))
         .output()
         .context("reading the Fallout 76 executable version")?;
     ensure!(
@@ -223,4 +251,35 @@ pub fn resolve_dependencies(
         "Could not read the Fallout 76 executable version for xScal."
     );
     manifest.resolve_xscal(storefront, String::from_utf8_lossy(&output.stdout).trim())
+}
+
+pub fn executable_identity(game: &Path) -> anyhow::Result<(u32, u32)> {
+    use anyhow::Context;
+    let game = identify(game).context("Could not identify the Fallout 76 executable")?;
+    let path = game.root.join(game.storefront.executable_name());
+    read_pe_identity(fs::File::open(&path)?)
+        .with_context(|| format!("reading the executable identity from {path:?}"))
+}
+
+fn read_pe_identity(mut executable: impl Read + Seek) -> anyhow::Result<(u32, u32)> {
+    use anyhow::ensure;
+    let mut dos = [0; 64];
+    executable.read_exact(&mut dos)?;
+    ensure!(&dos[..2] == b"MZ", "expected a Windows executable");
+    let pe_offset = u32::from_le_bytes(dos[60..64].try_into()?);
+    ensure!(pe_offset >= 64, "invalid PE header offset");
+    executable.seek(SeekFrom::Start(pe_offset.into()))?;
+    let mut pe = [0; 84];
+    executable.read_exact(&mut pe)?;
+    let optional_header_size = u16::from_le_bytes(pe[20..22].try_into()?);
+    ensure!(
+        &pe[..4] == b"PE\0\0"
+            && optional_header_size >= 60
+            && pe[24..26] == 0x20b_u16.to_le_bytes(),
+        "expected a PE32+ executable header"
+    );
+    Ok((
+        u32::from_le_bytes(pe[8..12].try_into()?),
+        u32::from_le_bytes(pe[80..84].try_into()?),
+    ))
 }

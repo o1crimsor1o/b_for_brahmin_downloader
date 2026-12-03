@@ -123,7 +123,7 @@ impl PackManifest {
         self.validate()?;
         let mut libraries = BTreeSet::new();
         let mut matched = BTreeSet::new();
-        for bundle in std::mem::take(&mut self.xscal) {
+        for bundle in &mut self.xscal {
             let build = bundle.builds.iter().find(|build|
                 build.storefront == storefront && build.executable_version == version)
                 .ok_or_else(|| anyhow::anyhow!(
@@ -137,12 +137,18 @@ impl PackManifest {
                     .map(|build| build.address_library.to_uppercase()),
             );
             matched.insert(build.address_library.to_uppercase());
+            bundle.builds = vec![build.clone()];
         }
-        self.files.retain(|file| {
-            file.root != InstallRoot::Game
-                || !libraries.contains(&file.destination.to_uppercase())
-                || matched.contains(&file.destination.to_uppercase())
-        });
+        let keep_library = |path: &str| {
+            let path = path.to_uppercase();
+            !libraries.contains(&path) || matched.contains(&path)
+        };
+        for bundle in &mut self.xscal {
+            bundle.files.retain(|path| keep_library(path));
+        }
+        self.files
+            .retain(|file| file.root != InstallRoot::Game || keep_library(&file.destination));
+        self.validate()?;
         Ok(self)
     }
 
@@ -352,6 +358,8 @@ mod tests {
         manifest.validate_xscal_coverage()?;
         assert!(manifest.clone().resolve_xscal("xbox", "1.2.3.5").is_err());
         let selected = manifest.resolve_xscal("xbox", "1.2.3.4")?;
+        assert_eq!(selected.xscal[0].builds.len(), 1);
+        assert_eq!(selected.xscal[0].builds[0].address_library, xbox);
         assert_eq!(
             selected
                 .files
