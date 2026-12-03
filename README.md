@@ -1,6 +1,6 @@
 # B-for-Brahmin Downloader
 
-Current workspace version **0.30.0**.
+Current workspace version **0.30.1**.
 
 **Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 

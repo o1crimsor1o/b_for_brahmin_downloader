@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "pack-help" {
-        help::print_pack();
+        help::print_pack()?;
         return Ok(());
     }
     #[cfg(all(windows, feature = "gui"))]

@@ -31,9 +31,19 @@ pub const PACK: &[(&str, &str)] = &[
     ),
 ];
 
-pub fn print_pack() {
-    println!("Fallout 76 pack installer");
-    for (title, text) in PACK {
-        println!("\n{title}\n{text}");
+pub fn print_pack() -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut output = std::io::stdout().lock();
+    let result: std::io::Result<()> = (|| {
+        writeln!(output, "Fallout 76 pack installer")?;
+        for (title, text) in PACK {
+            writeln!(output, "\n{title}\n{text}")?;
+        }
+        Ok(())
+    })();
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
