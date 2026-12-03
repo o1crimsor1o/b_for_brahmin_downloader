@@ -52,3 +52,7 @@ windows-pack-installer:
 	@test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set the installer pack ID, public key, and Viewer link first."; exit 1; }
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)/windows-pack"
 	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe"
+
+.PHONY: windows-pack-installer-signed
+windows-pack-installer-signed: windows-pack-installer
+	sh scripts/sign-pack-installer.sh "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe" "$(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe"

@@ -7,6 +7,8 @@ mod history;
 mod nexus_search;
 mod pack_manifest;
 mod pack_publish;
+#[cfg(feature = "gui")]
+mod pack_release_gui;
 mod plan;
 #[cfg(any(feature = "tui", feature = "gui"))]
 mod presets;
@@ -99,7 +101,7 @@ async fn main() -> Result<()> {
     };
     match command.to_str() {
         Some("pack-release") => {
-            use pack_publish::ReleaseAction;
+            use pack_publish::{CleanupMode, ReleaseAction};
             let [operation, pack, seed, root, extra @ ..] = args else {
                 bail!("{HELP}")
             };
@@ -112,8 +114,10 @@ async fn main() -> Result<()> {
                         .context("publication must be a number")?
                         .parse()?,
                 ),
-                (Some("cleanup"), []) => ReleaseAction::Cleanup(false),
-                (Some("cleanup"), [flag]) if flag == "--trash" => ReleaseAction::Cleanup(true),
+                (Some("cleanup"), []) => ReleaseAction::Cleanup(CleanupMode::Preview),
+                (Some("cleanup"), [flag]) if flag == "--trash" => {
+                    ReleaseAction::Cleanup(CleanupMode::Trash)
+                }
                 (Some("rollback"), [number]) => ReleaseAction::Rollback(
                     number
                         .to_str()
@@ -122,13 +126,19 @@ async fn main() -> Result<()> {
                 ),
                 _ => bail!("{HELP}"),
             };
-            pack_publish::manage(
+            let access = brahmin_core::share_settings::ShareAccess::from_env();
+            let mut output = Vec::new();
+            let result = pack_publish::manage(
                 Path::new(seed),
                 root.to_str().context("Drive path must be Unicode")?,
                 pack.to_str().context("pack ID must be Unicode")?,
                 action,
+                &access,
+                &mut output,
             )
-            .await?;
+            .await;
+            print!("{}", String::from_utf8(output)?);
+            result?;
         }
         Some("pack-publish") => {
             let [draft, reviewed, seed, root] = args else {

@@ -23,6 +23,8 @@ The local publisher regression simulates a successful remote promotion with a lo
 
 ## Curated pack release gate
 
+- In Publisher **Pack releases**, verify history marks the current publication. Preview cleanup, change the eligible files or current publication from another Publisher session, and verify confirmation requires a new preview. Test rollback, retirement, and stopping retention on the disposable share.
+- Build with `make windows-pack-installer-signed` using the distribution certificate and timestamp service. Check Authenticode and its timestamp on Windows, then use that same EXE for the Steam and Xbox/Game Pass install and update runs.
 - Verify incremental publishing with a same-size, same-timestamp archive edit and a config-only edit in a large pack. Confirm only changed payloads and release metadata upload and the config-only Windows update downloads no BA2 files.
 - Rename an archive, reorder mods, change NSFW or dependency metadata, and remove and re-add a retained payload. Confirm reuse of identical bytes. Publish the same draft twice and verify a single release. Remove an object from an otherwise unchanged release and verify repair without a duplicate release.
 - Check insufficient staging space, concurrent publish and cleanup, interrupted uploads, and a timeout after successful promotion. Confirm retry reuses staged and verified bytes and recognizes the already-promoted publication number. Ensure cleanup preserves referenced payloads.

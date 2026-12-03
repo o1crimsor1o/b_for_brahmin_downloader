@@ -1952,6 +1952,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
             Ok(Box::new(Desktop {
                 app,
                 confirm: false,
+                pack_releases: None,
                 screen,
                 herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
@@ -1972,6 +1973,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
 struct Desktop {
     app: Sharing,
     confirm: bool,
+    pack_releases: Option<crate::pack_release_gui::PackReleases>,
     screen: Screen,
     herd: Herd,
     logo: egui::TextureHandle,
@@ -1987,6 +1989,7 @@ impl eframe::App for Desktop {
         let Self {
             app,
             confirm,
+            pack_releases,
             screen,
             herd,
             logo,
@@ -2009,6 +2012,12 @@ impl eframe::App for Desktop {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         presentation::gui_brand(ui, logo, "Publisher");
+        if let Some(releases) = pack_releases {
+            if releases.show(ui, &app.access) {
+                *pack_releases = None;
+            }
+            return;
+        }
         presentation::gui_navigation(ui, screen, "Upload list", app.task.is_none(), || {
             app.settings()
         });
@@ -2521,6 +2530,13 @@ impl eframe::App for Desktop {
         }
         ui.separator();
         presentation::gui_heading(ui, "Upload list");
+        if ui
+            .add_enabled(app.task.is_none(), egui::Button::new("Pack releases"))
+            .clicked()
+        {
+            *confirm = false;
+            *pack_releases = Some(crate::pack_release_gui::PackReleases::new(&app.drive));
+        }
         if let Some(draft) = app.presets.pending() {
             ui.collapsing(
                 format!("{} pending preset changes", draft.changes().len()),

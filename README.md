@@ -43,11 +43,25 @@ larger type and taller boxes, with extra room for links and paths.
 
 The Linux publisher prototype generates and reviews a pack manifest, uploads only changed or missing payloads, and promotes a signed release after verification. The client prototype can verify and stage a release, apply or undo pack-owned files in explicitly selected directories, and preview the Fallout 76 INI merge. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, the rider animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
 
-To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The output is `brahmin-pack-installer.exe` under `target/windows-pack/`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
+To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The default output is `target/windows-pack/x86_64-pc-windows-msvc/release/brahmin-pack-installer.exe`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
 
-For the current implementation status and what remains before distribution, see the [0.24.0 checkpoint](plan.md#resume-from-the-0240-checkpoint).
+For the current implementation status and what remains before distribution, see the [release plan](plan.md#resume-from-the-0240-checkpoint).
 
 Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
+
+Open **Pack releases** from the Publisher upload list. Use Settings for the pack's Viewer link, then enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. You can view history, roll back, retire, stop retaining an older publication, or preview and confirm cleanup.
+
+For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
+
+| Variable | Value |
+| --- | --- |
+| `BRAHMIN_AUTHENTICODE_P12` | Path to the Authenticode certificate and private key in a PKCS#12 file |
+| `BRAHMIN_AUTHENTICODE_PASSWORD_FILE` | Path to the PKCS#12 password file |
+| `BRAHMIN_AUTHENTICODE_TIMESTAMP_URL` | RFC 3161 timestamp service URL |
+| `BRAHMIN_AUTHENTICODE_CA_FILE` | Optional PEM trust bundle for the code-signing certificate |
+| `BRAHMIN_AUTHENTICODE_TSA_CA_FILE` | Optional PEM trust bundle for the timestamp authority |
+
+The signing target verifies the timestamped EXE before placing it in `target/windows-pack-signed/brahmin-pack-installer.exe`. Keep the Authenticode credentials and private pack signing seed on the publisher machine.
 
 The Publisher and Downloader share a pink two-headed mascot from the sibling B for Brahmin branding repo. The terminal title bars use a compact ANSI badge. At 35 columns by 38 rows or larger, the status area animates the pink brahmin carrying a rider in a cow costume. Smaller terminals use the compact walking animation.
 

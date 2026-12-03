@@ -363,13 +363,26 @@ pub enum ReleaseAction {
     Retire,
     Rollback(u64),
     Forget(u64),
-    Cleanup(bool),
+    Cleanup(CleanupMode),
 }
 
-pub async fn manage(seed_file: &Path, root: &str, pack: &str, action: ReleaseAction) -> Result<()> {
+pub enum CleanupMode {
+    Preview,
+    Trash,
+    #[cfg(feature = "gui")]
+    Reviewed(String),
+}
+
+pub async fn manage(
+    seed_file: &Path,
+    root: &str,
+    pack: &str,
+    action: ReleaseAction,
+    access: &ShareAccess,
+    output: &mut impl io::Write,
+) -> Result<()> {
     let _lock = store::lock_catalog(seed_file)?;
-    let access = ShareAccess::from_env();
-    access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
+    access.validate("Provide the pack's Viewer link in Settings or BRAHMIN_SHARE_URL.")?;
     let mut seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
@@ -393,15 +406,21 @@ pub async fn manage(seed_file: &Path, root: &str, pack: &str, action: ReleaseAct
                     ReleaseState::Available { version, .. } => version,
                     ReleaseState::Unavailable => "unavailable",
                 };
-                println!(
-                    "{}  {label}{}",
+                writeln!(
+                    output,
+                    "{}  {label}{}{}",
                     release.publication,
                     if journal.unretained.contains_key(&release.publication) {
                         " (not retained)"
                     } else {
                         ""
+                    },
+                    if *release == current {
+                        " (current)"
+                    } else {
+                        ""
                     }
-                );
+                )?;
             }
             return Ok(());
         }
@@ -426,20 +445,22 @@ pub async fn manage(seed_file: &Path, root: &str, pack: &str, action: ReleaseAct
                 .entry(publication)
                 .or_insert(epoch_seconds()?);
             store::write_json(&path, &journal, true)?;
-            println!("Publication {publication} is no longer retained.");
+            writeln!(output, "Publication {publication} is no longer retained.")?;
             return Ok(());
         }
-        ReleaseAction::Cleanup(trash) => {
-            return cleanup(
+        ReleaseAction::Cleanup(mode) => {
+            let report = cleanup(
                 &mut backend,
                 requested_root,
                 link,
                 &public_key,
                 &current,
                 &journal,
-                trash,
+                mode,
             )
-            .await;
+            .await?;
+            output.write_all(report.as_bytes())?;
+            return Ok(());
         }
         ReleaseAction::Retire => ReleaseState::Unavailable,
         ReleaseAction::Rollback(publication) => {
@@ -491,7 +512,11 @@ pub async fn manage(seed_file: &Path, root: &str, pack: &str, action: ReleaseAct
             journal.pending.is_none(),
             "a different promotion is pending; retry that operation first"
         );
-        println!("Already current at publication {}.", current.publication);
+        writeln!(
+            output,
+            "Already current at publication {}.",
+            current.publication
+        )?;
         return Ok(());
     }
     let intended = CurrentRelease {
@@ -527,10 +552,11 @@ pub async fn manage(seed_file: &Path, root: &str, pack: &str, action: ReleaseAct
     .await?;
     journal.observe(Some(&intended))?;
     store::write_json(&path, &journal, true)?;
-    println!(
+    writeln!(
+        output,
         "Published release state as publication {}.",
         intended.publication
-    );
+    )?;
     Ok(())
 }
 
@@ -616,8 +642,8 @@ async fn cleanup(
     public_key: &str,
     current: &CurrentRelease,
     journal: &Journal,
-    trash: bool,
-) -> Result<()> {
+    mode: CleanupMode,
+) -> Result<String> {
     ensure!(
         journal.pending.is_none(),
         "resolve the pending publication before cleanup"
@@ -681,14 +707,26 @@ async fn cleanup(
         {
             bytes = bytes.checked_add(*size).context("cleanup size overflow")?;
             candidates.push((entry.path.as_str(), entry.uid.as_str()));
-            println!("{}", entry.path);
         }
     }
-    println!(
-        "{} payloads, {bytes} bytes eligible for cleanup.",
+    candidates.sort_unstable();
+    let mut report = format!("Current publication {}\n", current.publication);
+    for (path, _) in &candidates {
+        report.push_str(path);
+        report.push('\n');
+    }
+    report.push_str(&format!(
+        "{} payloads, {bytes} bytes eligible for cleanup.\n",
         candidates.len()
-    );
-    if trash && !candidates.is_empty() {
+    ));
+    #[cfg(feature = "gui")]
+    if let CleanupMode::Reviewed(preview) = &mode {
+        ensure!(
+            preview == &report,
+            "Cleanup candidates changed. Preview cleanup again."
+        );
+    }
+    if !matches!(mode, CleanupMode::Preview) && !candidates.is_empty() {
         let bytes = download_metadata(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
         let record: SignedRelease = serde_json::from_slice(&bytes)?;
         ensure!(
@@ -696,6 +734,7 @@ async fn cleanup(
             "the current release changed; preview cleanup again"
         );
         backend.trash_public_files(root, link, &candidates).await?;
+        report.push_str(&format!("Moved {} payloads to Trash.\n", candidates.len()));
     }
-    Ok(())
+    Ok(report)
 }
