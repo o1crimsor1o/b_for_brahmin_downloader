@@ -85,7 +85,7 @@ const HELP: &[(&str, &str)] = &[
         "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back (B) to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
     ),
     (
-        "Publish B-for-Brahmin apps",
+        "Publish B for Brahmin apps",
         "Add or update an app on the command line: brahmin-admin app-set <catalog.json> <app-id> --name <name> --version <version> --linux <build> --windows <build>. It hashes the builds into the private catalog. Then reopen the publisher with that catalog and choose Upload & publish. The preview lists app changes, uploads changed builds to apps/<sha256>/, and keeps the old builds until you move them to Trash. brahmin-admin app-unshare removes an app at the next publish.",
     ),
     (
@@ -1502,7 +1502,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     .areas(frame.area());
     frame.render_widget(
         Paragraph::new(presentation::tui_brand(
-            "B-for-Brahmin • Publisher",
+            "B for Brahmin • Publisher",
             banner.width,
         ))
         .style(Style::new().fg(accent)),
@@ -1938,7 +1938,7 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
         height: startup::GUI_LOGO_SIZE as u32,
     };
     eframe::run_native(
-        "B-for-Brahmin Publisher",
+        "B for Brahmin Publisher",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1020.0, 730.0])

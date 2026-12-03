@@ -55,12 +55,12 @@ Help with this pack. Run pack-help to read the same steps in a terminal.
 For the individual-mod catalog, set BRAHMIN_SHARE_URL to the full Viewer link.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
 The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
-Without --mods-dir, the client uses the existing B-for-Brahmin library.
+Without --mods-dir, the client uses the existing B for Brahmin library.
 list marks mods this downloader installed there and those with updates.
 Updating a mod removes the files its new version no longer has.
 uninstall removes a mod's files. Files you changed, and files another
 installed mod also uses, are kept. Uninstall works offline.
-app saves this platform's build of a B-for-Brahmin app in the apps folder:
+app saves this platform's build of a B for Brahmin app in the apps folder:
 --apps-dir, else BRAHMIN_APPS_DIR, else \"B-for-Brahmin apps\" in Downloads.
 When the share can't be reached, list shows the last catalog it loaded.";
 
@@ -225,7 +225,7 @@ async fn run() -> Result<()> {
         use pack_config::Action;
         let action = match (operation.to_str(), extra) {
             (Some("snippet"), []) => Action::Snippet,
-            (Some("preview"), []) => Action::Preview(None),
+            (Some("preview"), []) => Action::Preview,
             (Some("check"), []) => Action::Check,
             (Some("apply"), [hash]) => {
                 Action::Apply(hash.to_str().context("hash must be ASCII")?.to_owned())
@@ -455,7 +455,7 @@ fn take_flag(args: &mut Vec<OsString>, flag: &str) -> Result<Option<PathBuf>> {
 }
 
 fn detected_root() -> Result<PathBuf> {
-    detect_mod_directory()?.context("B-for-Brahmin library was not detected; pass --mods-dir")
+    detect_mod_directory()?.context("B for Brahmin library was not detected; pass --mods-dir")
 }
 
 /// Splits a trailing `--mods-dir <directory>` from the other arguments.

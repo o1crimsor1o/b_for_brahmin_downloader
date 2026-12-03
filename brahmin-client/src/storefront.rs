@@ -12,6 +12,7 @@ pub enum Storefront {
 }
 
 impl Storefront {
+    #[cfg(feature = "gui")]
     pub fn label(self) -> &'static str {
         match self {
             Self::Steam => "Steam",
@@ -124,8 +125,10 @@ fn gaming_root(drive: &Path) -> Option<PathBuf> {
     }
     let path = String::from_utf16(
         &bytes[8..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .take_while(|value| *value != 0)
             .collect::<Vec<_>>(),
     )

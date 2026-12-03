@@ -130,8 +130,8 @@ impl Installer {
 
     fn get_preview(&self) -> Result<pack_config::Preview> {
         let (sender, receiver) = mpsc::channel();
-        self.perform(pack_install::Action::Config(pack_config::Action::Preview(
-            Some(sender),
+        self.perform(pack_install::Action::Config(pack_config::Action::Review(
+            sender,
         )))?;
         Ok(receiver.recv()?)
     }

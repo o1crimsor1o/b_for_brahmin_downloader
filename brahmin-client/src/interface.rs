@@ -173,7 +173,7 @@ impl Browser {
                 .as_deref()
                 .map_or_else(String::new, |path| path.display().to_string()),
             "Mods directory",
-            "Choose an existing B-for-Brahmin mod library or another download directory. You can leave it blank to browse the catalog.",
+            "Choose an existing B for Brahmin mod library or another download directory. You can leave it blank to browse the catalog.",
         ))
     }
 

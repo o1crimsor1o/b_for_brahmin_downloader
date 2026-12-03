@@ -255,7 +255,7 @@ Proton Drive Trash.
 ## Select, generate, and publish
 
 Run `brahmin-admin-gui` or `brahmin-admin-tui` to open the publisher. It uses
-`admin_catalog.json` in the working directory and the detected B-for-Brahmin
+`admin_catalog.json` in the working directory and the detected B for Brahmin
 library. If library detection finds no configured library, it uses the working
 directory. Pass both paths to override the defaults. The catalog is created when
 a selection or mod is first saved.
@@ -328,7 +328,7 @@ update removes the files the new version no longer has, and they can uninstall
 mods you stop sharing. Files published before 0.19.0 stay at
 `mods/<filename>` until their content changes.
 
-## Publish B-for-Brahmin apps
+## Publish B for Brahmin apps
 
 Add or update an app in the private catalog with `app-set`. It hashes each
 build and records its absolute path:

@@ -160,7 +160,7 @@ itself. Each mod still gets its own disk-space check.
 
 ### Apps
 
-The **Apps** tab (**Tab** in the TUI) lists the B-for-Brahmin apps the
+The **Apps** tab (**Tab** in the TUI) lists the B for Brahmin apps the
 publisher shares. **Save selected app** (**Enter**) downloads this platform's
 build, verifies its SHA-256, makes it executable on Linux, and saves it in the
 apps folder: `--apps-dir`, else `BRAHMIN_APPS_DIR`, else `B-for-Brahmin apps`

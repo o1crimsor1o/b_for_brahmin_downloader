@@ -85,7 +85,7 @@ On the CLI, --preset adds or updates a preset in saved load order.
 Import previews changes by default. Add --apply to save.
 Backup and restore use the authenticated Proton Drive CLI.
 
-app-set adds or updates a B-for-Brahmin family app and hashes its builds.
+app-set adds or updates a B for Brahmin family app and hashes its builds.
 The next publish uploads changed builds to apps/<sha256>/ and lists the app
 in the public catalog. app-unshare removes it at the next publish.
 The default private archive is /my-files/Fallout76_Private_Archive.";

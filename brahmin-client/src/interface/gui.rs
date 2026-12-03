@@ -19,7 +19,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
         height: startup::GUI_LOGO_SIZE as u32,
     };
     eframe::run_native(
-        "B-for-Brahmin Downloader",
+        "B for Brahmin Downloader",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([780.0, 560.0])

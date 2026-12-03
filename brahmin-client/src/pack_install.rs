@@ -721,10 +721,10 @@ fn reconcile(
         }
         let file = new.or(old).expect("a change has a file");
         let path = target(roots, file, false)?;
-        if let Some(new) = new {
-            if matches(&path, new)? {
-                continue;
-            }
+        if let Some(new) = new
+            && matches(&path, new)?
+        {
+            continue;
         }
         let exists = existing_regular_file(&path)?;
         if exists {

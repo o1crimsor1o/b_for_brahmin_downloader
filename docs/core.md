@@ -32,7 +32,7 @@ uses it to verify the temporary output before saving to the requested path.
 records by stable ID. The publisher copies list labels and eligible mod IDs
 into the public presets. List descriptions and maintainer notes stay private.
 
-`BrahminExport::preview_import` accepts a version 1 B-for-Brahmin export, the
+`BrahminExport::preview_import` accepts a version 1 B for Brahmin export, the
 current private catalog, and an optional local override for the export's mods
 root. It returns a candidate catalog plus added, updated, and unchanged mod IDs,
 missing files, filtered Bethesda archives, and filename-based match suggestions.
@@ -79,21 +79,21 @@ builds; `InstalledApps::state` compares one with the published build for a
 `detection` also provides `default_apps_directory` and
 `downloader_cache_directory`.
 
-The private catalog's `apps` map holds B-for-Brahmin family apps: name,
+The private catalog's `apps` map holds B for Brahmin family apps: name,
 version, optional `https` URL, whether it is shared, and one build per
 platform with its canonical local path, SHA-256, and size. Once it has an
 entry, it decides the published `apps`; a catalog without apps keeps the
 previously published list.
 
 `detection::detect_mod_directory` uses the same platform data directory as
-B-for-Brahmin. It reads `state.json` for the configured `library_dir` and
+B for Brahmin. It reads `state.json` for the configured `library_dir` and
 defaults to `f76manager-mods` beside the state file. A missing state file
 returns no detected installation. Read and parse errors remain visible to
 the caller.
 
 ## Startup assets
 
-The shared WebView component and B-for-Brahmin theme palettes are in
+The shared WebView component and B for Brahmin theme palettes are in
 `brahmin-core/assets` and embedded in `startup::COMPONENT_JS` and
 `startup::THEMES_CSS`. The assets are self-contained.
 
@@ -105,8 +105,9 @@ supports reduced motion and lets users continue once startup is ready.
 Mount a fresh element for each cold launch. Tray restore should reuse the
 existing main screen.
 
-The B-for-Brahmin logo comes from the original project's bundled terminal
-artwork. The Rust startup module exposes the original RGBA image.
+The window icon and title-band logo are the shared family badge exported by
+`b_for_brahmin_branding`. `startup::GUI_LOGO_RGBA` embeds it as a 256×256
+RGBA image.
 
 ## Brahmin family look
 
@@ -132,7 +133,7 @@ the palette there first.
 
 The optional `gui` and `tui` features expose the shared `presentation`
 module. It renders the full-width status bar with the eight-frame walking
-sprite reused from the B-for-Brahmin mod manager. Each app supplies its
+sprite reused from the B for Brahmin mod manager. Each app supplies its
 current status and catalog details. The shared About view supplies build
 identity, resident memory from Linux or Windows, and project credits.
 The core build script captures the target triple, Cargo build profile, Rust

@@ -37,7 +37,7 @@ struct ReviewChanges {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reviewed {
-    Incremental(PublishReview),
+    Incremental(Box<PublishReview>),
     Manifest(PackManifest),
 }
 
@@ -760,6 +760,116 @@ pub async fn manage(
     Ok(())
 }
 
+fn epoch_seconds() -> Result<u64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs())
+}
+
+async fn cleanup(
+    backend: &mut CliBackend,
+    root: &str,
+    link: &str,
+    public_key: &str,
+    current: &CurrentRelease,
+    journal: &Journal,
+    mode: CleanupMode,
+) -> Result<String> {
+    ensure!(
+        journal.pending.is_none(),
+        "resolve the pending publication before cleanup"
+    );
+    ensure!(
+        journal.history.last() == Some(current)
+            && journal
+                .history
+                .iter()
+                .enumerate()
+                .all(|(index, record)| record.publication == index as u64 + 1),
+        "release history is incomplete; cleanup cannot determine which files are safe"
+    );
+
+    let mut objects = BTreeMap::<String, (u64, Option<u64>)>::new();
+    for release in &journal.history {
+        let ReleaseState::Available {
+            manifest_path,
+            manifest_sha256,
+            version,
+            ..
+        } = &release.state
+        else {
+            continue;
+        };
+        let bytes = download_metadata(backend, link, manifest_path, 16 * 1024 * 1024).await?;
+        let (hash, _) = hash_reader(bytes.as_slice())?;
+        ensure!(
+            hash.eq_ignore_ascii_case(manifest_sha256),
+            "release manifest hash mismatch"
+        );
+        let manifest: PackManifest = serde_json::from_slice(&bytes)?;
+        manifest.validate()?;
+        ensure!(
+            manifest.pack_id == current.pack_id && manifest.version == *version,
+            "release manifest identity mismatch"
+        );
+        let unretained = if release == current {
+            None
+        } else {
+            journal.unretained.get(&release.publication).copied()
+        };
+        for file in &manifest.files {
+            let entry = objects
+                .entry(file.payload_path())
+                .or_insert((file.size_bytes, unretained));
+            ensure!(
+                entry.0 == file.size_bytes,
+                "release history contains conflicting payload sizes"
+            );
+            entry.1 = entry.1.zip(unretained).map(|(old, new)| old.max(new));
+        }
+    }
+    let cutoff = epoch_seconds()?.saturating_sub(7 * 24 * 60 * 60);
+    let entries = backend.list_shared_folder(link).await?;
+    let mut candidates = Vec::new();
+    let mut bytes = 0u64;
+    for entry in &entries {
+        if let Some((size, Some(unretained))) = objects.get(&entry.path)
+            && *unretained <= cutoff
+        {
+            bytes = bytes.checked_add(*size).context("cleanup size overflow")?;
+            candidates.push((entry.path.as_str(), entry.uid.as_str()));
+        }
+    }
+    candidates.sort_unstable();
+    let mut report = format!("Current publication {}\n", current.publication);
+    for (path, _) in &candidates {
+        report.push_str(path);
+        report.push('\n');
+    }
+    report.push_str(&format!(
+        "{} payloads, {bytes} bytes eligible for cleanup.\n",
+        candidates.len()
+    ));
+    #[cfg(feature = "gui")]
+    if let CleanupMode::Reviewed(preview) = &mode {
+        ensure!(
+            preview == &report,
+            "Cleanup candidates changed. Preview cleanup again."
+        );
+    }
+    if !matches!(mode, CleanupMode::Preview) && !candidates.is_empty() {
+        let bytes = download_metadata(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
+        let record: SignedRelease = serde_json::from_slice(&bytes)?;
+        ensure!(
+            record.verify_with_hex_key(public_key, &current.pack_id, Some(current))? == *current,
+            "the current release changed; preview cleanup again"
+        );
+        backend.trash_public_files(root, link, &candidates).await?;
+        report.push_str(&format!("Moved {} payloads to Trash.\n", candidates.len()));
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,114 +993,4 @@ mod tests {
         assert_eq!(journal.history, vec![intended]);
         Ok(())
     }
-}
-
-fn epoch_seconds() -> Result<u64> {
-    Ok(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs())
-}
-
-async fn cleanup(
-    backend: &mut CliBackend,
-    root: &str,
-    link: &str,
-    public_key: &str,
-    current: &CurrentRelease,
-    journal: &Journal,
-    mode: CleanupMode,
-) -> Result<String> {
-    ensure!(
-        journal.pending.is_none(),
-        "resolve the pending publication before cleanup"
-    );
-    ensure!(
-        journal.history.last() == Some(current)
-            && journal
-                .history
-                .iter()
-                .enumerate()
-                .all(|(index, record)| record.publication == index as u64 + 1),
-        "release history is incomplete; cleanup cannot determine which files are safe"
-    );
-
-    let mut objects = BTreeMap::<String, (u64, Option<u64>)>::new();
-    for release in &journal.history {
-        let ReleaseState::Available {
-            manifest_path,
-            manifest_sha256,
-            version,
-            ..
-        } = &release.state
-        else {
-            continue;
-        };
-        let bytes = download_metadata(backend, link, manifest_path, 16 * 1024 * 1024).await?;
-        let (hash, _) = hash_reader(bytes.as_slice())?;
-        ensure!(
-            hash.eq_ignore_ascii_case(manifest_sha256),
-            "release manifest hash mismatch"
-        );
-        let manifest: PackManifest = serde_json::from_slice(&bytes)?;
-        manifest.validate()?;
-        ensure!(
-            manifest.pack_id == current.pack_id && manifest.version == *version,
-            "release manifest identity mismatch"
-        );
-        let unretained = if release == current {
-            None
-        } else {
-            journal.unretained.get(&release.publication).copied()
-        };
-        for file in &manifest.files {
-            let entry = objects
-                .entry(file.payload_path())
-                .or_insert((file.size_bytes, unretained));
-            ensure!(
-                entry.0 == file.size_bytes,
-                "release history contains conflicting payload sizes"
-            );
-            entry.1 = entry.1.zip(unretained).map(|(old, new)| old.max(new));
-        }
-    }
-    let cutoff = epoch_seconds()?.saturating_sub(7 * 24 * 60 * 60);
-    let entries = backend.list_shared_folder(link).await?;
-    let mut candidates = Vec::new();
-    let mut bytes = 0u64;
-    for entry in &entries {
-        if let Some((size, Some(unretained))) = objects.get(&entry.path)
-            && *unretained <= cutoff
-        {
-            bytes = bytes.checked_add(*size).context("cleanup size overflow")?;
-            candidates.push((entry.path.as_str(), entry.uid.as_str()));
-        }
-    }
-    candidates.sort_unstable();
-    let mut report = format!("Current publication {}\n", current.publication);
-    for (path, _) in &candidates {
-        report.push_str(path);
-        report.push('\n');
-    }
-    report.push_str(&format!(
-        "{} payloads, {bytes} bytes eligible for cleanup.\n",
-        candidates.len()
-    ));
-    #[cfg(feature = "gui")]
-    if let CleanupMode::Reviewed(preview) = &mode {
-        ensure!(
-            preview == &report,
-            "Cleanup candidates changed. Preview cleanup again."
-        );
-    }
-    if !matches!(mode, CleanupMode::Preview) && !candidates.is_empty() {
-        let bytes = download_metadata(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
-        let record: SignedRelease = serde_json::from_slice(&bytes)?;
-        ensure!(
-            record.verify_with_hex_key(public_key, &current.pack_id, Some(current))? == *current,
-            "the current release changed; preview cleanup again"
-        );
-        backend.trash_public_files(root, link, &candidates).await?;
-        report.push_str(&format!("Moved {} payloads to Trash.\n", candidates.len()));
-    }
-    Ok(report)
 }

@@ -1,6 +1,6 @@
-# B-for-Brahmin Downloader
+# B for Brahmin Downloader
 
-Current workspace version **0.30.1**.
+Current workspace version **0.30.3**.
 
 **Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
@@ -48,7 +48,7 @@ The Publisher and Downloader share a pink two-headed mascot from the sibling B f
 
 ## Publish and browse presets
 
-To publish a saved B-for-Brahmin profile, export it from Profiles in the mod
+To publish a saved B for Brahmin profile, export it from Profiles in the mod
 manager. In the publisher, choose **Import profile…** (**X** in the TUI) to
 preview the enabled mods in saved order and apply them as a downloader preset.
 [Profile import guide](docs/publisher.md#import-a-saved-profile)
@@ -99,12 +99,12 @@ files another installed mod uses, are always kept.
 Queue several mods with **Add to queue** (**Space**) or **Queue missing and
 outdated** (**A**), then **Download queue** (**D**) installs them one after
 another. The queue is saved in the mods directory. The **Apps** tab (**Tab**)
-saves this platform's build of each shared B-for-Brahmin app into
+saves this platform's build of each shared B for Brahmin app into
 `B-for-Brahmin apps` in Downloads (`--apps-dir` or `BRAHMIN_APPS_DIR` to
 change it). The downloader shows the last catalog it loaded at startup, and
 offline. [Queue, apps, and saved catalog](docs/downloader.md#download-queue)
 
-To share B-for-Brahmin apps, add their Linux and Windows builds with
+To share B for Brahmin apps, add their Linux and Windows builds with
 `brahmin-admin app-set`, then publish. Changed builds upload to
 `apps/<sha256>/` and appear in the public catalog's `apps` list.
 [Publish apps](docs/publisher.md#publish-b-for-brahmin-apps)

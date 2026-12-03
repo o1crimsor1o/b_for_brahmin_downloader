@@ -188,7 +188,7 @@ pub fn gui_brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, role: &str) {
             ui.horizontal(|ui| {
                 ui.image((logo.id(), egui::vec2(42.0, 42.0)));
                 ui.label(
-                    egui::RichText::new("B-FOR-BRAHMIN")
+                    egui::RichText::new("B FOR BRAHMIN")
                         .size(28.0)
                         .strong()
                         .color(color32(TEXT)),
@@ -297,7 +297,7 @@ pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
         });
         ui.separator();
         ui.hyperlink_to("Project repository", REPOSITORY);
-        ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
+        ui.hyperlink_to("B for Brahmin mod manager", FAMILY);
         ui.label("MIT License · o1CRiMSON1o");
     });
 }
@@ -448,7 +448,9 @@ pub fn tui_brand(title: &str, width: u16) -> Vec<ratatui::text::Line<'static>> {
         _ => None,
     };
     let rows: Vec<_> = ART.lines().map(str::as_bytes).collect();
-    rows.chunks_exact(2)
+    rows.as_chunks::<2>()
+        .0
+        .iter()
         .enumerate()
         .map(|(row, pair)| {
             let mut spans: Vec<_> = pair[0]
@@ -502,7 +504,9 @@ fn terminal_rider(offset: usize, left: bool) -> Vec<ratatui::text::Line<'static>
         _ => None,
     };
     let rows: Vec<_> = ART.lines().map(str::as_bytes).collect();
-    rows.chunks_exact(2)
+    rows.as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let mut spans = vec![Span::raw(" ".repeat(offset))];
             spans.extend((0..TERMINAL_RIDER_WIDTH).map(|column| {

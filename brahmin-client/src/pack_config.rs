@@ -1,18 +1,24 @@
 use anyhow::{Result, ensure};
 use brahmin_core::pack::ArchiveLists;
 
-use std::{fs, io::Read, path::Path, sync::mpsc::Sender};
+#[cfg(any(feature = "gui", test))]
+use std::sync::mpsc::Sender;
+use std::{fs, io::Read, path::Path};
 
 use crate::download::{existing_regular_file, write_json};
 use brahmin_core::integrity::hash_reader;
 
 pub enum Action {
     Snippet,
-    Preview(Option<Sender<Preview>>),
+    /// Prints the merged INI and the token `Apply` expects.
+    Preview,
+    #[cfg(any(feature = "gui", test))]
+    Review(Sender<Preview>),
     Apply(String),
     Check,
 }
 
+#[cfg(any(feature = "gui", test))]
 pub struct Preview {
     pub original_hash: String,
     pub text: String,
@@ -47,11 +53,12 @@ pub fn run(
             .chain(preview.as_bytes()),
     )?;
     match action {
-        Action::Preview(Some(sender)) => sender.send(Preview {
+        #[cfg(any(feature = "gui", test))]
+        Action::Review(sender) => sender.send(Preview {
             original_hash: hash,
             text: preview,
         })?,
-        Action::Preview(None) => {
+        Action::Preview => {
             eprintln!("Reviewed config token: {hash}");
             print!("{preview}");
         }
@@ -243,11 +250,12 @@ mod tests {
                 "Fallout76Custom.ini",
                 &prior,
                 Some(&next),
-                Action::Preview(Some(sender)),
+                Action::Review(sender),
             )?;
             Ok(receiver.recv()?)
         };
         let stale = preview()?;
+        assert!(stale.text.contains("sResourceIndexFileList=Pack.ba2"));
         fs::write(&ini, "[General]\nSetting=2\n")?;
         assert!(
             run(

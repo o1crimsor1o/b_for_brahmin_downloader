@@ -43,7 +43,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                 ])
                 .areas(frame.area());
                 let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
-                let logo = presentation::tui_brand("B-for-Brahmin • Downloader", banner.width);
+                let logo = presentation::tui_brand("B for Brahmin • Downloader", banner.width);
                 frame.render_widget(Paragraph::new(logo).style(Style::new().fg(accent)), banner);
                 let activity = if browser.status.is_empty() {
                     "Ready"
