@@ -44,26 +44,17 @@ pub struct PackManifest {
     /// Game destinations owned by each mod, including shared dependencies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mod_files: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub xscal: Vec<XscalBundle>,
+    #[serde(
+        default,
+        rename = "xscal",
+        skip_serializing,
+        deserialize_with = "discard_xscal"
+    )]
+    pub legacy_xscal: (),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct XscalBundle {
-    pub name: String,
-    pub consumers: Vec<String>,
-    pub tested_versions: String,
-    pub files: Vec<String>,
-    pub builds: Vec<XscalBuild>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct XscalBuild {
-    pub storefront: String,
-    pub executable_version: String,
-    pub address_library: String,
+fn discard_xscal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(drop)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,50 +101,10 @@ impl PackManifest {
             file.root != InstallRoot::Game || !skipped.contains(&file.destination.to_uppercase())
         });
         self.retain_mod_files(|path| !skipped.contains(&path.to_uppercase()));
-        self.xscal.retain(|bundle| {
-            bundle
-                .files
-                .iter()
-                .any(|path| !skipped.contains(&path.to_uppercase()))
-        });
         let keep_archive =
             |name: &String| !skipped.contains(&format!("DATA/{}", name.to_uppercase()));
         self.archives.archive2.retain(keep_archive);
         self.archives.index.retain(keep_archive);
-        self.validate()?;
-        Ok(self)
-    }
-
-    pub fn resolve_xscal(mut self, storefront: &str, version: &str) -> Result<Self> {
-        self.validate()?;
-        let mut libraries = BTreeSet::new();
-        let mut matched = BTreeSet::new();
-        for bundle in &mut self.xscal {
-            let build = bundle.builds.iter().find(|build|
-                build.storefront == storefront && build.executable_version == version)
-                .ok_or_else(|| anyhow::anyhow!(
-                    "xScal bundle {} has no match for {storefront} {version}. Affected mods: {}. The installed pack was left alone.",
-                    bundle.name, bundle.consumers.join(", ")
-                ))?;
-            libraries.extend(
-                bundle
-                    .builds
-                    .iter()
-                    .map(|build| build.address_library.to_uppercase()),
-            );
-            matched.insert(build.address_library.to_uppercase());
-            bundle.builds = vec![build.clone()];
-        }
-        let keep_library = |path: &str| {
-            let path = path.to_uppercase();
-            !libraries.contains(&path) || matched.contains(&path)
-        };
-        for bundle in &mut self.xscal {
-            bundle.files.retain(|path| keep_library(path));
-        }
-        self.files
-            .retain(|file| file.root != InstallRoot::Game || keep_library(&file.destination));
-        self.retain_mod_files(keep_library);
         self.validate()?;
         Ok(self)
     }
@@ -163,25 +114,6 @@ impl PackManifest {
             paths.retain(|path| keep(path));
             !paths.is_empty()
         });
-    }
-
-    pub fn validate_xscal_coverage(&self) -> Result<()> {
-        for file in &self.files {
-            if file.root == InstallRoot::Game
-                && (file.destination.eq_ignore_ascii_case("xscal.ini")
-                    || file.destination.to_uppercase().starts_with("DATA/XSCAL/"))
-            {
-                ensure!(
-                    self.xscal.iter().any(|bundle| bundle
-                        .files
-                        .iter()
-                        .any(|path| path.eq_ignore_ascii_case(&file.destination))),
-                    "xScal file requires compatibility metadata: {}",
-                    file.destination
-                );
-            }
-        }
-        Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -219,46 +151,6 @@ impl PackManifest {
                 ensure!(
                     game_files.contains(&path),
                     "NSFW mod must reference an existing game file: {name}"
-                );
-            }
-        }
-        for bundle in &self.xscal {
-            ensure!(
-                !bundle.name.trim().is_empty()
-                    && !bundle.tested_versions.trim().is_empty()
-                    && !bundle.files.is_empty()
-                    && !bundle.builds.is_empty(),
-                "incomplete xScal bundle"
-            );
-            for path in &bundle.files {
-                ensure!(
-                    game_files.contains(&path.to_uppercase()),
-                    "xScal bundle references a missing file: {path}"
-                );
-            }
-            let mut versions = BTreeSet::new();
-            for build in &bundle.builds {
-                ensure!(
-                    matches!(build.storefront.as_str(), "steam" | "xbox")
-                        && build.executable_version.split('.').count() == 4
-                        && build
-                            .executable_version
-                            .split('.')
-                            .all(|part| part.parse::<u16>().is_ok())
-                        && versions.insert((&build.storefront, &build.executable_version)),
-                    "invalid or duplicate xScal build in {}",
-                    bundle.name
-                );
-                ensure!(
-                    build
-                        .address_library
-                        .to_uppercase()
-                        .starts_with("DATA/XSCAL/ADDRESSLIBRARY/")
-                        && bundle
-                            .files
-                            .iter()
-                            .any(|file| file.eq_ignore_ascii_case(&build.address_library)),
-                    "xScal library must be a file in the bundle's address-library directory"
                 );
             }
         }
@@ -346,7 +238,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_only_the_library_for_the_selected_storefront_and_build() -> Result<()> {
+    fn keeps_all_address_libraries_from_a_legacy_manifest() -> Result<()> {
         let steam = "Data/XSCAL/AddressLibrary/steam.bin";
         let xbox = "Data/XSCAL/AddressLibrary/xbox.bin";
         let manifest = PackManifest {
@@ -371,38 +263,21 @@ mod tests {
                     size_bytes: 1,
                 })
                 .collect(),
-            xscal: vec![XscalBundle {
-                name: "xScal".into(),
-                consumers: vec!["Test mod".into()],
-                tested_versions: "test loader and plugin".into(),
-                files: ["dxgi.dll", steam, xbox]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
-                builds: [("steam", steam), ("xbox", xbox)]
-                    .into_iter()
-                    .map(|(storefront, path)| XscalBuild {
-                        storefront: storefront.into(),
-                        executable_version: "1.2.3.4".into(),
-                        address_library: path.into(),
-                    })
-                    .collect(),
-            }],
+            legacy_xscal: (),
         };
-        manifest.validate_xscal_coverage()?;
-        assert!(manifest.clone().resolve_xscal("xbox", "1.2.3.5").is_err());
-        let selected = manifest.resolve_xscal("xbox", "1.2.3.4")?;
-        assert_eq!(selected.mod_files["First"], ["dxgi.dll", xbox]);
-        assert_eq!(selected.mod_files["Second"], ["dxgi.dll"]);
-        assert_eq!(selected.xscal[0].builds.len(), 1);
-        assert_eq!(selected.xscal[0].builds[0].address_library, xbox);
+        let mut wire = serde_json::to_value(&manifest)?;
+        wire["xscal"] = serde_json::json!([{"builds": [{"executable_version": "1.2.3.4"}]}]);
+        let legacy: PackManifest = serde_json::from_value(wire)?;
+        let selected = legacy.select(&BTreeSet::new())?;
+        assert_eq!(selected, manifest);
+        assert!(serde_json::to_value(&selected)?.get("xscal").is_none());
         assert_eq!(
             selected
                 .files
                 .iter()
                 .map(|file| file.destination.as_str())
                 .collect::<Vec<_>>(),
-            ["dxgi.dll", xbox]
+            ["dxgi.dll", steam, xbox]
         );
         Ok(())
     }

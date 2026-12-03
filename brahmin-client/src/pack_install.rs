@@ -135,7 +135,6 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
                 "a different pack is already installed"
             );
             if record.current.as_ref() == Some(manifest) {
-                check_xscal_libraries(manifest, &game, &store)?;
                 return Ok(());
             }
             let missing = bytes_required(manifest.files.iter().filter_map(|file| {
@@ -172,7 +171,6 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
                     copy_verified(&cache.join(&file.sha256), &staged, file)?;
                 }
             }
-            check_xscal_libraries(manifest, &game, &store)?;
             Some(manifest.clone())
         }
         Action::Undo => {
@@ -234,42 +232,6 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
     }
     record.undo = std::mem::replace(&mut record.current, next);
     save(&record_path, &record)
-}
-
-fn check_xscal_libraries(manifest: &PackManifest, game: &Path, store: &Path) -> Result<()> {
-    if manifest.xscal.is_empty() {
-        return Ok(());
-    }
-    let executable = crate::storefront::executable_identity(game)?;
-    for build in manifest.xscal.iter().flat_map(|bundle| &bundle.builds) {
-        let library = manifest
-            .files
-            .iter()
-            .find(|file| {
-                file.root == InstallRoot::Game
-                    && file
-                        .destination
-                        .eq_ignore_ascii_case(&build.address_library)
-            })
-            .context("missing selected xScal address library")?;
-        let path = store.join(&library.sha256);
-        ensure!(
-            matches(&path, library)?,
-            "invalid staged xScal address library"
-        );
-        let identity = brahmin_core::xscal::validate_library(
-            File::open(path)?,
-            &build.storefront,
-            &build.executable_version,
-        )
-        .with_context(|| format!("reading {}", library.destination))?;
-        ensure!(
-            identity == executable,
-            "{} does not match the selected Fallout 76 executable",
-            library.destination
-        );
-    }
-    Ok(())
 }
 
 pub(crate) fn bytes_required(sizes: impl IntoIterator<Item = Result<u64>>) -> Result<u64> {
@@ -471,7 +433,7 @@ mod tests {
                 archives: Default::default(),
                 nsfw_mods: Default::default(),
                 mod_files: Default::default(),
-                xscal: Vec::new(),
+                legacy_xscal: (),
                 files: vec![PackFile {
                     root: InstallRoot::Game,
                     destination: "Data/fixture.ba2".into(),

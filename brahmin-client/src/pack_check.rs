@@ -94,12 +94,9 @@ pub async fn run(
                 return Ok(());
             }
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
-            let manifest = if let Some((game, _)) = install {
+            if install.is_some() {
                 crate::pack_install::check_game_closed()?;
-                crate::storefront::resolve_dependencies(manifest, game)?
-            } else {
-                manifest
-            };
+            }
             if let Some(cache) = cache {
                 stage_payloads(&backend, &access.link, &manifest, cache).await?;
                 if let Some((game, documents)) = install {

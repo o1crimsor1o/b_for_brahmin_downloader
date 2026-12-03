@@ -17,7 +17,7 @@ The 0.24.0 checkpoint passed 50 workspace tests, including storefront/build-to-l
 
 The local publisher regression simulates a successful remote promotion with a lost response and verifies that recovery retains a single publication. Native Windows running-game and disk-space checks and live Proton release operations remain unverified.
 
-- Test matching, mismatched, and unreadable executable versions on Steam and Xbox, plus address-library metadata that disagrees with the filename. Skip a mod while retaining a dependency another mod still uses. Verify that incompatible updates preserve the installed pack unless removal is confirmed.
+- Verify that the pack delivers all bundled xScal files and that xScal loads the expected library on each storefront. Verify optional mods preserve dependencies shared with standard mods.
 - Test a running game, insufficient space on each affected volume, a player-edited config, and known and unknown ReShade DLLs. Interrupt a DLL move and interrupt after file writes but before finalizing the record. Relaunch to verify recovery, then verify that GUI undo cleans up the correct storefront INI while preserving unrelated entries.
 - Simulate Proton accepting a promotion and losing the response. Verify that retry records one publication. Test rollback, retirement, shared payload retention, the seven-day grace period, and cleanup refusal when history or manifest verification is incomplete.
 
@@ -31,7 +31,7 @@ The local publisher regression simulates a successful remote promotion with a lo
 - Before building the full UI, prove a writable native Steam and Xbox/Game Pass install as a standard user. Use one real-name BA2, one xScal plugin and matching address library, and an INI merge. Publish A on Linux, install with the prototype EXE, publish B, then reopen the same EXE to update on each storefront.
 - Use a disposable Viewer share. Poll while promoting the signed current record after verifying the payloads. Test interrupted publication, stale and tampered records, deliberate rollback with a higher publication number, retirement, altered payloads, an unavailable share, and a minimum installer version mismatch.
 - Verify Mods-list settings persist, shared bundles and both archive lists resolve correctly, changed binaries require review, private files are excluded, and publish retry reuses verified uploads.
-- Test game running, concurrent installs, low disk space, unwritable folders, path escapes, incompatible xScal, ReShade conflicts, interruption during a DLL move, and recovery on relaunch.
+- Test game running, concurrent installs, low disk space, unwritable folders, path escapes, ReShade conflicts, interruption during a DLL move, and recovery on relaunch.
 - Test NSFW off, partial opt-in, opt-out, and updates with new NSFW mods. Verify undo preserves later edits and shared files. Cover redirected Documents, both config choices, intervening INI edits, and config verification.
 - Have one friend on each storefront install and update unaided. Confirm keyboard access and display scaling, clear redacted errors, and successful launch with expected archives and plugins.
 

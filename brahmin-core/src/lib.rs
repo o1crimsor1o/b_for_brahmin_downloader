@@ -12,4 +12,3 @@ pub mod release;
 pub mod share_settings;
 pub mod size;
 pub mod startup;
-pub mod xscal;
