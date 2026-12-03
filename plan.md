@@ -28,7 +28,7 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 - Open to the current pack with **Install Current Pack**, **Update Pack**, or **You're Up to Date**. Detect Steam and Xbox/Game Pass and offer a folder picker. Check build, write access, space for staging and backups, a running game, and concurrent installers before downloading. Use normal user permissions. Explain each blocker and provide a next action. If Proton is unavailable, leave the installed pack usable. If the installer is too old, explain before downloading payloads.
 - Verify the signed record, manifest hash, and selected payload hashes before changing files. Reuse verified downloads and matching local files. Download only missing or changed bytes and apply metadata-only updates without downloading identical payloads. For an updated mod config, compare local bytes with the last installed hash. Back up and replace an unedited copy. Keep a player-edited copy by default and offer to apply the published copy. Treat NSFW choices as install preferences. Keep them off by default, remember surviving choices on updates, leave new NSFW mods unchecked, and require explicit opt-in for NSFW dependencies. Resolve shared bundles once.
 - Limit destinations to validated game and Fallout 76 Documents paths, checking Windows path collisions and symlink or junction escapes. Install archives in Data. Install xScal's dxgi.dll and xscal.ini beside the executable, plugins in Data/XSCAL/Plugins, and the bundled address libraries in Data/XSCAL/AddressLibrary. Filter supplied loadorder.txt to selected plugins while preserving unrelated entries. xScal selects the library for the running game.
-- Install packaged ReShade as d3d11.dll. Offer to move an identified ReShade dxgi.dll only if its destination is free, with confirmation and a backup. Show unknown DLL conflicts before applying. Send clean installs directly to progress and ask before replacements, removals, or known changes to load-order winners.
+- A publisher can include ReShade files at explicit destinations or omit them. The installer treats them as ordinary payloads and reports occupied destinations through its normal file conflict checks.
 - Show stage and byte progress with a Brahmin carrying cargo. Save recovery records and backups before writing. Roll back failures and recover on relaunch before retrying. Track pack ownership for updates, NSFW opt-out, and **Undo Last Install**. Preserve player-edited files and dependencies still needed. Provide **Copy Error Details** with version, storefront, build, failed step, and next action, omitting secrets, usernames, and full paths.
 
 ## Finish or undo the config
@@ -48,15 +48,14 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 
 The publisher CLI journals promotions, supports history, rollback and retirement, and previews or trashes eligible payloads after the seven-day grace period.
 
-Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer preserves edited pack configs by default and can back them up before a reviewed replacement. Continue with confirmed ReShade moves with recovery and live release verification.
+Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer preserves edited pack configs by default and can back them up before a reviewed replacement. ReShade and xScal use the ordinary pack-file workflow. Continue with live release verification.
 
 ## Remaining release work
 
 ### Installer preflight and recovery
 
 - Check both game processes and free space on each affected volume for missing downloads, backups, and temporary replacements. Recheck activity and destinations before writing. Show a clear next action for each blocker.
-- Explain conflicts before applying. Offer to move dxgi.dll to d3d11.dll only if a known ReShade hash identifies it and the destination is free. Preserve unknown DLLs and offer to skip affected mods when possible.
-- Journal replacements and DLL moves before applying them. Recover interrupted work before a new operation. Add **Undo Last Install** to the GUI, preserving later player edits. Offer config cleanup and **Check My Config** against the selected storefront INI.
+- Verify journaled file replacement, interruption recovery, **Undo Last Install**, and **Check My Config** on each native storefront. Verify that config cleanup preserves later player edits and unrelated INI entries.
 
 ### Publisher history, rollback, and cleanup
 
