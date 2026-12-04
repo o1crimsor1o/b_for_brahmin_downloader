@@ -2100,10 +2100,10 @@ impl eframe::App for Desktop {
         }
         match app.view {
             View::ProfileImport => {
-                presentation::gui_heading(ui, "Import profile");
-                ui.label("Choose the JSON file saved by Manager, or enter its path.");
+                presentation::gui_heading(ui, "Import from Manager");
+                ui.label("Choose a saved profile or mod pack draft from Manager.");
                 ui.label(format!("Mods directory: {}", app.root.display()));
-                let label = ui.label("Saved profile JSON file");
+                let label = ui.label("Manager JSON file");
                 if ui
                     .add(
                         presentation::gui_text_input(&mut app.profile_path)
@@ -2116,20 +2116,21 @@ impl eframe::App for Desktop {
                     app.profile_preview = None;
                     app.status.clear();
                 }
+                let mut preview_selected = false;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Back to upload list").clicked() {
                         app.view = View::Upload;
                         app.profile_preview = None;
                     }
-                    if ui.button("Browse for profile…").clicked() {
+                    if ui.button("Browse…").clicked() {
                         if let Some(path) = rfd::FileDialog::new()
-                            .set_title("Choose a Manager profile")
-                            .add_filter("JSON profile", &["json"])
+                            .set_title("Choose a Manager export")
+                            .add_filter("Manager JSON", &["json"])
                             .pick_file()
                         {
                             if let Some(path) = path.to_str() {
                                 app.profile_path = path.to_owned();
-                                app.preview_profile();
+                                preview_selected = true;
                             } else {
                                 app.status = "The profile path must be valid UTF-8.".into();
                             }
@@ -2142,7 +2143,7 @@ impl eframe::App for Desktop {
                         )
                         .clicked()
                     {
-                        app.preview_profile();
+                        preview_selected = true;
                     }
                     if ui
                         .add_enabled(
@@ -2156,6 +2157,20 @@ impl eframe::App for Desktop {
                         app.apply_profile();
                     }
                 });
+                if preview_selected {
+                    let path = PathBuf::from(app.profile_path.trim());
+                    if store::read_json::<serde_json::Value>(&path)
+                        .is_ok_and(|document| profile_import::is_pack_draft(&document))
+                    {
+                        let mut releases = crate::pack_release_gui::PackReleases::new(&app.drive);
+                        releases.open_draft(path);
+                        *pack_releases = Some(releases);
+                        app.view = View::Upload;
+                        app.profile_preview = None;
+                    } else {
+                        app.preview_profile();
+                    }
+                }
                 if let Some(preview) = &app.profile_preview {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for line in &preview.lines {
@@ -2519,7 +2534,7 @@ impl eframe::App for Desktop {
 
         ui.add_enabled_ui(app.task.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Import profile…").clicked() {
+                if ui.button("Import from Manager…").clicked() {
                     *confirm = false;
                     app.open_profile_import();
                 }

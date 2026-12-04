@@ -1,11 +1,17 @@
-use std::{path::PathBuf, process::Command, sync::mpsc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 
 use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
 
-use crate::pack_publish::{self, CleanupMode, ReleaseAction};
+use crate::pack_publish::{self, CleanupMode, PublishReview, ReleaseAction};
 
 #[derive(Default)]
 pub struct PackReleases {
@@ -20,12 +26,17 @@ pub struct PackReleases {
     backup_folder: String,
     signed_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
+    draft: Option<PathBuf>,
+    draft_review: Option<PublishReview>,
+    approved_executables: BTreeSet<String>,
 }
 
 enum TaskReport {
     Release { preview: bool, text: String },
     Signed(PathBuf),
     Backup(String),
+    DraftReview(PublishReview),
+    Published(String),
 }
 
 impl PackReleases {
@@ -38,6 +49,13 @@ impl PackReleases {
             source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| ".".into()),
             ..Self::default()
         }
+    }
+
+    pub fn open_draft(&mut self, path: PathBuf) {
+        self.draft = Some(path);
+        self.draft_review = None;
+        self.approved_executables.clear();
+        self.report.clear();
     }
 
     /// Returns true when the user returns to the upload list.
@@ -58,6 +76,17 @@ impl PackReleases {
                     self.report = report;
                     self.task = None;
                 }
+                Ok(Ok(TaskReport::DraftReview(review))) => {
+                    self.draft_review = Some(review);
+                    self.approved_executables.clear();
+                    self.report.clear();
+                    self.task = None;
+                }
+                Ok(Ok(TaskReport::Published(report))) => {
+                    self.report = report;
+                    self.draft = None;
+                    self.task = None;
+                }
                 Ok(Err(error)) => {
                     self.report = error;
                     self.task = None;
@@ -76,6 +105,9 @@ impl PackReleases {
             }
         }
 
+        if let Some(draft) = self.draft.clone() {
+            return self.show_draft(ui, access, &draft);
+        }
         presentation::gui_heading(ui, "Pack releases");
         let busy = self.task.is_some();
         if ui
@@ -83,6 +115,20 @@ impl PackReleases {
             .clicked()
         {
             return true;
+        }
+
+        if ui
+            .add_enabled(
+                !busy && self.confirm.is_none(),
+                egui::Button::new("Open pack draft…"),
+            )
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Pack draft", &["json"])
+                .pick_file()
+        {
+            self.open_draft(path);
+            return false;
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
@@ -222,6 +268,148 @@ impl PackReleases {
         false
     }
 
+    fn show_draft(&mut self, ui: &mut egui::Ui, access: &ShareAccess, draft: &Path) -> bool {
+        presentation::gui_heading(ui, "Review mod pack");
+        ui.label(draft.display().to_string());
+        let busy = self.task.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            for (label, value) in [
+                ("Public Drive folder", &mut self.root),
+                ("Signing seed file", &mut self.seed),
+            ] {
+                let label = ui.label(label);
+                if ui
+                    .add(presentation::gui_text_input(value))
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    self.draft_review = None;
+                    self.approved_executables.clear();
+                    self.report.clear();
+                }
+            }
+        });
+        let ready = !self.root.trim().is_empty() && !self.seed.trim().is_empty();
+        let can_publish = self.draft_review.as_ref().is_some_and(|review| {
+            !review.changes.no_changes
+                && review.manifest.files.iter().all(|file| {
+                    !executable(&file.destination)
+                        || self.approved_executables.contains(&install_path(file))
+                })
+        });
+        let mut back = false;
+        ui.horizontal_wrapped(|ui| {
+            back = ui
+                .add_enabled(!busy, egui::Button::new("Back to upload list"))
+                .clicked();
+            if ui
+                .add_enabled(!busy && ready, egui::Button::new("Preview pack changes"))
+                .clicked()
+            {
+                self.start_draft(ui, access, draft, None);
+            }
+            if ui
+                .add_enabled(
+                    !busy && can_publish,
+                    egui::Button::new("Publish reviewed pack"),
+                )
+                .clicked()
+                && let Some(review) = self.draft_review.take()
+            {
+                self.start_draft(ui, access, draft, Some(review));
+            }
+        });
+        if !self.report.is_empty() {
+            ui.label(&self.report);
+        }
+        if let Some(review) = &self.draft_review {
+            let changes = &review.changes;
+            if changes.no_changes {
+                ui.strong("No changes to publish.");
+            }
+            ui.label(format!(
+                "{} payloads to upload ({}) · {} reused · {} install paths removed",
+                changes.uploads.len(),
+                brahmin_core::size::format_bytes(changes.upload_bytes),
+                changes.reused.len(),
+                changes.removed.len()
+            ));
+            if changes.staging_bytes > 0 {
+                ui.label(format!(
+                    "Local staging: {}",
+                    brahmin_core::size::format_bytes(changes.staging_bytes)
+                ));
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for file in &changes.removed {
+                    ui.label(format!("Remove on update · {}", install_path(file)));
+                }
+                for file in &review.manifest.files {
+                    let label = install_path(file);
+                    if executable(&file.destination) {
+                        let mut approved = self.approved_executables.contains(&label);
+                        if ui
+                            .checkbox(&mut approved, format!("Approve {label}"))
+                            .changed()
+                        {
+                            if approved {
+                                self.approved_executables.insert(label);
+                            } else {
+                                self.approved_executables.remove(&label);
+                            }
+                        }
+                    } else {
+                        ui.label(label);
+                    }
+                }
+            });
+        }
+        back
+    }
+
+    fn start_draft(
+        &mut self,
+        ui: &egui::Ui,
+        access: &ShareAccess,
+        draft: &Path,
+        review: Option<PublishReview>,
+    ) {
+        let draft = draft.to_owned();
+        let seed = PathBuf::from(self.seed.trim());
+        let root = self.root.trim().to_owned();
+        let access = access.clone();
+        let ctx = ui.ctx().clone();
+        let (send, receive) = mpsc::channel();
+        self.draft_review = None;
+        self.approved_executables.clear();
+        self.report = if review.is_some() {
+            "Publishing pack…".into()
+        } else {
+            "Checking local files and the current Proton release…".into()
+        };
+        self.task = Some(receive);
+        std::thread::spawn(move || {
+            let result = (|| -> Result<TaskReport> {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                match review {
+                    Some(review) => runtime
+                        .block_on(pack_publish::publish_review(
+                            &draft, review, &seed, &root, &access,
+                        ))
+                        .map(TaskReport::Published),
+                    None => runtime
+                        .block_on(pack_publish::prepare_review(&draft, &seed, &root, &access))
+                        .map(TaskReport::DraftReview),
+                }
+            })()
+            .map_err(|error| access.redact(&format!("{error:#}")));
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
+    }
+
     fn start(&mut self, ui: &egui::Ui, access: &ShareAccess, action: ReleaseAction) {
         let pack = self.pack.trim().to_owned();
         let root = self.root.trim().to_owned();
@@ -352,4 +540,25 @@ impl PackReleases {
             ctx.request_repaint();
         });
     }
+}
+
+fn install_path(file: &brahmin_core::pack::PackFile) -> String {
+    use brahmin_core::pack::InstallRoot;
+
+    let root = match file.root {
+        InstallRoot::Game => "game",
+        InstallRoot::Documents => "documents",
+    };
+    format!("{root}/{}", file.destination)
+}
+
+fn executable(destination: &str) -> bool {
+    Path::new(destination)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["dll", "exe", "asi", "com", "bat", "cmd", "ps1"]
+                .iter()
+                .any(|kind| extension.eq_ignore_ascii_case(kind))
+        })
 }

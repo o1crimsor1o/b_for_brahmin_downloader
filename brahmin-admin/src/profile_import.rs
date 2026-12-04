@@ -12,12 +12,16 @@ pub struct Proposal {
     pub lines: Vec<String>,
 }
 
+pub(crate) fn is_pack_draft(document: &serde_json::Value) -> bool {
+    document.get("pack_id").is_some() && document.get("files").is_some()
+}
+
 impl Proposal {
     pub fn read(catalog_path: &Path, export_path: &Path, root: &Path) -> Result<Self> {
         let document: serde_json::Value =
             store::read_json(export_path).context("Read the saved profile JSON file")?;
         ensure!(
-            !(document.get("pack_id").is_some() && document.get("files").is_some()),
+            !is_pack_draft(&document),
             "This JSON is a mod pack draft. To publish the pack, use Manager → Make mod pack → Publish pack. For this screen, export a saved profile from Manager → Profiles → More → Export for Publisher profile import."
         );
         let export: BrahminExport =
@@ -113,11 +117,16 @@ mod tests {
     fn identifies_a_pack_draft_even_with_the_profile_export_filename() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let export = directory.path().join("b_for_brahmin_export.json");
-        std::fs::write(&export, r#"{"pack_id":"fallout76","version":"1","files":[]}"#)?;
+        std::fs::write(
+            &export,
+            r#"{"pack_id":"fallout76","version":"1","files":[]}"#,
+        )?;
         let catalog = directory.path().join("admin_catalog.json");
 
         let result = Proposal::read(&catalog, &export, directory.path());
-        assert!(matches!(result, Err(error) if error.to_string().contains("This JSON is a mod pack draft")));
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("This JSON is a mod pack draft"))
+        );
         assert!(!catalog.exists());
         Ok(())
     }

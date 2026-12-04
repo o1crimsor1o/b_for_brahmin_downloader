@@ -18,20 +18,20 @@ use crate::{drive::CliBackend, pack_manifest, snapshot::VerifiedSnapshot, store}
 
 #[derive(Serialize, Deserialize)]
 pub struct PublishReview {
-    manifest: PackManifest,
-    changes: ReviewChanges,
+    pub(crate) manifest: PackManifest,
+    pub(crate) changes: ReviewChanges,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ReviewChanges {
+pub(crate) struct ReviewChanges {
     previous: Option<CurrentRelease>,
-    uploads: Vec<PackFile>,
-    reused: Vec<PackFile>,
-    removed: Vec<PackFile>,
-    upload_bytes: u64,
-    staging_bytes: u64,
+    pub(crate) uploads: Vec<PackFile>,
+    pub(crate) reused: Vec<PackFile>,
+    pub(crate) removed: Vec<PackFile>,
+    pub(crate) upload_bytes: u64,
+    pub(crate) staging_bytes: u64,
     metadata_only: bool,
-    no_changes: bool,
+    pub(crate) no_changes: bool,
 }
 
 #[derive(Deserialize)]
@@ -187,8 +187,20 @@ impl RemotePack {
 }
 
 pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<()> {
-    let _lock = store::lock_catalog(seed_file)?;
     let access = ShareAccess::from_env();
+    let review = prepare_review(draft_path, seed_file, root, &access).await?;
+    serde_json::to_writer(io::stdout().lock(), &review)?;
+    println!();
+    Ok(())
+}
+
+pub(crate) async fn prepare_review(
+    draft_path: &Path,
+    seed_file: &Path,
+    root: &str,
+    access: &ShareAccess,
+) -> Result<PublishReview> {
+    let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
     let (manifest, _) = pack_manifest::build(draft_path)?;
     let mut seed = crate::read_pack_seed(seed_file)?;
@@ -201,9 +213,7 @@ pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<(
     let (state, _) = release_state(&normalized)?;
     let changes = remote.changes(&backend, link, &normalized, &state).await?;
     check_staging_space(changes.staging_bytes)?;
-    serde_json::to_writer(io::stdout().lock(), &PublishReview { manifest, changes })?;
-    println!();
-    Ok(())
+    Ok(PublishReview { manifest, changes })
 }
 
 pub async fn run(
@@ -212,10 +222,42 @@ pub async fn run(
     seed_file: &Path,
     root: &str,
 ) -> Result<()> {
-    let _lock = store::lock_catalog(seed_file)?;
     let access = ShareAccess::from_env();
-    access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
-    let reviewed: Reviewed = store::read_json(reviewed_path)?;
+    let reviewed = store::read_json(reviewed_path)?;
+    println!(
+        "{}",
+        publish(draft_path, reviewed, seed_file, root, &access).await?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "gui")]
+pub(crate) async fn publish_review(
+    draft_path: &Path,
+    review: PublishReview,
+    seed_file: &Path,
+    root: &str,
+    access: &ShareAccess,
+) -> Result<String> {
+    publish(
+        draft_path,
+        Reviewed::Incremental(Box::new(review)),
+        seed_file,
+        root,
+        access,
+    )
+    .await
+}
+
+async fn publish(
+    draft_path: &Path,
+    reviewed: Reviewed,
+    seed_file: &Path,
+    root: &str,
+    access: &ShareAccess,
+) -> Result<String> {
+    let _lock = store::lock_catalog(seed_file)?;
+    access.validate("Set the pack's Viewer link in Publisher settings.")?;
     let (manifest, draft) = pack_manifest::build(draft_path)?;
     let (approved, approved_changes) = match &reviewed {
         Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
@@ -321,16 +363,14 @@ pub async fn run(
         );
     }
     if unchanged {
-        if let Some(message) = crate::pack_recovery::after_release(
+        let message = format!("Publication {publication} is already current.");
+        return Ok(release_report(
+            message,
             seed_file,
             &manifest.pack_id,
             requested_root,
-            &access,
-        ) {
-            println!("{message}");
-        }
-        println!("Publication {publication} is already current.");
-        return Ok(());
+            access,
+        ));
     }
     journal.pending = Some(Pending {
         expected: previous.clone(),
@@ -349,16 +389,30 @@ pub async fn run(
     .await?;
     journal.observe(Some(&release))?;
     store::write_json(&journal_path, &journal, true)?;
-    if let Some(message) =
-        crate::pack_recovery::after_release(seed_file, &manifest.pack_id, requested_root, &access)
-    {
-        println!("{message}");
-    }
-    println!(
+    let message = format!(
         "Published pack {} as publication {}.",
         manifest.version, release.publication
     );
-    Ok(())
+    Ok(release_report(
+        message,
+        seed_file,
+        &manifest.pack_id,
+        requested_root,
+        access,
+    ))
+}
+
+fn release_report(
+    message: String,
+    seed_file: &Path,
+    pack_id: &str,
+    root: &str,
+    access: &ShareAccess,
+) -> String {
+    match crate::pack_recovery::after_release(seed_file, pack_id, root, access) {
+        Some(backup) => format!("{backup}\n{message}"),
+        None => message,
+    }
 }
 
 fn check_staging_space(required: u64) -> Result<()> {

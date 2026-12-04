@@ -19,6 +19,7 @@ When your friend publishes an update, reopen the same installer. Use **Undo Last
 2. Mark any adult-content mod as **NSFW**. Use **Pack Files** and **Dependency bundles** to check what each mod brings along. Files shared by several mods are included once.
 3. If your pack includes xScal, put its `loadorder.txt` in the xScal bundle at the path xScal expects. The pack installer copies it as supplied. Include ReShade files only if you want them in the pack.
 4. Choose **Make mod pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
+   To continue with a saved draft, open **Import from Manager** in Publisher and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish.
 5. On Linux, open **Publisher → Pack releases** to check what friends can install. Use **Roll back** to make an earlier release available again. **Retire current release** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
