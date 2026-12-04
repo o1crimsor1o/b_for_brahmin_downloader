@@ -22,6 +22,14 @@ impl ShareAccess {
         }
     }
 
+    pub fn for_interactive_settings() -> Self {
+        let mut access = Self::from_env();
+        if access.link.is_empty() {
+            access.link = "https://drive.proton.me/urls/EXAMPLE#EXAMPLE".into();
+        }
+        access
+    }
+
     pub fn validate(&self, location: &str) -> Result<()> {
         ensure!(
             !self.link.is_empty(),

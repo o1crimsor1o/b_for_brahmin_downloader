@@ -138,7 +138,7 @@ enum Confirm {
 impl Browser {
     fn new(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Self {
         let mut browser = Self {
-            access: ShareAccess::from_env(),
+            access: ShareAccess::for_interactive_settings(),
             root,
             errors: ErrorLog::default(),
             catalog: None,

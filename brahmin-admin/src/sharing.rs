@@ -405,7 +405,7 @@ impl Sharing {
             remote_selection: ListState::default(),
             #[cfg(feature = "tui")]
             upload_selection: ListState::default(),
-            access: ShareAccess::from_env(),
+            access: ShareAccess::for_interactive_settings(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
                 .unwrap_or_else(|_| "/my-files/Fallout76_Public".into())
