@@ -83,11 +83,11 @@ windows-pack-installer:
 		 test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set all three installer pack setup values."; exit 1; }; \
 	fi
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)/windows-pack"
-	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe"
+	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe"
 
 .PHONY: windows-pack-installer-signed
 windows-pack-installer-signed: windows-pack-installer
-	sh scripts/sign-pack-installer.sh "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe" "$(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe"
+	sh scripts/sign-pack-installer.sh "$(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe" "$(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe"
 
 deb rpm aur:
 	PACKAGE=b-for-brahmin-downloader VERSION="$(VERSION)" RPM_SPEC=packaging/rpm/b-for-brahmin-downloader.spec \
