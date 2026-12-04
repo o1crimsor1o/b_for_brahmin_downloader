@@ -484,13 +484,32 @@ impl PackReleases {
                 } else {
                     payloads.uploaded as f32 / payloads.total_files as f32
                 };
-                ui.add(egui::ProgressBar::new(fraction).text(format!(
+                ui.strong(format!(
                     "{} / {} uploaded · {} / {} payloads",
                     format_bytes(payloads.bytes_uploaded),
                     format_bytes(payloads.total_bytes),
                     payloads.uploaded,
                     payloads.total_files,
-                )));
+                ));
+                ui.scope(|ui| {
+                    let (track, fill) = if ui.visuals().dark_mode {
+                        (
+                            egui::Color32::from_rgb(38, 50, 68),
+                            egui::Color32::from_rgb(125, 211, 252),
+                        )
+                    } else {
+                        (
+                            egui::Color32::from_rgb(220, 231, 238),
+                            egui::Color32::from_rgb(7, 89, 133),
+                        )
+                    };
+                    ui.visuals_mut().extreme_bg_color = track;
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .fill(fill)
+                            .desired_height(12.0),
+                    );
+                });
                 if let Some(speed) = payloads.last_bytes_per_second {
                     ui.label(format!(
                         "Last payload upload: {}/s average",
