@@ -52,7 +52,7 @@ const HELP: &str = "Usage:
 
 If a friend sent you brahmin-pack-installer.exe, open that file and choose
 Help with this pack. Run pack-help to read the same steps in a terminal.
-For the individual-mod catalog, set BRAHMIN_SHARE_URL to the full Viewer link.
+The individual-mod catalog uses the built-in Viewer link. Set BRAHMIN_SHARE_URL to use another share.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
 The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
 Without --mods-dir, the client uses the existing B for Brahmin library.
@@ -67,7 +67,7 @@ When the share can't be reached, list shows the last catalog it loaded.";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     run().await.map_err(|error| {
-        let message = ShareAccess::from_env().redact(&format!("{error:#}"));
+        let message = ShareAccess::for_interactive_settings().redact(&format!("{error:#}"));
         anyhow::anyhow!("{}", pack_check::share_access().redact(&message))
     })
 }
@@ -316,8 +316,10 @@ async fn run() -> Result<()> {
         [command, _] if command == "app" => None,
         _ => bail!("{HELP}"),
     };
-    let access = ShareAccess::from_env();
-    access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI or TUI.")?;
+    let access = ShareAccess::for_interactive_settings();
+    access.validate(
+        "Use the built-in catalog link or set BRAHMIN_SHARE_URL to another Viewer link.",
+    )?;
     let link = access.link.as_str();
     let backend = PublicLinkBackend::new(access.password());
     let listing = args.first().is_some_and(|command| command == "list");

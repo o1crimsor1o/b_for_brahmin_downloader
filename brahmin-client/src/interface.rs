@@ -37,7 +37,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Open a shared list",
-        "Ask for the full Proton Drive Viewer link, including the part after #. Open Settings (S in the terminal), paste the link, and choose Apply. Enter a password only if the pack maker gave you a separate one. You can browse without a Proton account.",
+        "Downloader opens the default catalog automatically. To browse another share, open Settings (S in the terminal), paste its full Proton Drive Viewer link including the part after #, and choose Apply. Enter a password only if the publisher gave you one separately.",
     ),
     (
         "Choose where mods are saved",
@@ -174,7 +174,7 @@ impl Browser {
                 .map_or_else(String::new, |path| path.display().to_string()),
             "Mods directory",
             "Choose an existing B for Brahmin mod library or another download directory. You can leave it blank to browse the catalog.",
-        ))
+        ).show_viewer_link())
     }
 
     fn apply_settings(&mut self, form: &mut SettingsForm) -> bool {

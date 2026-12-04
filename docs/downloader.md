@@ -4,8 +4,8 @@ If a friend sent you a file called **B for Brahmin Pack Installer**, follow the 
 
 ## Pick and download a mod
 
-1. Ask the publisher for the full Proton Drive Viewer link. Include the part after `#`.
-2. Open **Settings**, paste it, and choose **Apply**. Enter a password only if you were given one separately. You do not need a Proton account.
+1. Open Downloader. It loads the built-in catalog automatically.
+2. To use a different catalog, open **Settings**, replace the prefilled Viewer link with the full link including the part after `#`, and choose **Apply**. Enter a password only if you were given one separately.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
 4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
 
@@ -33,15 +33,13 @@ The two build outputs are:
 - GUI at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`
 - TUI at `target/windows-tui/x86_64-pc-windows-msvc/release/brahmin-client-tui.exe`
 
-Open either executable and use [Settings](#settings-and-error-log) to
-enter the Viewer link and mods directory. On a Windows development host, build the desired
+Open either executable to browse the default catalog. Use [Settings](#settings-and-error-log) to choose your mods directory or a different Viewer link. On a Windows development host, build the desired
 interface with `cargo build --locked --release -p brahmin-client --no-default-features
 --features gui` or use `--features tui` with the MSVC toolchain.
 
 From PowerShell in the directory containing the executable:
 
 ```powershell
-$env:BRAHMIN_SHARE_URL = Read-Host 'Proton Drive Viewer link, including the fragment'
 .\brahmin-client-tui.exe --mods-dir 'C:\path\to\mods'
 .\brahmin-client-tui.exe --version
 .\brahmin-client-tui.exe list
@@ -77,9 +75,9 @@ Open **Help** in the GUI or press **H** from the TUI catalog for a walkthrough
 of connecting to the share, browsing presets, refreshing the catalog, and
 downloading.
 
-Open **Settings** in the GUI or press **S** in the TUI. Paste the full
-folder Viewer link supplied by the publisher, including the part after
-`#`. Fill in **Share password** only if the publisher supplied a separate
+Open **Settings** in the GUI or press **S** in the TUI to see the prefilled
+Viewer link. To switch catalogs, paste the full link including the part
+after `#`. Fill in **Share password** only if the publisher supplied a separate
 password. Choose an existing **Mods directory**, or leave it blank to browse
 the catalog. Applying the settings loads the catalog. In the TUI, use **Tab**
 or the arrow keys to change fields, **Ctrl+U** to clear a field, **Enter** to
