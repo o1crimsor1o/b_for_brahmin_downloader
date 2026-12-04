@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::share_settings::ShareAccess;
 
 const TARGET_DIR: &str = "target/pack-installers";
+const SHARE_DIR: &str = "ready-to-share";
 
 const SIGNING_VARIABLES: [&str; 3] = [
     "BRAHMIN_AUTHENTICODE_P12",
@@ -55,11 +56,16 @@ fn installer_identity(pack: &str, key: &str, link: &str) -> Result<String> {
 
 #[cfg(feature = "gui")]
 pub fn find_ready(source: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
-    let directory = source.join(TARGET_DIR).join("ready-to-share");
+    find_ready_in(&source.join(SHARE_DIR), pack, key, link)
+        .or_else(|_| find_ready_in(&source.join(TARGET_DIR).join(SHARE_DIR), pack, key, link))
+}
+
+#[cfg(feature = "gui")]
+fn find_ready_in(directory: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
     let identity = if let Some(key) = key {
         installer_identity(pack, key, link)?
     } else {
-        crate::store::read_json(&share_index(&directory, link)?)
+        crate::store::read_json(&share_index(directory, link)?)
             .context("no installers have been built for this Viewer link")?
     };
     ensure!(
@@ -123,7 +129,7 @@ fn build_impl(
     std::fs::create_dir_all(&folder)?;
     let _lock = crate::store::lock_catalog(&folder.join("build"))?;
     let identity = installer_identity(pack, public_key, &access.link)?;
-    let share_directory = folder.join("ready-to-share");
+    let share_directory = source.join(SHARE_DIR);
     let share_folder = share_directory.join(&identity);
     std::fs::create_dir_all(&share_folder)?;
     let signed = SIGNING_VARIABLES
@@ -268,6 +274,10 @@ windows-pack-installer-signed:
         assert!(both.message.contains("Windows installer:"));
         assert!(!both.message.contains("build failed"));
         let folder = both.folder.context("missing share folder")?;
+        assert_eq!(
+            folder.parent(),
+            Some(source.path().join(SHARE_DIR).as_path())
+        );
         assert!(folder.join("brahmin-pack-installer").is_file());
         assert!(folder.join("brahmin-pack-installer.exe").is_file());
         #[cfg(feature = "gui")]
@@ -303,11 +313,26 @@ windows-pack-installer-signed:
         assert!(partial.folder.is_some());
         let protected = ShareAccess {
             password: "test-72V4z1Lm".into(),
-            ..access
+            ..access.clone()
         };
         let blocked = build(Some(source.path()), "pack", &key, &protected);
         assert!(blocked.message.contains("without a separate password"));
         assert!(blocked.folder.is_none());
+        #[cfg(feature = "gui")]
+        {
+            fs::remove_dir_all(source.path().join(TARGET_DIR))?;
+            assert_eq!(
+                find_ready(source.path(), "pack", None, &access.link)?,
+                folder
+            );
+            let legacy = source.path().join(TARGET_DIR).join(SHARE_DIR);
+            fs::create_dir_all(legacy.parent().context("missing legacy parent")?)?;
+            fs::rename(source.path().join(SHARE_DIR), &legacy)?;
+            assert_eq!(
+                find_ready(source.path(), "pack", None, &access.link)?.parent(),
+                Some(legacy.as_path())
+            );
+        }
         Ok(())
     }
 }

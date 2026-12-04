@@ -58,6 +58,8 @@ The Publisher desktop app uses its **Settings** screen for the Viewer link. Mana
 
 Use **Publisher → Mod packs → Build the Windows installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build signed installer**, then choose **Open installer folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
+Publisher saves ready-to-share installers under `ready-to-share/` in the Downloader source folder. Point desktop shortcuts to the installer there so they keep working after a Cargo clean.
+
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 
 ## Back up your pack

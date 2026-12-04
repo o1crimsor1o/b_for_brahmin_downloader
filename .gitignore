@@ -1,5 +1,6 @@
 # Cargo and Make build output for Linux and Windows
 /target/
+/ready-to-share/
 *.pdb
 
 # Rust development tools
