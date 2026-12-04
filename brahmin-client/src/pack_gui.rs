@@ -1,8 +1,11 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
-    time::Duration,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -13,9 +16,9 @@ use brahmin_core::{
 use eframe::egui;
 
 use crate::{
-    pack_check::{self, InstallMode, InstallOffer},
+    pack_check::{self, InstallMode, InstallOffer, InstallTarget, PackActivity},
     pack_config,
-    pack_install::{self, ConfigPolicy, ConfigReview},
+    pack_install::{self, ConfigPolicy, ConfigReview, RunningGameCheck},
     storefront::{self, Game},
 };
 
@@ -161,6 +164,7 @@ fn launch(
                 logo,
                 status: status.into(),
                 task: None,
+                activity: None,
                 checking_options: false,
                 optional: Vec::new(),
                 choices,
@@ -168,6 +172,7 @@ fn launch(
                 config_review: None,
                 install_offer: None,
                 configure_game: true,
+                ignore_running_game: false,
             };
             if !installer.pack.is_empty() {
                 if installer.has_install_folders() {
@@ -194,13 +199,60 @@ struct Installer {
     logo: egui::TextureHandle,
     status: String,
     task: Option<Receiver<Result<InstallResult>>>,
+    activity: Option<InstallerActivity>,
     checking_options: bool,
     install_offer: Option<InstallOffer>,
     preview: Option<pack_config::Preview>,
     config_review: Option<ConfigReview>,
     configure_game: bool,
+    ignore_running_game: bool,
     optional: Vec<String>,
     choices: BTreeSet<String>,
+}
+
+struct InstallerActivity {
+    shared: Arc<PackActivity>,
+    last_sample: Instant,
+    last_bytes: u64,
+    bytes_per_second: Option<u64>,
+}
+
+impl InstallerActivity {
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let progress = &self.shared.progress;
+        ui.label(egui::RichText::new(progress.description()).strong());
+        let (bytes, total) = progress.counts();
+        if total > 0 {
+            let elapsed = self.last_sample.elapsed().as_secs_f64();
+            if elapsed >= 1.0 {
+                self.bytes_per_second =
+                    Some((bytes.saturating_sub(self.last_bytes) as f64 / elapsed) as u64);
+                self.last_sample = Instant::now();
+                self.last_bytes = bytes;
+            }
+            let format = brahmin_core::size::format_bytes;
+            ui.add(egui::ProgressBar::new(
+                (bytes as f64 / total as f64).min(1.0) as f32,
+            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} of {}", format(bytes.min(total)), format(total)));
+                if let Some(rate) = self.bytes_per_second {
+                    ui.label(format!("{}/s", format(rate)));
+                }
+            });
+        } else {
+            self.last_sample = Instant::now();
+            ui.spinner();
+        }
+        if self.shared.is_aborting() {
+            ui.label("Aborting…");
+        } else if ui
+            .add_enabled(self.shared.can_abort(), egui::Button::new("Abort"))
+            .clicked()
+        {
+            self.shared.request_abort();
+        }
+    }
 }
 
 enum InstallResult {
@@ -210,6 +262,26 @@ enum InstallResult {
 }
 
 impl Installer {
+    fn start_activity(&mut self, message: &str) -> Arc<PackActivity> {
+        let shared = Arc::new(PackActivity::default());
+        shared.progress.set_detail(message.into());
+        self.activity = Some(InstallerActivity {
+            shared: Arc::clone(&shared),
+            last_sample: Instant::now(),
+            last_bytes: 0,
+            bytes_per_second: None,
+        });
+        shared
+    }
+
+    fn running_game_check(&self) -> RunningGameCheck {
+        if self.ignore_running_game {
+            RunningGameCheck::Ignore
+        } else {
+            RunningGameCheck::RequireClosed
+        }
+    }
+
     fn has_install_folders(&self) -> bool {
         storefront::identify(Path::new(&self.game)).is_some() && !self.documents.trim().is_empty()
     }
@@ -258,7 +330,7 @@ impl Installer {
             self.app_data.join("release.json"),
             self.access.clone(),
         );
-        self.status = "Checking the live pack on Proton Drive…".into();
+        let activity = self.start_activity("Checking the live pack on Proton Drive…");
         self.checking_options = true;
         self.task = Some(receiver);
         std::thread::spawn(move || {
@@ -267,7 +339,7 @@ impl Installer {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(pack_check::run_with_access(
+                    .block_on(activity.until_aborted(pack_check::run_with_access(
                         (&pack, &key),
                         &state,
                         None,
@@ -275,7 +347,7 @@ impl Installer {
                         None,
                         Some(send),
                         &access,
-                    ))?;
+                    )))?;
                 Ok(InstallResult::Options(found.recv()?))
             })();
             let _ = sender.send(result);
@@ -292,7 +364,12 @@ impl Installer {
     fn perform(&self, action: pack_install::Action<'_>) -> Result<()> {
         let game = storefront::identify(Path::new(&self.game))
             .context("Choose a Fallout 76 installation.")?;
-        pack_install::run(&game.root, Path::new(&self.documents), action)
+        pack_install::run_with_game_check(
+            &game.root,
+            Path::new(&self.documents),
+            action,
+            self.running_game_check(),
+        )
     }
 
     fn get_preview(&self) -> Result<pack_config::Preview> {
@@ -328,6 +405,7 @@ impl Installer {
         let choices = self.choices.clone();
         let access = self.access.clone();
         let configure_game = self.configure_game;
+        let running_game = self.running_game_check();
         let approved = self
             .install_offer
             .as_ref()
@@ -351,12 +429,7 @@ impl Installer {
         }
         self.preview = None;
         self.config_review = None;
-        self.status = if configs.is_some() {
-            "Checking the review, downloading missing files, and installing…"
-        } else {
-            "Checking the current release and install folders…"
-        }
-        .into();
+        let activity = self.start_activity("Checking the current release and install folders…");
         self.task = Some(receiver);
         std::thread::spawn(move || {
             let result = (|| {
@@ -365,7 +438,7 @@ impl Installer {
                         "Choose the folder containing Fallout76.exe or Project76_GamePass.exe.",
                     )?
                     .root;
-                pack_install::check_game_closed()?;
+                running_game.enforce()?;
                 std::fs::create_dir_all(&documents)?;
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -383,19 +456,29 @@ impl Installer {
                     },
                     None => InstallMode::Preview(preview),
                 };
-                runtime.block_on(pack_check::run_with_access(
+                runtime.block_on(activity.until_aborted(pack_check::run_with_access(
                     (&pack, &key),
                     &base.join("release.json"),
                     Some(&base.join("payloads")),
-                    Some((&game, &documents, operation)),
+                    Some(InstallTarget {
+                        game: &game,
+                        documents: &documents,
+                        mode: operation,
+                        running_game,
+                        activity: Some(&activity),
+                    }),
                     Some(&choices),
                     None,
                     &access,
-                ))?;
+                )))?;
                 if !applying {
                     return Ok(InstallResult::Preview(found.recv()?));
                 }
-                let configure = configure_installed_game(&game, &documents, configure_game);
+                activity
+                    .progress
+                    .set_detail("Applying Fallout 76 settings…".into());
+                let configure =
+                    configure_installed_game(&game, &documents, configure_game, running_game);
                 Ok(InstallResult::Applied(
                     configure
                         .err()
@@ -475,6 +558,7 @@ impl Installer {
                         },
                     };
                     self.task = None;
+                    self.activity = None;
                     self.checking_options = false;
                     if preview_after_options {
                         self.install(None);
@@ -484,6 +568,7 @@ impl Installer {
                     self.status =
                         "The install worker stopped. Reopen the installer to recover.".into();
                     self.task = None;
+                    self.activity = None;
                     self.checking_options = false;
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -511,6 +596,17 @@ impl Installer {
             (self.task.is_none() || self.checking_options) && self.config_review.is_none(),
             |ui| self.choose_folders(ui),
         );
+        let game_check_changed = ui
+            .add_enabled(
+                self.task.is_none() && self.config_review.is_none(),
+                egui::Checkbox::new(&mut self.ignore_running_game, "Ignore running Fallout 76 check"),
+            )
+            .on_hover_text("Use this when another Fallout 76 installation is running. Close the copy in the folder you are updating.")
+            .changed();
+        if let Some(activity) = &mut self.activity {
+            activity.show(ui);
+            return;
+        }
         ui.label(egui::RichText::new(&self.status).strong());
         if self.task.is_some() {
             ui.spinner();
@@ -596,12 +692,13 @@ impl Installer {
                         };
                     }
                 }
-                if previous_selection
-                    != (
-                        self.game.clone(),
-                        self.documents.clone(),
-                        self.choices.clone(),
-                    )
+                if game_check_changed
+                    || previous_selection
+                        != (
+                            self.game.clone(),
+                            self.documents.clone(),
+                            self.choices.clone(),
+                        )
                 {
                     self.install_offer = None;
                     if self.has_install_folders() {
@@ -728,8 +825,16 @@ pub(crate) fn configure_installed_game(
     game: &Path,
     documents: &Path,
     automatic: bool,
+    running_game: RunningGameCheck,
 ) -> Result<()> {
-    let action = |action| pack_install::run(game, documents, pack_install::Action::Config(action));
+    let action = |action| {
+        pack_install::run_with_game_check(
+            game,
+            documents,
+            pack_install::Action::Config(action),
+            running_game,
+        )
+    };
     if automatic {
         let (send, receive) = mpsc::channel();
         action(pack_config::Action::Review(send))?;
@@ -914,14 +1019,19 @@ mod tests {
             logo,
             status: "Checking the live pack on Proton Drive…".into(),
             task: Some(task),
+            activity: None,
             checking_options: true,
             install_offer: None,
             preview: None,
             config_review: None,
             configure_game: true,
+            ignore_running_game: false,
             optional: Vec::new(),
             choices: BTreeSet::new(),
         };
+        let activity = installer.start_activity("Downloading Data/example.ba2");
+        activity.progress.start_total(16);
+        activity.progress.add_transferred(4);
         let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -943,6 +1053,13 @@ mod tests {
                 .any(|label| label == "Choose Fallout 76 Folder…")
         );
         assert!(labels.iter().any(|label| label == "Choose Config Folder…"));
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Ignore running Fallout 76 check")
+        );
+        assert!(labels.iter().any(|label| label == "Abort"));
+        assert!(labels.iter().any(|label| label == "4 B of 16 B"));
         Ok(())
     }
 

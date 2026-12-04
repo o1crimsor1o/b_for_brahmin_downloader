@@ -103,7 +103,38 @@ pub enum Action<'a> {
     Config(crate::pack_config::Action),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunningGameCheck {
+    #[default]
+    RequireClosed,
+    #[cfg(any(feature = "gui", test))]
+    Ignore,
+}
+
+impl RunningGameCheck {
+    pub fn enforce(self) -> Result<()> {
+        self.enforce_with(check_game_closed)
+    }
+
+    fn enforce_with(self, check: impl FnOnce() -> Result<()>) -> Result<()> {
+        match self {
+            Self::RequireClosed => check(),
+            #[cfg(any(feature = "gui", test))]
+            Self::Ignore => Ok(()),
+        }
+    }
+}
+
 pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
+    run_with_game_check(game, documents, action, RunningGameCheck::RequireClosed)
+}
+
+pub fn run_with_game_check(
+    game: &Path,
+    documents: &Path,
+    action: Action<'_>,
+    running_game: RunningGameCheck,
+) -> Result<()> {
     let game = game.canonicalize().context("opening the game directory")?;
     let documents = documents
         .canonicalize()
@@ -153,7 +184,7 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         validate(manifest)?;
     }
     if record.pending.is_some() || !matches!(&action, Action::Config(_)) {
-        check_game_closed()?;
+        running_game.enforce()?;
     }
     if let Some(pending) = &record.pending {
         reconcile(
@@ -252,7 +283,7 @@ pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
         next.as_ref(),
         configs,
     )?;
-    check_game_closed()?;
+    running_game.enforce()?;
     record.pending = Some(Transaction {
         next,
         backed_up_previous,
@@ -805,6 +836,13 @@ fn save(path: &Path, record: &Record) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ignoring_running_game_skips_only_the_process_probe() {
+        let check = || anyhow::bail!("game is running");
+        assert!(RunningGameCheck::RequireClosed.enforce_with(check).is_err());
+        assert!(RunningGameCheck::Ignore.enforce_with(check).is_ok());
+    }
+
     use super::*;
 
     #[test]

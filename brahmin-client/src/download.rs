@@ -114,7 +114,7 @@ impl Progress {
         self.done.fetch_add(bytes, Ordering::Relaxed);
     }
 
-    fn add_transferred(&self, bytes: u64) {
+    pub(crate) fn add_transferred(&self, bytes: u64) {
         self.first_byte
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -128,7 +128,7 @@ impl Progress {
         self.done.fetch_sub(bytes, Ordering::Relaxed);
     }
 
-    pub fn summary(&self) -> String {
+    pub(crate) fn description(&self) -> String {
         let step = self
             .step
             .lock()
@@ -139,11 +139,23 @@ impl Progress {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let detail = if step.is_empty() {
+        if step.is_empty() {
             detail
         } else {
             format!("{step} · {detail}")
-        };
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn summary(&self) -> String {
+        let detail = self.description();
         let total = self.total.load(Ordering::Relaxed);
         let mut summary = if total == 0 {
             detail

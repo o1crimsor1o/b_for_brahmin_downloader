@@ -183,14 +183,16 @@ async fn run() -> Result<()> {
             key.to_str().context("public key must be Unicode")?,
             Path::new(state),
             Some(Path::new(cache)),
-            Some((
-                Path::new(game),
-                Path::new(documents),
-                pack_check::InstallMode::Apply {
+            Some(pack_check::InstallTarget {
+                game: Path::new(game),
+                documents: Path::new(documents),
+                mode: pack_check::InstallMode::Apply {
                     configs: pack_install::ConfigPolicy::Keep,
                     reviewed: None,
                 },
-            )),
+                running_game: pack_install::RunningGameCheck::RequireClosed,
+                activity: None,
+            }),
             None,
             None,
         )

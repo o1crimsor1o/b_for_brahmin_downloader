@@ -8,6 +8,8 @@ If someone sent you **B for Brahmin Pack Installer**, start with [Install or upd
 2. If more than one installation is detected, choose the one you play. The installer asks for folders if it cannot find them.
 3. Choose any optional content you want, then click **Start**. The installer downloads the pack and updates the archive settings, backing up the existing INI. If your own files need attention, it will tell you what to do.
 
+During downloads, the installer shows the current file, total bytes, and transfer speed. **Abort** stops checking or downloading and keeps verified files for the next attempt. If another Fallout 76 installation is running, you can use **Ignore running Fallout 76 check** for the folder you are updating.
+
 Reopen the same installer to get future updates. **Advanced** contains folder overrides, manual config tools, and **Undo Last Install**.
 
 ## Test the pack installer on Linux

@@ -2,6 +2,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
+    sync::atomic::{AtomicU8, Ordering},
     time::Duration,
 };
 
@@ -15,7 +16,10 @@ use brahmin_core::{
 };
 use tempfile::NamedTempFile;
 
-use crate::pack_install::{self, ConfigPolicy, InstallPreview};
+use crate::{
+    download::{Cancelled, Progress},
+    pack_install::{self, ConfigPolicy, InstallPreview, RunningGameCheck},
+};
 
 #[cfg(feature = "gui")]
 pub struct InstallOffer {
@@ -33,6 +37,81 @@ pub enum InstallMode<'a> {
     },
 }
 
+pub struct InstallTarget<'a> {
+    pub game: &'a Path,
+    pub documents: &'a Path,
+    pub mode: InstallMode<'a>,
+    pub running_game: RunningGameCheck,
+    pub activity: Option<&'a PackActivity>,
+}
+
+const CHECKING_OR_DOWNLOADING: u8 = 0;
+const CANCELLED: u8 = 1;
+const INSTALLING: u8 = 2;
+
+#[derive(Default)]
+pub struct PackActivity {
+    pub progress: Progress,
+    state: AtomicU8,
+    #[cfg(any(feature = "gui", test))]
+    cancellation: tokio::sync::Notify,
+}
+
+impl PackActivity {
+    #[cfg(any(feature = "gui", test))]
+    pub fn request_abort(&self) {
+        if self
+            .state
+            .compare_exchange(
+                CHECKING_OR_DOWNLOADING,
+                CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.cancellation.notify_one();
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn can_abort(&self) -> bool {
+        self.state.load(Ordering::Acquire) == CHECKING_OR_DOWNLOADING
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn is_aborting(&self) -> bool {
+        self.state.load(Ordering::Acquire) == CANCELLED
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub async fn until_aborted<T>(
+        &self,
+        operation: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.cancellation.notified() => Err(Cancelled.into()),
+            result = operation => result,
+        }
+    }
+
+    fn begin_installing(&self) -> Result<()> {
+        self.state
+            .compare_exchange(
+                CHECKING_OR_DOWNLOADING,
+                INSTALLING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(|_| ())
+            .map_err(|state| {
+                debug_assert_eq!(state, CANCELLED);
+                Cancelled.into()
+            })
+    }
+}
+
 pub(crate) fn share_access() -> ShareAccess {
     match option_env!("BRAHMIN_INSTALLER_VIEWER_LINK") {
         Some(link) => ShareAccess {
@@ -48,7 +127,7 @@ pub async fn run(
     key: &str,
     state: &Path,
     cache: Option<&Path>,
-    install: Option<(&Path, &Path, InstallMode<'_>)>,
+    install: Option<InstallTarget<'_>>,
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
@@ -68,7 +147,7 @@ pub async fn run_with_access(
     (pack, key): (&str, &str),
     state: &Path,
     cache: Option<&Path>,
-    install: Option<(&Path, &Path, InstallMode<'_>)>,
+    install: Option<InstallTarget<'_>>,
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
     access: &ShareAccess,
@@ -92,7 +171,7 @@ async fn check_release(
     (link, pack, key): (&str, &str, &str),
     state: &Path,
     cache: Option<&Path>,
-    install: Option<(&Path, &Path, InstallMode<'_>)>,
+    install: Option<InstallTarget<'_>>,
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
@@ -111,6 +190,9 @@ async fn check_release(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
+    let activity = install.as_ref().and_then(|target| target.activity);
+    let progress = activity.map(|activity| &activity.progress);
+    describe(progress, "Checking the live release on Proton Drive…");
     let record = match fetch(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await {
         Err(error) if error.is::<SharedPathNotFound>() => {
             return Err(error.context(
@@ -147,6 +229,7 @@ async fn check_release(
                 current >= minimum,
                 "this pack requires installer {minimum_installer_version} or newer"
             );
+            describe(progress, "Reading the pack manifest…");
             let manifest = fetch(backend, link, &manifest_path, 16 * 1024 * 1024).await?;
             let (actual, _) = hash_reader(manifest.as_slice())?;
             ensure!(
@@ -166,24 +249,34 @@ async fn check_release(
             #[cfg(feature = "gui")]
             let optional = manifest.nsfw_mods.keys().cloned().collect();
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
-            if let Some((game, documents, operation)) = install {
+            if let Some(InstallTarget {
+                game,
+                documents,
+                mode,
+                running_game,
+                ..
+            }) = install
+            {
+                describe(progress, "Reviewing your Fallout 76 files…");
                 let (send, receive) = std::sync::mpsc::channel();
-                pack_install::run(
+                pack_install::run_with_game_check(
                     game,
                     documents,
                     pack_install::Action::Preview {
                         manifest: &manifest,
                         output: send,
                     },
+                    running_game,
                 )?;
                 let review = receive.recv()?;
                 let cache = cache.context("Choose a download cache directory.")?;
-                match operation {
+                match mode {
                     #[cfg(feature = "gui")]
                     InstallMode::Preview(output) => {
                         let download_bytes = if review.up_to_date || !review.conflicts.is_empty() {
                             0
                         } else {
+                            describe(progress, "Checking previously downloaded files…");
                             let bytes = check_cache(&manifest, cache)?;
                             review.check_download_space(game, documents, cache, bytes)?;
                             bytes
@@ -209,10 +302,18 @@ async fn check_release(
                             println!("Pack is up to date.");
                             return Ok(());
                         }
+                        describe(progress, "Checking previously downloaded files…");
                         let download_bytes = check_cache(&manifest, cache)?;
                         review.check_download_space(game, documents, cache, download_bytes)?;
-                        stage_payloads(backend, link, &manifest, cache).await?;
-                        pack_install::run(
+                        stage_payloads(backend, link, &manifest, cache, progress).await?;
+                        if let Some(activity) = activity {
+                            activity.begin_installing()?;
+                        }
+                        if let Some(progress) = progress {
+                            progress.start_total(0);
+                        }
+                        describe(progress, "Installing verified pack files…");
+                        pack_install::run_with_game_check(
                             game,
                             documents,
                             pack_install::Action::Apply {
@@ -221,12 +322,13 @@ async fn check_release(
                                 configs,
                                 reviewed: Some(&review),
                             },
+                            running_game,
                         )?;
                         println!("Pack files installed.");
                     }
                 }
             } else if let Some(cache) = cache {
-                stage_payloads(backend, link, &manifest, cache).await?;
+                stage_payloads(backend, link, &manifest, cache, None).await?;
             }
             println!(
                 "Verified pack {version}, publication {}.",
@@ -304,15 +406,25 @@ fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
     Ok(required)
 }
 
+fn describe(progress: Option<&Progress>, message: &str) {
+    if let Some(progress) = progress {
+        progress.set_detail(message.into());
+    }
+}
+
 /// Stage content by its hash in the download cache.
 async fn stage_payloads(
     backend: &impl ProtonBackend,
     link: &str,
     manifest: &PackManifest,
     cache: &Path,
+    progress: Option<&Progress>,
 ) -> Result<()> {
     use std::{collections::BTreeSet, fs::File};
-    check_cache(manifest, cache)?;
+    let bytes = check_cache(manifest, cache)?;
+    if let Some(progress) = progress {
+        progress.start_total(bytes);
+    }
     let mut seen = BTreeSet::new();
     for file in &manifest.files {
         if !seen.insert(&file.sha256) {
@@ -324,6 +436,9 @@ async fn stage_payloads(
         {
             continue;
         }
+        if let Some(progress) = progress {
+            progress.set_detail(format!("Downloading {}", file.destination));
+        }
         let mut temporary = NamedTempFile::new_in(cache)?;
         let mut writer = HashingWriter::new(temporary.as_file_mut());
         let mut remaining = file.size_bytes;
@@ -331,11 +446,17 @@ async fn stage_payloads(
             remaining = remaining
                 .checked_sub(size as u64)
                 .ok_or_else(|| io::Error::other("pack payload exceeds its declared size"))?;
+            if let Some(progress) = progress {
+                progress.add_transferred(size as u64);
+            }
             Ok(())
         };
         backend
             .download_file_stream(link, &file.payload_path(), &mut writer, Some(&mut limit))
             .await?;
+        if let Some(progress) = progress {
+            progress.set_detail(format!("Verifying {}", file.destination));
+        }
         writer.flush()?;
         ensure!(
             remaining == 0 && writer.finish() == file.sha256,
@@ -381,6 +502,110 @@ mod tests {
             writer.write_all(bytes)?;
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn abort_cancels_waiting_but_cannot_interrupt_installing() -> Result<()> {
+        let checking = PackActivity::default();
+        checking.request_abort();
+        assert!(
+            checking
+                .until_aborted(std::future::pending::<Result<()>>())
+                .await
+                .unwrap_err()
+                .is::<Cancelled>()
+        );
+        assert!(checking.begin_installing().unwrap_err().is::<Cancelled>());
+
+        let installing = PackActivity::default();
+        installing.begin_installing()?;
+        installing.request_abort();
+        installing.until_aborted(async { Ok(()) }).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn abort_preserves_verified_downloads_and_discards_the_partial_file() -> Result<()> {
+        struct Interruptible<'a> {
+            drive: Fixture,
+            pause_at: String,
+            activity: &'a PackActivity,
+        }
+
+        impl ProtonBackend for Interruptible<'_> {
+            async fn list_shared_folder(&self, _: &str) -> Result<Vec<RemoteEntry>> {
+                Ok(Vec::new())
+            }
+
+            async fn download_file_stream(
+                &self,
+                share: &str,
+                path: &str,
+                writer: &mut dyn Write,
+                limiter: Option<&mut RateLimiter<'_>>,
+            ) -> Result<()> {
+                if path == self.pause_at {
+                    limiter.context("expected a transfer limiter")?(2)?;
+                    writer.write_all(b"pa")?;
+                    self.activity.request_abort();
+                    std::future::pending::<Result<()>>().await
+                } else {
+                    self.drive
+                        .download_file_stream(share, path, writer, limiter)
+                        .await
+                }
+            }
+        }
+
+        let cache = tempfile::tempdir()?;
+        let activity = PackActivity::default();
+        let mut files = Vec::new();
+        let mut drive = Fixture::default();
+        for (destination, bytes) in [("one.ba2", b"done".as_slice()), ("two.ba2", b"partial")] {
+            let (sha256, size_bytes) = hash_reader(bytes)?;
+            let file = PackFile {
+                root: InstallRoot::Game,
+                destination: destination.into(),
+                sha256,
+                size_bytes,
+            };
+            drive.0.insert(file.payload_path(), bytes.to_vec());
+            files.push(file);
+        }
+        let drive = Interruptible {
+            drive,
+            pause_at: files[1].payload_path(),
+            activity: &activity,
+        };
+        let manifest = PackManifest {
+            schema_version: 1,
+            pack_id: "fixture".into(),
+            version: "1".into(),
+            files,
+            archives: Default::default(),
+            nsfw_mods: Default::default(),
+            mod_files: Default::default(),
+            legacy_xscal: (),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            activity.until_aborted(stage_payloads(
+                &drive,
+                "fixture-link",
+                &manifest,
+                cache.path(),
+                Some(&activity.progress),
+            )),
+        )
+        .await?;
+        assert!(result.unwrap_err().is::<Cancelled>());
+        assert_eq!(activity.progress.counts(), (6, 11));
+        assert_eq!(
+            fs::read(cache.path().join(&manifest.files[0].sha256))?,
+            b"done"
+        );
+        assert_eq!(fs::read_dir(cache.path())?.count(), 1);
+        Ok(())
     }
 
     #[tokio::test]
@@ -452,7 +677,13 @@ mod tests {
             verify,
             &state,
             Some(&cache),
-            Some((&game, &documents, InstallMode::Preview(send))),
+            Some(InstallTarget {
+                game: &game,
+                documents: &documents,
+                mode: InstallMode::Preview(send),
+                running_game: RunningGameCheck::RequireClosed,
+                activity: None,
+            }),
             None,
             None,
         )
@@ -470,7 +701,13 @@ mod tests {
             verify,
             &state,
             Some(&cache),
-            Some((&game, &documents, apply(Some(&offer.review)))),
+            Some(InstallTarget {
+                game: &game,
+                documents: &documents,
+                mode: apply(Some(&offer.review)),
+                running_game: RunningGameCheck::Ignore,
+                activity: None,
+            }),
             None,
             None,
         )
@@ -479,7 +716,12 @@ mod tests {
         let ini = documents.join("Fallout76Custom.ini");
         let original = "[Display]\nfDefaultWorldFOV=90\n";
         fs::write(&ini, original)?;
-        crate::pack_gui::configure_installed_game(&game, &documents, true)?;
+        crate::pack_gui::configure_installed_game(
+            &game,
+            &documents,
+            true,
+            RunningGameCheck::RequireClosed,
+        )?;
         assert!(fs::read_to_string(&ini)?.contains("fDefaultWorldFOV=90"));
         assert_eq!(
             fs::read_to_string(documents.join("Fallout76Custom.ini.brahmin-backup"))?,
@@ -494,7 +736,13 @@ mod tests {
             verify,
             &state,
             Some(&cache),
-            Some((&game, &documents, apply(None))),
+            Some(InstallTarget {
+                game: &game,
+                documents: &documents,
+                mode: apply(None),
+                running_game: RunningGameCheck::RequireClosed,
+                activity: None,
+            }),
             Some(&chosen),
             None,
         )
