@@ -28,12 +28,7 @@ The terminal Manager can also make a draft. On Mods, press **P** to save it, **N
 
 Sign in to Proton Drive on the Linux computer that will publish the pack. Create a separate folder in Proton Drive and share it with **Viewer** access. Copy the entire link, including the part after `#`. Use a pack folder with no separate Viewer password if you plan to make an EXE for friends.
 
-For a brand-new pack, you need a private signing seed. If your pack already has one, keep using that file. On Linux, these terminal commands create a new seed in your home folder. The command stops if a file by that name already exists.
-
-```sh
-umask 077
-test ! -e "$HOME/brahmin-pack.seed" && openssl rand -out "$HOME/brahmin-pack.seed" 32
-```
+For a brand-new pack, open **Pack releases** or a pack draft in Publisher and choose **Create signing seed**. Publisher creates the private file and fills in its path. For an existing pack, choose **Choose existing seed** and select the same seed you used to publish it. From the terminal, use `brahmin-admin pack-create-seed "$HOME/brahmin-pack.seed"` to create a seed.
 
 Back up that file somewhere private. Start the Manager from a terminal that has these three settings. Fill in your own values and keep the Viewer link and seed file private.
 

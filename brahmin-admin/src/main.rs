@@ -50,6 +50,7 @@ const HELP: &str = "Usage:
   brahmin-admin pack-backup <private-seed-file> <backup-folder> <pack-id> <shared-drive-root>
   brahmin-admin pack-review <draft.json> <private-seed-file> <shared-drive-root>
   brahmin-admin pack-manifest <draft.json>
+  brahmin-admin pack-create-seed <private-seed-file>
   brahmin-admin pack-sign <release.json> <private-seed-file>\n  brahmin-admin pack-preview <manifest.json> <verified-hashes.json>
   brahmin-admin generate-json <catalog.json> <mod-directory>
   brahmin-admin publish <catalog.json> <mod-directory> <shared-drive-root> [--dry-run]
@@ -102,7 +103,9 @@ async fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
-    if (args.is_empty() || (args.len() == 2 && args[0] != "pack-manifest"))
+    if (args.is_empty()
+        || (args.len() == 2
+            && !matches!(args[0].to_str(), Some("pack-manifest" | "pack-create-seed"))))
         && let Some(interface) = default_interface()
     {
         args.insert(0, interface.into());
@@ -188,6 +191,11 @@ async fn run() -> Result<()> {
                 root.to_str().context("Drive path must be Unicode")?,
             )
             .await?;
+        }
+        Some("pack-create-seed") => {
+            let [seed] = args else { bail!("{HELP}") };
+            create_pack_seed(Path::new(seed))?;
+            println!("Signing seed created. Keep the file private and back it up.");
         }
         Some("pack-manifest") => {
             let [draft] = args else { bail!("{HELP}") };
@@ -587,4 +595,47 @@ fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
         "expected a 32-byte signing seed"
     );
     Ok(seed)
+}
+
+fn create_pack_seed(path: &Path) -> Result<()> {
+    use std::io::Write;
+
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)
+        .context("creating a private temporary signing seed file")?;
+    let mut seed = [0u8; 32];
+    let result = (|| -> Result<()> {
+        getrandom::fill(&mut seed)
+            .map_err(|error| anyhow::anyhow!("generating signing seed: {error}"))?;
+        file.write_all(&seed)?;
+        file.as_file().sync_all()?;
+        Ok(())
+    })();
+    seed.fill(0);
+    result?;
+    file.persist_noclobber(path)
+        .context("saving the signing seed without replacing an existing file")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod pack_seed_tests {
+    use super::*;
+
+    #[test]
+    fn creates_a_private_seed_and_preserves_existing_seeds() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first.seed");
+        let second = directory.path().join("second.seed");
+        create_pack_seed(&first)?;
+        create_pack_seed(&second)?;
+        let original = read_pack_seed(&first)?;
+        assert_ne!(original, read_pack_seed(&second)?);
+        assert!(create_pack_seed(&first).is_err());
+        assert_eq!(read_pack_seed(&first)?, original);
+        Ok(())
+    }
 }

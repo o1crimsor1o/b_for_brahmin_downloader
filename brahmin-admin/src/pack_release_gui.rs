@@ -135,7 +135,6 @@ impl PackReleases {
             for (label, value) in [
                 ("Pack ID", &mut self.pack),
                 ("Public Drive folder", &mut self.root),
-                ("Signing seed file", &mut self.seed),
             ] {
                 let label = ui.label(label);
                 if ui
@@ -147,6 +146,10 @@ impl PackReleases {
                     self.signed_folder = None;
                     self.report.clear();
                 }
+            }
+            if self.signing_seed_field(ui) {
+                self.cleanup_preview = None;
+                self.signed_folder = None;
             }
             let ready = [&self.pack, &self.root, &self.seed]
                 .iter()
@@ -268,15 +271,73 @@ impl PackReleases {
         false
     }
 
+    fn signing_seed_field(&mut self, ui: &mut egui::Ui) -> bool {
+        let label = ui.label("Signing seed file");
+        let edited = ui
+            .add(presentation::gui_text_input(&mut self.seed))
+            .labelled_by(label.id)
+            .changed();
+        if edited {
+            self.report.clear();
+        }
+        let mut changed = edited;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Choose existing seed…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose a signing seed")
+                    .pick_file()
+            {
+                if let Some(path) = path.to_str() {
+                    self.seed = path.into();
+                    self.report.clear();
+                    changed = true;
+                } else {
+                    self.report = "The signing seed path must be valid UTF-8.".into();
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.seed.trim().is_empty(),
+                    egui::Button::new("Create signing seed…"),
+                )
+                .on_hover_text("Create a private signing seed for a new pack")
+                .clicked()
+            {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save a private signing seed for a new pack")
+                    .set_file_name("brahmin-pack.seed");
+                if let Some(user_dirs) = directories::UserDirs::new() {
+                    dialog = dialog.set_directory(user_dirs.home_dir());
+                }
+                if let Some(path) = dialog.save_file() {
+                    if let Some(name) = path.to_str() {
+                        match crate::create_pack_seed(&path) {
+                            Ok(()) => {
+                                self.seed = name.into();
+                                self.report =
+                                    "Signing seed created. Keep the file private and back it up."
+                                        .into();
+                                changed = true;
+                            }
+                            Err(error) => {
+                                self.report = format!("Could not create signing seed: {error:#}")
+                            }
+                        }
+                    } else {
+                        self.report = "The signing seed path must be valid UTF-8.".into();
+                    }
+                }
+            }
+        });
+        changed
+    }
+
     fn show_draft(&mut self, ui: &mut egui::Ui, access: &ShareAccess, draft: &Path) -> bool {
         presentation::gui_heading(ui, "Review mod pack");
         ui.label(draft.display().to_string());
         let busy = self.task.is_some();
         ui.add_enabled_ui(!busy, |ui| {
-            for (label, value) in [
-                ("Public Drive folder", &mut self.root),
-                ("Signing seed file", &mut self.seed),
-            ] {
+            for (label, value) in [("Public Drive folder", &mut self.root)] {
                 let label = ui.label(label);
                 if ui
                     .add(presentation::gui_text_input(value))
@@ -287,6 +348,10 @@ impl PackReleases {
                     self.approved_executables.clear();
                     self.report.clear();
                 }
+            }
+            if self.signing_seed_field(ui) {
+                self.draft_review = None;
+                self.approved_executables.clear();
             }
         });
         let ready = !self.root.trim().is_empty() && !self.seed.trim().is_empty();
