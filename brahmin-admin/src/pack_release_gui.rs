@@ -27,6 +27,7 @@ pub struct PackReleases {
     signed_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
     draft: Option<PathBuf>,
+    draft_destinations: Vec<String>,
     draft_review: Option<PublishReview>,
     approved_executables: BTreeSet<String>,
 }
@@ -46,20 +47,62 @@ impl PackReleases {
             root: std::env::var("BRAHMIN_PACK_DRIVE_ROOT").unwrap_or_else(|_| drive.into()),
             seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_default(),
             backup_folder: std::env::var("BRAHMIN_PACK_BACKUP_DIR").unwrap_or_default(),
-            source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| ".".into()),
+            source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .into_iter()
+                    .chain(std::env::current_dir().ok())
+                    .find_map(|path| {
+                        path.ancestors()
+                            .find(|folder| installer_source(folder))
+                            .and_then(Path::to_str)
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default()
+            }),
             ..Self::default()
         }
     }
 
     pub fn open_draft(&mut self, path: PathBuf) {
-        self.draft = Some(path);
+        self.draft = None;
+        self.draft_destinations.clear();
         self.draft_review = None;
         self.approved_executables.clear();
+        self.cleanup_preview = None;
+        self.confirm = None;
+        match crate::pack_manifest::draft_contents(&path) {
+            Ok((pack, destinations)) => {
+                if self.pack != pack {
+                    self.signed_folder = None;
+                    self.publication.clear();
+                }
+                self.pack = pack;
+                self.draft = Some(path);
+                self.draft_destinations = destinations;
+                self.report.clear();
+            }
+            Err(error) => self.report = format!("Could not open pack draft: {error:#}"),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub fn update_settings(&mut self, previous_drive: &str, drive: &str) {
+        if self.root == previous_drive {
+            self.root = drive.into();
+        }
+        self.draft_review = None;
+        self.approved_executables.clear();
+        self.cleanup_preview = None;
+        self.confirm = None;
+        self.signed_folder = None;
         self.report.clear();
     }
 
-    /// Returns true when the user returns to the upload list.
-    pub fn show(&mut self, ui: &mut egui::Ui, access: &ShareAccess) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, access: &ShareAccess) {
         if let Some(task) = &self.task {
             match task.try_recv() {
                 Ok(Ok(TaskReport::Release { preview, text })) => {
@@ -106,21 +149,19 @@ impl PackReleases {
         }
 
         if let Some(draft) = self.draft.clone() {
-            return self.show_draft(ui, access, &draft);
+            self.show_draft(ui, access, &draft);
+        } else {
+            egui::ScrollArea::vertical().show(ui, |ui| self.show_home(ui, access));
         }
-        presentation::gui_heading(ui, "Pack releases");
-        let busy = self.task.is_some();
-        if ui
-            .add_enabled(!busy, egui::Button::new("Back to upload list"))
-            .clicked()
-        {
-            return true;
-        }
+    }
 
+    fn show_home(&mut self, ui: &mut egui::Ui, access: &ShareAccess) {
+        presentation::gui_heading(ui, "Mod packs");
+        let busy = self.busy();
         if ui
             .add_enabled(
                 !busy && self.confirm.is_none(),
-                egui::Button::new("Open pack draft…"),
+                egui::Button::new("Open Manager pack draft…"),
             )
             .clicked()
             && let Some(path) = rfd::FileDialog::new()
@@ -128,116 +169,118 @@ impl PackReleases {
                 .pick_file()
         {
             self.open_draft(path);
-            return false;
+            return;
+        }
+
+        if !self.report.is_empty() {
+            ui.add(egui::Label::new(&self.report).selectable(true));
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            for (label, value) in [
-                ("Pack ID", &mut self.pack),
-                ("Public Drive folder", &mut self.root),
-            ] {
-                let label = ui.label(label);
-                if ui
-                    .add(presentation::gui_text_input(value))
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.cleanup_preview = None;
-                    self.signed_folder = None;
-                    self.report.clear();
-                }
-            }
-            if self.signing_seed_field(ui) {
-                self.cleanup_preview = None;
-                self.signed_folder = None;
-            }
-            let ready = [&self.pack, &self.root, &self.seed]
-                .iter()
-                .all(|value| !value.trim().is_empty());
-            let label = ui.label("Publication number for rollback or removal from retention");
-            ui.add(presentation::gui_text_input(&mut self.publication))
-                .labelled_by(label.id);
-            let publication = self
-                .publication
-                .trim()
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0);
-
-            ui.add_enabled_ui(ready, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Release history").clicked() {
-                        self.start(ui, access, ReleaseAction::History);
-                    }
-                    if let Some(publication) = publication {
-                        if ui.button("Republish this publication…").clicked() {
-                            self.confirm = Some(ReleaseAction::Rollback(publication));
-                        }
-                        if ui.button("Stop retaining this publication…").clicked() {
-                            self.confirm = Some(ReleaseAction::Forget(publication));
-                        }
-                    }
-                    if ui.button("Retire current release…").clicked() {
-                        self.confirm = Some(ReleaseAction::Retire);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Preview cleanup").clicked() {
-                        self.start(ui, access, ReleaseAction::Cleanup(CleanupMode::Preview));
-                    }
-                    if let Some(report) = &self.cleanup_preview
-                        && ui.button("Move reviewed files to Trash…").clicked()
-                    {
-                        self.confirm = Some(ReleaseAction::Cleanup(CleanupMode::Reviewed(
-                            report.clone(),
-                        )));
-                    }
-                });
-            });
-        });
-        ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            ui.collapsing("Pack recovery backup", |ui| {
-                let label = ui.label("Private backup folder");
-                ui.add(presentation::gui_text_input(&mut self.backup_folder))
-                    .labelled_by(label.id);
-                let ready = [&self.backup_folder, &self.seed, &self.pack, &self.root]
-                    .iter()
-                    .all(|value| !value.trim().is_empty());
-                if ui
-                    .add_enabled(ready, egui::Button::new("Back up pack recovery files"))
-                    .clicked()
-                {
-                    self.backup(ui, access);
-                }
-            });
-            ui.collapsing("Windows installer", |ui| {
-                let label = ui.label("Downloader source checkout");
-                if ui
-                    .add(presentation::gui_text_input(&mut self.source))
-                    .labelled_by(label.id)
-                    .changed()
-                {
+            ui.collapsing("Build the Windows installer", |ui| {
+                ui.label("Share this installer once. Your friends can reopen it for each pack update.");
+                let label = ui.label("Downloader source folder");
+                if ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id).changed() {
                     self.signed_folder = None;
                 }
+                if ui.button("Choose source folder…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    if let Some(path) = path.to_str() {
+                        self.source = path.into();
+                        self.signed_folder = None;
+                    } else {
+                        self.report = "The source folder path must be valid UTF-8.".into();
+                    }
+                }
+                let ready = !self.source.trim().is_empty() && !self.seed.trim().is_empty()
+                    && !self.pack.trim().is_empty() && !access.link.is_empty();
+                if self.seed.trim().is_empty() {
+                    ui.label("Choose a signing seed under Pack settings.");
+                }
+                if access.link.is_empty() {
+                    ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
+                }
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.source.trim().is_empty()
-                                && !self.seed.trim().is_empty()
-                                && !self.pack.trim().is_empty(),
-                            egui::Button::new("Build signed EXE"),
-                        )
-                        .clicked()
-                    {
+                    if ui.add_enabled(ready, egui::Button::new("Build signed installer")).clicked() {
                         self.build_installer(ui, access);
                     }
                     if let Some(folder) = &self.signed_folder
-                        && ui.button("Open EXE Folder").clicked()
+                        && ui.button("Open installer folder").clicked()
                         && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
                     {
                         self.report = format!("Could not open {}: {error}", folder.display());
                     }
                 });
+            });
+
+            ui.collapsing("Pack settings", |ui| {
+                self.release_settings(ui);
+                let label = ui.label("Pack ID");
+                if ui.add(presentation::gui_text_input(&mut self.pack)).labelled_by(label.id).changed() {
+                    self.cleanup_preview = None;
+                    self.signed_folder = None;
+                    self.report.clear();
+                }
+            });
+
+            ui.collapsing("Manage published releases", |ui| {
+                let ready = [&self.pack, &self.root, &self.seed].iter().all(|value| !value.trim().is_empty())
+                    && !access.link.is_empty();
+                if !ready {
+                    ui.label("Set the pack folder and seed in Pack settings and the Viewer link in Proton Drive settings.");
+                }
+                ui.add_enabled_ui(ready, |ui| {
+                    if ui.button("View release history").clicked() {
+                        self.start(ui, access, ReleaseAction::History);
+                    }
+                    let label = ui.label("Publication number from release history");
+                    ui.add(presentation::gui_text_input(&mut self.publication)).labelled_by(label.id);
+                    let publication = self.publication.trim().parse::<u64>().ok().filter(|number| *number > 0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(publication.is_some(), egui::Button::new("Restore earlier release…")).clicked()
+                            && let Some(publication) = publication
+                        {
+                            self.confirm = Some(ReleaseAction::Rollback(publication));
+                        }
+                        if ui.button("Stop offering the current release…").clicked() {
+                            self.confirm = Some(ReleaseAction::Retire);
+                        }
+                    });
+                    ui.collapsing("Remove unused files", |ui| {
+                        if ui.add_enabled(publication.is_some(), egui::Button::new("Stop keeping this older release…")).clicked()
+                            && let Some(publication) = publication
+                        {
+                            self.confirm = Some(ReleaseAction::Forget(publication));
+                        }
+                        if ui.button("Preview unused files").clicked() {
+                            self.start(ui, access, ReleaseAction::Cleanup(CleanupMode::Preview));
+                        }
+                        if let Some(report) = &self.cleanup_preview
+                            && ui.button("Move reviewed files to Trash…").clicked()
+                        {
+                            self.confirm = Some(ReleaseAction::Cleanup(CleanupMode::Reviewed(report.clone())));
+                        }
+                    });
+                });
+            });
+
+            ui.collapsing("Back up publishing keys and release history", |ui| {
+                let label = ui.label("Private backup folder");
+                ui.add(presentation::gui_text_input(&mut self.backup_folder)).labelled_by(label.id);
+                if ui.button("Choose backup folder…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    if let Some(path) = path.to_str() {
+                        self.backup_folder = path.into();
+                    } else {
+                        self.report = "The backup folder path must be valid UTF-8.".into();
+                    }
+                }
+                let ready = [&self.backup_folder, &self.seed, &self.pack, &self.root].iter().all(|value| !value.trim().is_empty());
+                if ui.add_enabled(ready, egui::Button::new("Create private backup")).clicked() {
+                    self.backup(ui, access);
+                }
             });
         });
         if let Some(action) = &self.confirm {
@@ -265,10 +308,25 @@ impl PackReleases {
                 }
             });
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add(egui::Label::new(&self.report).selectable(true));
-        });
-        false
+    }
+
+    fn release_settings(&mut self, ui: &mut egui::Ui) {
+        let label = ui.label("Pack folder in Proton Drive");
+        let changed = ui
+            .add(presentation::gui_text_input(&mut self.root))
+            .labelled_by(label.id)
+            .on_hover_text("The authenticated path for the folder shared by the Viewer link")
+            .changed();
+        if changed {
+            self.report.clear();
+        }
+        let seed_changed = self.signing_seed_field(ui);
+        if changed || seed_changed {
+            self.draft_review = None;
+            self.approved_executables.clear();
+            self.cleanup_preview = None;
+            self.signed_folder = None;
+        }
     }
 
     fn signing_seed_field(&mut self, ui: &mut egui::Ui) -> bool {
@@ -332,29 +390,30 @@ impl PackReleases {
         changed
     }
 
-    fn show_draft(&mut self, ui: &mut egui::Ui, access: &ShareAccess, draft: &Path) -> bool {
+    fn show_draft(&mut self, ui: &mut egui::Ui, access: &ShareAccess, draft: &Path) {
         presentation::gui_heading(ui, "Review mod pack");
-        ui.label(draft.display().to_string());
-        let busy = self.task.is_some();
+        ui.label(
+            draft
+                .file_name()
+                .unwrap_or(draft.as_os_str())
+                .to_string_lossy(),
+        )
+        .on_hover_text(draft.display().to_string());
+        let busy = self.busy();
+        let needs_settings = self.root.trim().is_empty() || self.seed.trim().is_empty();
         ui.add_enabled_ui(!busy, |ui| {
-            for (label, value) in [("Public Drive folder", &mut self.root)] {
-                let label = ui.label(label);
-                if ui
-                    .add(presentation::gui_text_input(value))
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.draft_review = None;
-                    self.approved_executables.clear();
-                    self.report.clear();
-                }
-            }
-            if self.signing_seed_field(ui) {
-                self.draft_review = None;
-                self.approved_executables.clear();
-            }
+            egui::CollapsingHeader::new("Pack settings")
+                .default_open(needs_settings)
+                .show(ui, |ui| {
+                    self.release_settings(ui);
+                });
         });
-        let ready = !self.root.trim().is_empty() && !self.seed.trim().is_empty();
+        let ready = !needs_settings && !access.link.is_empty();
+        if access.link.is_empty() {
+            ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
+        } else if needs_settings {
+            ui.label("Choose the pack folder and signing seed to preview the update.");
+        }
         let can_publish = self.draft_review.as_ref().is_some_and(|review| {
             !review.changes.no_changes
                 && review.manifest.files.iter().all(|file| {
@@ -365,19 +424,16 @@ impl PackReleases {
         let mut back = false;
         ui.horizontal_wrapped(|ui| {
             back = ui
-                .add_enabled(!busy, egui::Button::new("Back to upload list"))
+                .add_enabled(!busy, egui::Button::new("Back to mod packs"))
                 .clicked();
             if ui
-                .add_enabled(!busy && ready, egui::Button::new("Preview pack changes"))
+                .add_enabled(!busy && ready, egui::Button::new("Preview pack update"))
                 .clicked()
             {
                 self.start_draft(ui, access, draft, None);
             }
             if ui
-                .add_enabled(
-                    !busy && can_publish,
-                    egui::Button::new("Publish reviewed pack"),
-                )
+                .add_enabled(!busy && can_publish, egui::Button::new("Publish pack"))
                 .clicked()
                 && let Some(review) = self.draft_review.take()
             {
@@ -406,30 +462,67 @@ impl PackReleases {
                 ));
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for file in &changes.removed {
-                    ui.label(format!("Remove on update · {}", install_path(file)));
-                }
-                for file in &review.manifest.files {
-                    let label = install_path(file);
-                    if executable(&file.destination) {
-                        let mut approved = self.approved_executables.contains(&label);
-                        if ui
-                            .checkbox(&mut approved, format!("Approve {label}"))
-                            .changed()
-                        {
-                            if approved {
-                                self.approved_executables.insert(label);
-                            } else {
-                                self.approved_executables.remove(&label);
+                if !changes.no_changes
+                    && review
+                        .manifest
+                        .files
+                        .iter()
+                        .any(|file| executable(&file.destination))
+                {
+                    egui::CollapsingHeader::new("Approve executable files")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.label("Approve each executable to enable Publish pack.");
+                            for file in review
+                                .manifest
+                                .files
+                                .iter()
+                                .filter(|file| executable(&file.destination))
+                            {
+                                let label = install_path(file);
+                                let mut approved = self.approved_executables.contains(&label);
+                                if ui.checkbox(&mut approved, &label).changed() {
+                                    if approved {
+                                        self.approved_executables.insert(label);
+                                    } else {
+                                        self.approved_executables.remove(&label);
+                                    }
+                                }
                             }
+                        });
+                }
+                if !changes.removed.is_empty() {
+                    ui.collapsing("Files removed on update", |ui| {
+                        for file in &changes.removed {
+                            ui.label(install_path(file));
                         }
-                    } else {
-                        ui.label(label);
-                    }
+                    });
+                }
+                ui.collapsing(
+                    format!("All install files ({})", review.manifest.files.len()),
+                    |ui| {
+                        for file in &review.manifest.files {
+                            ui.label(install_path(file));
+                        }
+                    },
+                );
+            });
+        }
+        if self.draft_review.is_none() && !busy {
+            ui.separator();
+            ui.strong(format!("Pack files ({})", self.draft_destinations.len()));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for path in &self.draft_destinations {
+                    ui.label(path);
                 }
             });
         }
-        back
+        if back {
+            self.draft = None;
+            self.draft_review = None;
+            self.approved_executables.clear();
+            self.report.clear();
+        }
     }
 
     fn start_draft(
@@ -564,9 +657,7 @@ impl PackReleases {
                     .canonicalize()
                     .context("Open the Downloader source checkout")?;
                 ensure!(
-                    source.join("Makefile").is_file()
-                        && source.join("scripts/sign-pack-installer.sh").is_file()
-                        && source.join("brahmin-client/Cargo.toml").is_file(),
+                    installer_source(&source),
                     "Choose a Downloader source checkout with signed installer packaging."
                 );
                 let mut seed = crate::read_pack_seed(&seed)?;
@@ -607,6 +698,12 @@ impl PackReleases {
     }
 }
 
+fn installer_source(folder: &Path) -> bool {
+    folder.join("Makefile").is_file()
+        && folder.join("scripts/sign-pack-installer.sh").is_file()
+        && folder.join("brahmin-client/Cargo.toml").is_file()
+}
+
 fn install_path(file: &brahmin_core::pack::PackFile) -> String {
     use brahmin_core::pack::InstallRoot;
 
@@ -626,4 +723,35 @@ fn executable(destination: &str) -> bool {
                 .iter()
                 .any(|kind| extension.eq_ignore_ascii_case(kind))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_a_pack_and_lists_install_paths_before_contacting_proton() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("draft.json");
+        std::fs::write(
+            &path,
+            r#"{
+            "pack_id": "fallout76",
+            "version": "1",
+            "files": [{"source":"local.ini","destination":"xscal.ini","root":"game"}]
+        }"#,
+        )?;
+        let mut releases = PackReleases {
+            root: "/my-files/Pack".into(),
+            seed: "existing.seed".into(),
+            ..Default::default()
+        };
+        releases.open_draft(path.clone());
+        assert_eq!(releases.draft.as_deref(), Some(path.as_path()));
+        assert_eq!(releases.draft_destinations, ["game/xscal.ini"]);
+        assert_eq!(releases.root, "/my-files/Pack");
+        assert_eq!(releases.seed, "existing.seed");
+        assert!(!releases.busy());
+        Ok(())
+    }
 }

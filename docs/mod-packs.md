@@ -19,8 +19,8 @@ When your friend publishes an update, reopen the same installer. Use **Undo Last
 2. Mark any adult-content mod as **NSFW**. Use **Pack Files** and **Dependency bundles** to check what each mod brings along. Files shared by several mods are included once.
 3. If your pack includes xScal, put its `loadorder.txt` in the xScal bundle at the path xScal expects. The pack installer copies it as supplied. Include ReShade files only if you want them in the pack.
 4. Choose **Make mod pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
-   To continue with a saved draft, open **Import from Manager** in Publisher and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish.
-5. On Linux, open **Publisher → Pack releases** to check what friends can install. Use **Roll back** to make an earlier release available again. **Retire current release** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
+   To continue with a saved draft, open **Publisher → Mod packs → Open Manager pack draft** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish.
+5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Stop offering the current release** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 
@@ -28,7 +28,7 @@ The terminal Manager can also make a draft. On Mods, press **P** to save it, **N
 
 Sign in to Proton Drive on the Linux computer that will publish the pack. Create a separate folder in Proton Drive and share it with **Viewer** access. Copy the entire link, including the part after `#`. Use a pack folder with no separate Viewer password if you plan to make an EXE for friends.
 
-For a brand-new pack, open **Pack releases** or a pack draft in Publisher and choose **Create signing seed**. Publisher creates the private file and fills in its path. For an existing pack, choose **Choose existing seed** and select the same seed you used to publish it. From the terminal, use `brahmin-admin pack-create-seed "$HOME/brahmin-pack.seed"` to create a seed.
+For a brand-new pack, open **Mod packs → Pack settings** or a pack draft in Publisher and choose **Create signing seed**. Publisher creates the private file and fills in its path. For an existing pack, choose **Choose existing seed** and select the same seed you used to publish it. From the terminal, use `brahmin-admin pack-create-seed "$HOME/brahmin-pack.seed"` to create a seed.
 
 Back up that file somewhere private. Start the Manager from a terminal that has these three settings. Fill in your own values and keep the Viewer link and seed file private.
 
@@ -51,13 +51,13 @@ The Publisher desktop app uses its **Settings** screen for the Viewer link. Mana
 
 ## Make the Windows EXE
 
-Use **Publisher → Pack releases → Windows installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build signed EXE**, then choose **Open EXE Folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
+Use **Publisher → Mod packs → Build the Windows installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build signed installer**, then choose **Open installer folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 
 ## Back up your pack
 
-In Publisher, open **Pack releases → Pack recovery backup**. Enter an existing private backup folder and choose **Back up pack recovery files**. You can do this before the first publish, then again once you have release history.
+In Publisher, open **Mod packs → Back up publishing keys and release history**. Enter an existing private backup folder and choose **Create private backup**. You can do this before the first publish, then again once you have release history.
 
 Publisher saves a new copy each time. The backup contains your signing seed, any release history files that belong to that seed, and a settings file with the pack ID, Drive folder, and Viewer link. Keep this folder somewhere only you can read. Put a copy on an encrypted backup drive if you want it to survive a Linux disk failure.
 

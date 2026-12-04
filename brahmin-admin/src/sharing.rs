@@ -34,7 +34,7 @@ use crate::{
 const HELP: &[(&str, &str)] = &[
     (
         "Send a mod pack to friends",
-        "In Manager, choose Make mod pack to review which files will upload, be reused, or leave the pack. In the Publisher desktop window, open Pack releases to manage what friends can install. Under Windows installer, build the signed EXE and open its folder. Friends can reopen that same EXE when you publish an update.",
+        "In Manager, choose Make mod pack to review which files will upload, be reused, or leave the pack. In Publisher, open Mod packs to review a saved pack draft, manage published releases, or build the Windows installer. Friends can reopen that same EXE when you publish an update.",
     ),
     (
         "Set up your Proton Drive folder",
@@ -66,7 +66,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Import a saved profile",
-        "In Manager, export the saved profile for Publisher. In Publisher, choose Import profile (X in the terminal), enter the path to the JSON file Manager saved, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
+        "In Manager, export the saved profile for Publisher. In Publisher, choose Mod catalog → Import saved profile (X in the terminal), enter the path to the JSON file Manager saved, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
     ),
     (
         "Manage downloader presets",
@@ -1997,16 +1997,13 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
         },
         Box::new(move |context| {
             presentation::gui_style(&context.egui_ctx);
-            let screen = if app.access.link.is_empty() {
-                app.settings()
-            } else {
-                Screen::Main
-            };
+            let pack_releases = crate::pack_release_gui::PackReleases::new(&app.drive);
             Ok(Box::new(Desktop {
                 app,
                 confirm: false,
-                pack_releases: None,
-                screen,
+                pack_releases,
+                show_packs: true,
+                screen: Screen::Main,
                 herd: Herd::new(),
                 logo: context.egui_ctx.load_texture(
                     "brahmin-logo",
@@ -2026,7 +2023,8 @@ pub fn gui(catalog: &Path, mods_root: &Path) -> Result<()> {
 struct Desktop {
     app: Sharing,
     confirm: bool,
-    pack_releases: Option<crate::pack_release_gui::PackReleases>,
+    pack_releases: crate::pack_release_gui::PackReleases,
+    show_packs: bool,
     screen: Screen,
     herd: Herd,
     logo: egui::TextureHandle,
@@ -2043,6 +2041,7 @@ impl eframe::App for Desktop {
             app,
             confirm,
             pack_releases,
+            show_packs,
             screen,
             herd,
             logo,
@@ -2053,7 +2052,9 @@ impl eframe::App for Desktop {
             .as_ref()
             .map_or(app.status.as_str(), |picker| &picker.status);
         presentation::gui_status(ui, herd, if status.is_empty() { "Ready" } else { status });
-        if !matches!(screen, Screen::Errors) {
+        if !matches!(screen, Screen::Errors)
+            && (!*show_packs || matches!(screen, Screen::Settings(_)))
+        {
             let height = (ui.available_height() * 0.25).clamp(44.0, 120.0);
             egui::Panel::bottom("publisher_errors")
                 .resizable(false)
@@ -2065,22 +2066,60 @@ impl eframe::App for Desktop {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         presentation::gui_brand(ui, logo, "Publisher");
-        if let Some(releases) = pack_releases {
-            if releases.show(ui, &app.access) {
-                *pack_releases = None;
-            }
-            return;
-        }
-        presentation::gui_navigation(ui, screen, "Upload list", app.task.is_none(), || {
-            app.settings()
+        let busy = app.task.is_some() || pack_releases.busy();
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let main = matches!(screen, Screen::Main);
+                if ui
+                    .selectable_label(main && *show_packs, "Mod packs")
+                    .clicked()
+                {
+                    *show_packs = true;
+                    *screen = Screen::Main;
+                    *confirm = false;
+                }
+                if ui
+                    .selectable_label(main && !*show_packs, "Mod catalog")
+                    .clicked()
+                {
+                    *show_packs = false;
+                    *screen = Screen::Main;
+                }
+                if ui
+                    .selectable_label(
+                        matches!(screen, Screen::Settings(_)),
+                        "Proton Drive settings",
+                    )
+                    .clicked()
+                    && !matches!(screen, Screen::Settings(_))
+                {
+                    *screen = app.settings();
+                }
+                ui.menu_button("Help", |ui| {
+                    for (label, destination) in [
+                        ("Publisher help", Screen::Help(0)),
+                        ("Error log", Screen::Errors),
+                        ("About", Screen::About(0)),
+                    ] {
+                        if ui.button(label).clicked() {
+                            *screen = destination;
+                            ui.close();
+                        }
+                    }
+                });
+            });
         });
         if !matches!(screen, Screen::Main) {
             *confirm = false;
         }
         match screen {
             Screen::Settings(form) => {
-                if form.gui(ui) && app.apply_settings(form) {
-                    *screen = Screen::Main;
+                if form.gui(ui) {
+                    let previous_drive = app.drive.clone();
+                    if app.apply_settings(form) {
+                        pack_releases.update_settings(&previous_drive, &app.drive);
+                        *screen = Screen::Main;
+                    }
                 }
                 return;
             }
@@ -2098,10 +2137,14 @@ impl eframe::App for Desktop {
             }
             Screen::Main => {}
         }
+        if *show_packs {
+            pack_releases.show(ui, &app.access);
+            return;
+        }
         match app.view {
             View::ProfileImport => {
-                presentation::gui_heading(ui, "Import from Manager");
-                ui.label("Choose a saved profile or mod pack draft from Manager.");
+                presentation::gui_heading(ui, "Import a saved profile");
+                ui.label("Import a saved Manager profile into the private mod catalog.");
                 ui.label(format!("Mods directory: {}", app.root.display()));
                 let label = ui.label("Manager JSON file");
                 if ui
@@ -2118,7 +2161,7 @@ impl eframe::App for Desktop {
                 }
                 let mut preview_selected = false;
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Back to upload list").clicked() {
+                    if ui.button("Back to mod catalog").clicked() {
                         app.view = View::Upload;
                         app.profile_preview = None;
                     }
@@ -2150,7 +2193,7 @@ impl eframe::App for Desktop {
                             app.profile_preview
                                 .as_ref()
                                 .is_some_and(profile_import::Proposal::can_apply),
-                            egui::Button::new("Apply import"),
+                            egui::Button::new("Save profile to catalog"),
                         )
                         .clicked()
                     {
@@ -2162,9 +2205,8 @@ impl eframe::App for Desktop {
                     if store::read_json::<serde_json::Value>(&path)
                         .is_ok_and(|document| profile_import::is_pack_draft(&document))
                     {
-                        let mut releases = crate::pack_release_gui::PackReleases::new(&app.drive);
-                        releases.open_draft(path);
-                        *pack_releases = Some(releases);
+                        pack_releases.open_draft(path);
+                        *show_packs = true;
                         app.view = View::Upload;
                         app.profile_preview = None;
                     } else {
@@ -2186,7 +2228,7 @@ impl eframe::App for Desktop {
                     if ui
                         .add_enabled(
                             app.task.is_none(),
-                            egui::Button::new("Publish these changes"),
+                            egui::Button::new("Publish catalog update"),
                         )
                         .clicked()
                     {
@@ -2208,7 +2250,7 @@ impl eframe::App for Desktop {
                 return;
             }
             View::Presets => {
-                if ui.button("Back to upload list").clicked() {
+                if ui.button("Back to mod catalog").clicked() {
                     app.view = View::Upload;
                 }
                 if let Err(error) = app.presets.gui(ui, &app.state) {
@@ -2218,7 +2260,7 @@ impl eframe::App for Desktop {
             }
             View::Rollback => {
                 presentation::gui_heading(ui, "Roll back the public catalog");
-                if ui.button("Back to upload list").clicked() {
+                if ui.button("Back to mod catalog").clicked() {
                     app.view = View::Upload;
                 }
                 if app.saved_catalogs.is_empty() {
@@ -2287,7 +2329,7 @@ impl eframe::App for Desktop {
                     return;
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Back to upload list").clicked() {
+                    if ui.button("Back to mod catalog").clicked() {
                         app.view = View::Upload;
                     }
                     if ui
@@ -2532,71 +2574,61 @@ impl eframe::App for Desktop {
             return;
         }
 
+        presentation::gui_heading(ui, "Mod catalog");
         ui.add_enabled_ui(app.task.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Import from Manager…").clicked() {
+                if ui.button("Import saved profile…").clicked() {
                     *confirm = false;
                     app.open_profile_import();
-                }
-                if ui.button("Presets…").clicked() {
-                    *confirm = false;
-                    app.open_presets();
-                }
-                if ui.button("View remote files").clicked() {
-                    *confirm = false;
-                    app.show_remote(screen);
-                }
-                if ui.button("Roll back public catalog…").clicked() {
-                    *confirm = false;
-                    app.open_rollback(screen);
-                }
-                if ui.button("Select upload files…").clicked() {
-                    *confirm = false;
-                    app.show_picker(PickerMode::Upload);
                 }
                 if ui.button("Add mod…").clicked() {
                     *confirm = false;
                     app.show_picker(PickerMode::Add);
                 }
-                if ui
-                    .button("Save local JSON")
-                    .on_hover_text("Save fallout76_mods_versions.json beside the private catalog.")
-                    .clicked()
-                {
+                if ui.button("Choose files to share…").clicked() {
                     *confirm = false;
-                    app.generate();
+                    app.show_picker(PickerMode::Upload);
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Public Drive folder");
-                ui.label(&app.drive);
-                if ui.button("Check Proton Drive").clicked() {
+                if ui.button("Edit presets…").clicked() {
                     *confirm = false;
-                    app.check_setup();
-                }
-                if ui
-                    .add_enabled(app.task.is_none(), egui::Button::new("Back up catalog"))
-                    .clicked()
-                {
-                    *confirm = false;
-                    app.backup_catalog();
+                    app.open_presets();
                 }
                 if ui
                     .add_enabled(
-                        app.task.is_none(),
-                        egui::Button::new("Download catalog backup"),
+                        app.can_publish(),
+                        egui::Button::new("Preview catalog update…"),
                     )
-                    .clicked()
-                {
-                    *confirm = false;
-                    app.restore_catalog();
-                }
-                if ui
-                    .add_enabled(app.can_publish(), egui::Button::new("Upload & publish"))
                     .clicked()
                 {
                     *confirm = app.prepare_upload(screen);
                 }
+                ui.menu_button("Catalog tools", |ui| {
+                    for (label, action) in [
+                        (
+                            "Save catalog JSON locally",
+                            Sharing::generate as fn(&mut Sharing),
+                        ),
+                        ("Check Proton Drive", Sharing::check_setup),
+                        ("Back up private catalog", Sharing::backup_catalog),
+                        ("Download private catalog backup", Sharing::restore_catalog),
+                    ] {
+                        if ui.button(label).clicked() {
+                            *confirm = false;
+                            action(app);
+                            ui.close();
+                        }
+                    }
+                    if ui.button("View remote catalog files").clicked() {
+                        *confirm = false;
+                        app.show_remote(screen);
+                        ui.close();
+                    }
+                    if ui.button("Restore an earlier public catalog…").clicked() {
+                        *confirm = false;
+                        app.open_rollback(screen);
+                        ui.close();
+                    }
+                });
             });
             if *confirm {
                 ui.horizontal_wrapped(|ui| {
@@ -2632,14 +2664,6 @@ impl eframe::App for Desktop {
             }
         }
         ui.separator();
-        presentation::gui_heading(ui, "Upload list");
-        if ui
-            .add_enabled(app.task.is_none(), egui::Button::new("Pack releases"))
-            .clicked()
-        {
-            *confirm = false;
-            *pack_releases = Some(crate::pack_release_gui::PackReleases::new(&app.drive));
-        }
         if let Some(draft) = app.presets.pending() {
             ui.collapsing(
                 format!("{} pending preset changes", draft.changes().len()),

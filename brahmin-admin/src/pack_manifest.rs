@@ -36,6 +36,24 @@ pub(crate) struct Source {
     destination: String,
 }
 
+#[cfg(feature = "gui")]
+pub(crate) fn draft_contents(path: &Path) -> Result<(String, Vec<String>)> {
+    let draft: Draft = crate::store::read_json(path)?;
+    anyhow::ensure!(!draft.files.is_empty(), "Pack draft contains no files.");
+    let destinations = draft
+        .files
+        .into_iter()
+        .map(|file| {
+            let root = match file.root {
+                InstallRoot::Game => "game",
+                InstallRoot::Documents => "documents",
+            };
+            format!("{root}/{}", file.destination)
+        })
+        .collect();
+    Ok((draft.pack_id, destinations))
+}
+
 pub fn print(path: &Path) -> Result<()> {
     let (manifest, _) = build(path)?;
     serde_json::to_writer_pretty(io::stdout().lock(), &manifest)?;
