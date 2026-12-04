@@ -152,7 +152,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                     let keys = if browser.downloading() {
                         "C Cancel download\nPgUp/PgDn Scroll status"
                     } else {
-                        "Enter Save app    Tab Mods    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit"
+                        "Enter Download app    Tab Mods    R Refresh catalog\nS Settings    H Help    L Full error log    V About    Q Quit"
                     };
                     frame.render_widget(
                         Paragraph::new(format!("{keys}\n{details}")).wrap(Wrap { trim: true }),
@@ -199,7 +199,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                 } else if browser.downloading() {
                     "C Cancel download (verified files are kept)\nPgUp/PgDn Scroll status"
                 } else {
-                    "Enter Download    Space Queue    A Queue missing and outdated    D Download queue    E Empty queue\nU Uninstall    X Remove unpublished    Tab Apps    R Refresh catalog    K Clear kept downloads\nS Settings    H Help    L Full error log    V About    Q Quit"
+                    "Enter Install/update    Space Queue    A Queue missing and outdated    D Download queue    E Empty queue\nU Uninstall    X Remove unpublished    Tab Apps    R Refresh catalog    K Clear kept downloads\nS Settings    H Help    L Full error log    V About    Q Quit"
                 };
                 let status_text = format!(
                     "{keys}\n{}\n{}{details}",

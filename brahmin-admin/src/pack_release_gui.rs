@@ -105,7 +105,7 @@ impl PackReleases {
             let ready = [&self.pack, &self.root, &self.seed]
                 .iter()
                 .all(|value| !value.trim().is_empty());
-            let label = ui.label("Publication number");
+            let label = ui.label("Publication number for rollback or removal from retention");
             ui.add(presentation::gui_text_input(&mut self.publication))
                 .labelled_by(label.id);
             let publication = self
@@ -121,14 +121,14 @@ impl PackReleases {
                         self.start(ui, access, ReleaseAction::History);
                     }
                     if let Some(publication) = publication {
-                        if ui.button("Roll back").clicked() {
+                        if ui.button("Republish this publication…").clicked() {
                             self.confirm = Some(ReleaseAction::Rollback(publication));
                         }
-                        if ui.button("Stop retaining").clicked() {
+                        if ui.button("Stop retaining this publication…").clicked() {
                             self.confirm = Some(ReleaseAction::Forget(publication));
                         }
                     }
-                    if ui.button("Retire current release").clicked() {
+                    if ui.button("Retire current release…").clicked() {
                         self.confirm = Some(ReleaseAction::Retire);
                     }
                 });
@@ -137,7 +137,7 @@ impl PackReleases {
                         self.start(ui, access, ReleaseAction::Cleanup(CleanupMode::Preview));
                     }
                     if let Some(report) = &self.cleanup_preview
-                        && ui.button("Move reviewed files to Trash").clicked()
+                        && ui.button("Move reviewed files to Trash…").clicked()
                     {
                         self.confirm = Some(ReleaseAction::Cleanup(CleanupMode::Reviewed(
                             report.clone(),

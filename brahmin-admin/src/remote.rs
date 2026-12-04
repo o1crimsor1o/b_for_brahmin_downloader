@@ -235,7 +235,7 @@ impl Inventory {
                             ui.label(egui::RichText::new(&row.path).strong());
                             if let Some(target) = &row.target
                                 && ui
-                                    .add_enabled(enabled, egui::Button::new("Delete…"))
+                                    .add_enabled(enabled, egui::Button::new("Move to Trash…"))
                                     .clicked()
                             {
                                 selected = Some(target.clone());

@@ -179,11 +179,13 @@ undo the selected preset's changes. The GUI offers **Review pending changes**
 and **Undo**. The draft stays in the running publisher until uploaded or
 discarded.
 
-Back on the upload list, **Generate JSON** previews the draft against the
-local selection. Choose **Upload & publish**, then **Publish presets only**
-(**U**, then **Y** in the TUI) to update only the JSON on an existing share.
-To include selected files in the same operation, including the first
-publication, choose **Publish presets and selected files** (**U**, then **A**).
+Back on the upload list, **Save local JSON** writes
+`fallout76_mods_versions.json` beside the private catalog. Choose
+**Upload & publish**, then **Preview presets only** (**U**, then **Y** in the TUI)
+to review a JSON-only update to an existing share. To include selected files,
+including on the first publication, choose **Preview files and presets**
+(**U**, then **A**). If there are no presets, choose **Preview files and catalog**
+(**U**, then **Y**). Confirm from the preview with **Publish these changes**.
 The publisher saves the private preset lists after a successful upload and
 keeps the pending draft on failure. Deleting a preset leaves the master mod
 records and their files on disk and on Drive.
@@ -214,7 +216,7 @@ Edit a mod once under `mods` to update the record referenced by every list.
 A mod can appear in several lists and once per list. Edit the lists in the
 private JSON. They are included in private catalog backup and restore.
 
-**Generate JSON** and **Upload & publish** turn each list into a downloader
+**Save local JSON** and **Upload & publish** turn each list into a downloader
 preset. The public manifest includes its ID, display name, and ordered IDs
 of selected shared mods with downloadable files. List descriptions stay in
 the private catalog. The generated **ALL** preset shows the entire published
@@ -226,18 +228,18 @@ a preset, edit or delete the list and publish again. The publisher stamps
 Downloaders can then choose **Refresh catalog** (**R** in the TUI) to fetch
 the new names, membership, and ordering.
 
-## Show remote
+## View remote files
 
-From the upload list choose **Show remote** or press **R** in the TUI. The
+From the upload list choose **View remote files** or press **R** in the TUI. The
 view combines the actual public file paths with the published
 catalog. It shows mod or app name and version, Nexus Mods link or app URL,
 preset names, and the expected size, SHA-256, and update policy from the JSON.
 It flags files on Drive without a catalog entry and catalog files missing
 from Drive. Standalone files under `extra/` may legitimately have no catalog
 entry. The view reads metadata and does not download the files to verify their
-contents. Choose **Refresh remote** or press **R** to recheck.
+contents. Choose **Refresh remote files** or press **R** to recheck.
 
-To remove a file from the share, click **Delete…** on its row or select it
+To remove a file from the share, click **Move to Trash…** on its row or select it
 and press **Delete** or **D** in the TUI. Review the file path and confirm
 **Move to Trash** (**Y** in the TUI). The publisher uses the signed-in
 Proton Drive CLI and verifies the file belongs to the configured Viewer
@@ -278,8 +280,8 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
    URL, or selected attachments, then choose **Save mod**. The mod ID stays stable
    for presets. New INI and JSON attachments use `install_if_missing` so
    the downloader preserves existing configs. Other new files use
-   `overwrite`. **Generate JSON** (**G**) previews the selected mod files.
-4. Review the selection offline through **Generate JSON** or the `plan`
+   `overwrite`. **Save local JSON** (**G**) saves the catalog JSON for the selected mod files.
+4. Review the selection offline through **Save local JSON** or the `plan`
    command. Complete [publishing settings](#configure-publishing) before
    uploading.
 5. Choose **Upload & publish** (**U** in the TUI) and pick what to publish.
@@ -321,7 +323,7 @@ The public catalog follows the private catalog. When you publish:
 - An unshared mod or a deselected file is removed from the catalog. The
   preview lists it under **Remove** or **No longer in the catalog**.
 - Old files stay on Drive until you move them to Trash from
-  [Show remote](#show-remote).
+  [View remote files](#view-remote-files).
 
 Downloaders 0.21.0 and later mark the changed mod **Update available**. Their
 update removes the files the new version no longer has, and they can uninstall
@@ -349,7 +351,7 @@ until you run `app-set` again.
 
 `brahmin-admin app-unshare admin_catalog.json <app-id>` removes the app from
 the public catalog at the next publish. Its builds stay on Drive until
-**Show remote** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
+**View remote files** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
 apps from their **Apps** tab. Editing apps in the publisher GUI and TUI is
 planned; use `app-set` for now.
 
@@ -418,7 +420,7 @@ private archive as `fallout76_mods_versions-<timestamp>.json`. It checks the
 folder and its ancestors for shared access first, as the backup command does.
 If the save fails, nothing is published.
 
-Choose **Roll back…** in the GUI or press **B** in the TUI. Pick a saved
+Choose **Roll back public catalog…** in the GUI or press **B** in the TUI. Pick a saved
 catalog, newest first, to see its **Publish preview**. The preview lists the
 changes compared with the live catalog. Choose **Publish these changes** to
 republish it with a new timestamp. The rollback is refused if any file it
@@ -437,11 +439,11 @@ brahmin-admin-tui rollback admin_catalog.json /my-files/Fallout76_Public \
 Install and authenticate the Proton Drive CLI as described in the
 [QA runbook](qa.md).
 
-In the GUI, choose **Back up catalog** or **Restore backup** on the upload
+In the GUI, choose **Back up catalog** or **Download catalog backup** on the upload
 list. In the TUI, press **K** or **O**. Both use the configured public folder
 and the private archive (`BRAHMIN_PRIVATE_DIR`, default
 `/my-files/Fallout76_Private_Archive`). Back up uploads the saved catalog, so
-publish or discard pending preset changes first. Restore downloads the backup
+publish or discard pending preset changes first. Download catalog backup saves the backup
 to a new `admin_catalog.restored-<time>.json` beside the open catalog and
 never replaces the open one. To use it, open the publisher with that file.
 

@@ -63,7 +63,7 @@ file lists and a checkbox for the whole mod.
 Open **Presets…** (**P** in the terminal) to queue preset adds, renames,
 deletions, and membership edits. **Upload & publish** can publish only
 the updated JSON or include selected files. Deleting a preset keeps its
-mods and files. **Show remote** (**R** in the publisher) compares the
+mods and files. **View remote files** (**R** in the publisher) compares the
 public Drive file list with the published catalog and lets you move a
 selected remote file to Proton Drive Trash.
 [Publisher guide](docs/publisher.md#edit-presets-in-the-publisher)
@@ -76,8 +76,8 @@ the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
 is uploaded. On the CLI, add `--dry-run` to `publish` to print it and stop.
 The public catalog follows the private catalog. Changed files upload to new
 content-addressed paths, and unshared mods are removed from the catalog. Old
-files stay on Drive until **Show remote** moves them to Trash. Each publish
-first saves the outgoing catalog privately, and **Roll back…** (**B** in the
+files stay on Drive until **View remote files** moves them to Trash. Each publish
+first saves the outgoing catalog privately, and **Roll back public catalog…** (**B** in the
 terminal) republishes a saved one.
 [Publish preview](docs/publisher.md#select-generate-and-publish) ·
 [Update and remove mods](docs/publisher.md#update-and-remove-published-mods) ·

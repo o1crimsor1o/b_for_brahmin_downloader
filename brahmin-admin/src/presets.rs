@@ -264,7 +264,10 @@ impl Editor {
                 result = self.rename();
             }
             if ui
-                .add_enabled(self.id().is_some(), egui::Button::new("Delete preset"))
+                .add_enabled(
+                    self.id().is_some(),
+                    egui::Button::new("Queue preset deletion"),
+                )
                 .clicked()
             {
                 self.delete();
@@ -574,6 +577,6 @@ impl Editor {
             ),
             queue,
         );
-        "↑↓ Select    Tab Switch pane    Space Toggle mod\nA Add    N Rename    D Delete    X Discard all    Q Review    Esc Back"
+        "↑↓ Select    Tab Switch pane    Space Toggle mod\nA Add    N Rename    D Queue deletion    X Discard all    Q Review    Esc Back"
     }
 }

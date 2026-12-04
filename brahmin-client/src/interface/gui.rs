@@ -159,7 +159,7 @@ impl eframe::App for Application {
                 if ui
                     .add_enabled(
                         self.browser.selected_mod().is_some(),
-                        egui::Button::new("Download selected mod"),
+                        egui::Button::new("Install or update selected mod"),
                     )
                     .clicked()
                 {
@@ -302,7 +302,7 @@ impl Application {
                     .selected_app()
                     .is_some_and(|app| app.build(Platform::current()).is_some());
                 if ui
-                    .add_enabled(available, egui::Button::new("Save selected app"))
+                    .add_enabled(available, egui::Button::new("Download selected app"))
                     .clicked()
                 {
                     self.browser.install_app();

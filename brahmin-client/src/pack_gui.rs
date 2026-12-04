@@ -510,7 +510,7 @@ impl eframe::App for Installer {
                         Err(error) => self.status = format!("{error:#}"),
                     }
                 }
-                if ui.button("Do It for Me").clicked() {
+                if ui.button("Preview Config Changes").clicked() {
                     match self.get_preview() {
                         Ok(preview) => self.preview = Some(preview),
                         Err(error) => self.status = format!("{error:#}"),

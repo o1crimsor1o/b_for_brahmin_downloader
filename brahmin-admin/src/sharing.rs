@@ -66,7 +66,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Import a saved profile",
-        "Choose Import profile (X in the terminal), enter the path to b_for_brahmin_export.json, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
+        "In Manager, export the saved profile for Publisher. In Publisher, choose Import profile (X in the terminal), enter the path to the JSON file Manager saved, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
     ),
     (
         "Manage downloader presets",
@@ -74,7 +74,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Preview or publish",
-        "Generate JSON (G) previews the draft. Use Upload & publish (U), then Publish presets only (Y) to change the JSON on an existing share. To publish mod files as well, choose Publish presets and selected files (A). Review the Publish preview and choose Publish these changes (Y). Downloaders can refresh to see the update.",
+        "Save local JSON (G) writes fallout76_mods_versions.json beside the private catalog. Use Upload & publish (U), then Preview presets only (Y) to change the JSON on an existing share. To publish mod files as well, choose Preview files and presets (A). Review the Publish preview and choose Publish these changes (Y). Downloaders can refresh to see the update.",
     ),
     (
         "Update or remove a mod",
@@ -90,11 +90,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Back up and restore the private catalog",
-        "Back up catalog (K in the TUI) uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Restore backup (O) downloads the backup to a new admin_catalog.restored-<time>.json beside the open catalog and never replaces it. Open the publisher with that file to use it.",
+        "Back up catalog (K in the TUI) uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Download catalog backup (O) saves a separate admin_catalog.restored-<time>.json file beside the open catalog. Open the publisher with that file to use it.",
     ),
     (
         "Inspect the public share",
-        "Show remote (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Delete (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod and app files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote (R) to recheck the share.",
+        "View remote files (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Move to Trash (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod and app files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote files (R) to recheck the share.",
     ),
 ];
 
@@ -388,7 +388,7 @@ impl Sharing {
             upload_picker: None,
             view: View::Upload,
             presets: presets::Editor::default(),
-            profile_path: "b_for_brahmin_export.json".into(),
+            profile_path: String::new(),
             profile_preview: None,
             #[cfg(feature = "tui")]
             profile_scroll: 0,
@@ -684,14 +684,22 @@ impl Sharing {
         })
     }
 
+    fn upload_apps(&self) -> impl Iterator<Item = &brahmin_core::catalog::CatalogApp> {
+        self.state
+            .apps
+            .values()
+            .filter(|app| app.shared && !app.files.is_empty())
+    }
+
     fn has_upload_files(&self) -> bool {
         self.upload_mods().next().is_some()
             || !self.state.extra_files.is_empty()
-            || !self.state.apps.is_empty()
+            || self.upload_apps().next().is_some()
     }
 
     fn open_profile_import(&mut self) {
         self.profile_preview = None;
+        self.status.clear();
         #[cfg(feature = "tui")]
         {
             self.profile_scroll = 0;
@@ -700,6 +708,10 @@ impl Sharing {
     }
 
     fn preview_profile(&mut self) {
+        if self.profile_path.trim().is_empty() {
+            self.status = "Enter the path to the profile JSON file saved by Manager.".into();
+            return;
+        }
         #[cfg(feature = "tui")]
         {
             self.profile_scroll = 0;
@@ -709,7 +721,14 @@ impl Sharing {
             Path::new(self.profile_path.trim()),
             &self.root,
         ) {
-            Ok(proposal) => Some(proposal),
+            Ok(proposal) => {
+                self.status = if proposal.can_apply() {
+                    "Review the preview, then apply to save to your private catalog.".into()
+                } else {
+                    "Fix the listed issues, then preview the import again.".into()
+                };
+                Some(proposal)
+            }
             Err(error) => {
                 self.status = self
                     .errors
@@ -759,7 +778,9 @@ impl Sharing {
 
     fn show_remote(&mut self, screen: &mut Screen) {
         if let Err(error) = self.access.validate(presentation::SETTINGS_LOCATION) {
-            self.status = self.errors.record("Show remote", &error, &self.access);
+            self.status = self
+                .errors
+                .record("View remote files", &error, &self.access);
             *screen = self.settings();
             return;
         }
@@ -768,7 +789,7 @@ impl Sharing {
         self.bulk_trash = None;
         let access = self.access.clone();
         self.start(
-            "Show remote",
+            "View remote files",
             "Reading the public Drive folder and catalog…",
             move || {
                 let inventory = publisher_runtime()?.block_on(remote::inspect(&access))?;
@@ -857,7 +878,7 @@ impl Sharing {
         let access = self.access.clone();
         let root = self.drive.clone();
         self.start(
-            "Delete remote file",
+            "Move remote file to Trash",
             "Moving the file to Proton Drive Trash…",
             move || {
                 let runtime = publisher_runtime()?;
@@ -895,14 +916,18 @@ impl Sharing {
             self.root.clone(),
             self.presets.pending().cloned(),
         );
-        self.start("Generate JSON", "Generating public JSON…", move || {
-            let mut catalog = store::load_or_create_catalog(&path)?;
-            if let Some(draft) = draft {
-                draft.apply(&mut catalog)?;
-            }
-            let output = selection::export_catalog_manifest(&catalog, &path, &root)?;
-            Ok(TaskOutput::Status(format!("Saved {}", output.display())))
-        });
+        self.start(
+            "Save local JSON",
+            "Saving a local copy of the public catalog…",
+            move || {
+                let mut catalog = store::load_or_create_catalog(&path)?;
+                if let Some(draft) = draft {
+                    draft.apply(&mut catalog)?;
+                }
+                let output = selection::export_catalog_manifest(&catalog, &path, &root)?;
+                Ok(TaskOutput::Status(format!("Saved {}", output.display())))
+            },
+        );
     }
 
     fn preview_upload(&mut self, include_files: bool) {
@@ -1020,7 +1045,7 @@ impl Sharing {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         self.start(
-            "Restore catalog backup",
+            "Download catalog backup",
             "Downloading the catalog backup from the private archive…",
             move || {
                 let stamp = selection::timestamp()?.replace(':', "-");
@@ -1031,7 +1056,7 @@ impl Sharing {
                     &history::private_dir(),
                 ))?;
                 Ok(TaskOutput::Status(format!(
-                    "Restored the catalog backup to {}. The open catalog is unchanged. To use the backup, close the publisher and open it with that file.",
+                    "Downloaded the catalog backup to {}. To use the backup, reopen the publisher with that file.",
                     destination.display()
                 )))
             },
@@ -1131,7 +1156,7 @@ impl Sharing {
                 self.errors
                     .record("Refresh after moving file to Trash", &error, &self.access);
                 format!(
-                    "{} moved to Trash. Refresh remote to reload the inventory.",
+                    "{} moved to Trash. Refresh remote files to reload the inventory.",
                     moved_files(count)
                 )
             }
@@ -1217,8 +1242,16 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
             }
             if matches!(screen, Screen::Main) && app.view == View::ProfileImport {
                 match (&app.profile_preview, &event) {
-                    (None, Event::Key(key)) if key.code == KeyCode::Esc => app.view = View::Upload,
-                    (None, Event::Key(key)) if key.code == KeyCode::Enter => app.preview_profile(),
+                    (None, Event::Key(key))
+                        if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc =>
+                    {
+                        app.view = View::Upload;
+                    }
+                    (None, Event::Key(key))
+                        if key.kind == KeyEventKind::Press && key.code == KeyCode::Enter =>
+                    {
+                        app.preview_profile();
+                    }
                     (None, _) => presentation::edit_text(&mut app.profile_path, event),
                     (Some(preview), Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         if key.code == KeyCode::Enter && preview.can_apply() {
@@ -1227,6 +1260,7 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                         {
                             app.profile_preview = None;
                             app.profile_scroll = 0;
+                            app.status.clear();
                         }
                     }
                     _ => {}
@@ -1423,13 +1457,15 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                 }
             } else {
                 match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                    KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(()),
                     KeyCode::Char('v' | 'V') => screen = Screen::About(0),
                     KeyCode::Char('s' | 'S') => screen = app.settings(),
                     KeyCode::Char('l' | 'L') => screen = Screen::Errors,
                     KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
                     KeyCode::Up | KeyCode::Down => {
-                        let count = app.upload_mods().count() + app.state.extra_files.len();
+                        let count = app.upload_mods().count()
+                            + app.state.extra_files.len()
+                            + app.upload_apps().count();
                         if count > 0 {
                             let current = app.upload_selection.selected().unwrap_or(0);
                             let next = if key.code == KeyCode::Up {
@@ -1450,9 +1486,9 @@ pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
                             app.show_picker(PickerMode::Edit(id));
                         }
                     }
-                    KeyCode::Char('e') => app.show_picker(PickerMode::Upload),
+                    KeyCode::Char('e' | 'E') => app.show_picker(PickerMode::Upload),
                     KeyCode::Char('a' | 'A') => app.show_picker(PickerMode::Add),
-                    KeyCode::Char('g') => app.generate(),
+                    KeyCode::Char('g' | 'G') => app.generate(),
                     KeyCode::Char('c' | 'C') => app.check_setup(),
                     KeyCode::Char('p' | 'P') => app.open_presets(),
                     KeyCode::Char('x' | 'X') => app.open_profile_import(),
@@ -1486,7 +1522,7 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     let [banner, list, footer, errors, status_bar] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(1),
-        Constraint::Length(4),
+        Constraint::Length(5),
         Constraint::Length(if expanded_errors {
             0
         } else if matches!(screen, Screen::Settings(_)) {
@@ -1568,10 +1604,11 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             } else {
                 (
                     format!(
-                        "Profile export path\n{}",
+                        "Enter the path to the JSON file saved by Manager (b_for_brahmin_export.json).\nMods directory: {}\n\nFile path: {}",
+                        presentation::terminal_text(&app.root.display().to_string()),
                         presentation::terminal_text(&app.profile_path)
                     ),
-                    "Enter Preview    Esc Back",
+                    "Enter Preview import    Ctrl+U Clear path    Esc Back",
                 )
             };
             frame.render_widget(
@@ -1659,7 +1696,8 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 frame.render_widget(
                     Paragraph::new(text)
                         .block(
-                            brahmin_core::presentation::tui_box().title("Confirm remote deletion"),
+                            brahmin_core::presentation::tui_box()
+                                .title("Confirm moving file to Trash"),
                         )
                         .wrap(Wrap { trim: false }),
                     list,
@@ -1670,13 +1708,14 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                     inventory.tui(frame, list, &mut app.remote_selection);
                 } else {
                     frame.render_widget(
-                        Paragraph::new("Remote inventory has not loaded.")
-                            .block(brahmin_core::presentation::tui_box().title("Show remote")),
+                        Paragraph::new("Remote inventory has not loaded.").block(
+                            brahmin_core::presentation::tui_box().title("View remote files"),
+                        ),
                         list,
                     );
                 }
                 Some(
-                    "↑↓ Select file    Del / D Delete    T Trash unreferenced    R Refresh remote    L Error log    Esc Back",
+                    "↑↓ Select file    Del / D Trash file    T Trash unreferenced    R Refresh remote files    L Error log    Esc Back",
                 )
             }
         }
@@ -1723,12 +1762,14 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
             let [name, version] =
                 Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
                     .areas(top);
-            let name_value =
-                if picker.name.is_empty() && !matches!(picker.field, Some(ModField::Name)) {
-                    "(uses first selected filename)"
-                } else {
-                    &picker.name
-                };
+            let name_value = if matches!(picker.mode, PickerMode::Add)
+                && picker.name.is_empty()
+                && !matches!(picker.field, Some(ModField::Name))
+            {
+                "(uses first selected filename)"
+            } else {
+                &picker.name
+            };
             for (area, title, value, active) in [
                 (
                     name,
@@ -1894,6 +1935,13 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
                 .keys()
                 .map(|name| format!("extra/{}", presentation::terminal_text(name))),
         );
+        rows.extend(app.upload_apps().map(|entry| {
+            format!(
+                "{} · {} app builds",
+                presentation::terminal_text(&entry.name),
+                entry.files.len()
+            )
+        }));
         let index = app
             .upload_selection
             .selected()
@@ -1910,14 +1958,14 @@ fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Sc
     }
     let keys = if confirm && app.can_publish_presets() {
         if app.has_upload_files() {
-            "Y Publish presets only    A Publish presets and selected files    Esc Cancel"
+            "Y Preview presets only    A Preview files and presets    Esc Cancel"
         } else {
-            "Y Publish presets only    Esc Cancel"
+            "Y Preview presets only    Esc Cancel"
         }
     } else if confirm {
-        "Y Upload to this public folder    Any other key Cancel"
+        "Y Preview files and catalog    Any other key Cancel"
     } else {
-        "P Presets    X Import profile    R Show remote    U Upload & publish    B Roll back    G Generate JSON\n↑↓ Select mod    I / Enter Edit    E Select files    A Add mod\nC Check Drive    K Back up catalog    O Restore backup\nS Settings    H Help    L Error log    V About    Q Quit"
+        "X Import profile    P Presets    A Add mod    E Select files    I / Enter Edit mod\nU Upload & publish    G Save local JSON    R View remote files    B Roll back\nC Check Drive    K Back up catalog    O Download catalog backup\nS Settings    H Help    L Error log    V About    Q Quit"
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -2053,23 +2101,33 @@ impl eframe::App for Desktop {
         match app.view {
             View::ProfileImport => {
                 presentation::gui_heading(ui, "Import profile");
-                let label = ui.label("Profile export path");
+                ui.label("Enter the path to the JSON file saved by Manager.");
+                ui.label(format!("Mods directory: {}", app.root.display()));
+                let label = ui.label("Saved profile JSON file");
                 if ui
                     .add(
                         presentation::gui_text_input(&mut app.profile_path)
+                            .hint_text("b_for_brahmin_export.json")
                             .desired_width(ui.available_width().min(720.0)),
                     )
                     .labelled_by(label.id)
                     .changed()
                 {
                     app.profile_preview = None;
+                    app.status.clear();
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Back to upload list").clicked() {
                         app.view = View::Upload;
                         app.profile_preview = None;
                     }
-                    if ui.button("Preview import").clicked() {
+                    if ui
+                        .add_enabled(
+                            !app.profile_path.trim().is_empty(),
+                            egui::Button::new("Preview import"),
+                        )
+                        .clicked()
+                    {
                         app.preview_profile();
                     }
                     if ui
@@ -2204,7 +2262,10 @@ impl eframe::App for Desktop {
                         app.view = View::Upload;
                     }
                     if ui
-                        .add_enabled(app.task.is_none(), egui::Button::new("Refresh remote"))
+                        .add_enabled(
+                            app.task.is_none(),
+                            egui::Button::new("Refresh remote files"),
+                        )
                         .clicked()
                     {
                         app.show_remote(screen);
@@ -2452,11 +2513,11 @@ impl eframe::App for Desktop {
                     *confirm = false;
                     app.open_presets();
                 }
-                if ui.button("Show remote").clicked() {
+                if ui.button("View remote files").clicked() {
                     *confirm = false;
                     app.show_remote(screen);
                 }
-                if ui.button("Roll back…").clicked() {
+                if ui.button("Roll back public catalog…").clicked() {
                     *confirm = false;
                     app.open_rollback(screen);
                 }
@@ -2468,7 +2529,12 @@ impl eframe::App for Desktop {
                     *confirm = false;
                     app.show_picker(PickerMode::Add);
                 }
-                if ui.button("Generate JSON").clicked() {
+                if ui
+                    .button("Save local JSON")
+                    .on_hover_text("Save fallout76_mods_versions.json beside the private catalog.")
+                    .clicked()
+                {
+                    *confirm = false;
                     app.generate();
                 }
             });
@@ -2487,7 +2553,10 @@ impl eframe::App for Desktop {
                     app.backup_catalog();
                 }
                 if ui
-                    .add_enabled(app.task.is_none(), egui::Button::new("Restore backup"))
+                    .add_enabled(
+                        app.task.is_none(),
+                        egui::Button::new("Download catalog backup"),
+                    )
                     .clicked()
                 {
                     *confirm = false;
@@ -2502,23 +2571,23 @@ impl eframe::App for Desktop {
             });
             if *confirm {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Publish to {}?", app.drive));
+                    ui.label(format!("Choose what to preview for {}", app.drive));
                     if app.can_publish_presets() {
-                        if ui.button("Publish presets only").clicked() {
+                        if ui.button("Preview presets only").clicked() {
                             app.preview_upload(false);
                             *confirm = false;
                         }
                         if ui
                             .add_enabled(
                                 app.has_upload_files(),
-                                egui::Button::new("Publish presets and selected files"),
+                                egui::Button::new("Preview files and presets"),
                             )
                             .clicked()
                         {
                             app.preview_upload(true);
                             *confirm = false;
                         }
-                    } else if ui.button("Preview upload").clicked() {
+                    } else if ui.button("Preview files and catalog").clicked() {
                         app.preview_upload(true);
                         *confirm = false;
                     }
@@ -2585,6 +2654,16 @@ impl eframe::App for Desktop {
                 for path in app.state.extra_files.keys() {
                     ui.label(format!("extra/{path}"));
                 }
+                for entry in app.upload_apps() {
+                    ui.collapsing(
+                        format!("{} · {} app builds", entry.name, entry.files.len()),
+                        |ui| {
+                            for file in &entry.files {
+                                ui.label(&file.filename);
+                            }
+                        },
+                    );
+                }
             });
         if let Some(id) = edit {
             *confirm = false;
@@ -2596,6 +2675,76 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_a_saved_profile_only_after_apply() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let catalog = temp.path().join("admin_catalog.json");
+        let profile = temp.path().join("b_for_brahmin_export.json");
+        std::fs::write(temp.path().join("example.ba2"), b"example archive")?;
+        let contents = br#"{
+            "schema_version": 1,
+            "profile_name": "Example profile",
+            "mods_root_dir": "/manager/library",
+            "mods": [{
+                "id": "example",
+                "name": "Example Mod",
+                "enabled": true,
+                "files": [{"relative_path": "example.ba2", "kind": "archive"}]
+            }]
+        }"#;
+        std::fs::write(&profile, contents)?;
+        let mut app = Sharing::open(&catalog, temp.path())?;
+        app.open_profile_import();
+        app.profile_path = profile.to_string_lossy().into_owned();
+
+        app.preview_profile();
+        assert!(
+            app.profile_preview
+                .as_ref()
+                .is_some_and(profile_import::Proposal::can_apply)
+        );
+        assert!(
+            store::load_or_create_catalog(&catalog)?
+                .mod_lists
+                .is_empty()
+        );
+
+        app.apply_profile();
+        let saved = store::load_or_create_catalog(&catalog)?;
+        assert_eq!(
+            saved.mod_lists["profile-example-profile"].mod_ids,
+            ["example"]
+        );
+        assert_eq!(std::fs::read(&profile)?, contents);
+        Ok(())
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn renders_upload_list_with_only_an_app_build() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let catalog = temp.path().join("admin_catalog.json");
+        let build = temp.path().join("example-app");
+        std::fs::write(&build, b"example build")?;
+        crate::apps::set(
+            &catalog,
+            "example",
+            crate::apps::AppChange {
+                name: Some("Example App".into()),
+                version: Some("1.0".into()),
+                files: vec![(brahmin_core::manifest::Platform::Linux, build)],
+                ..Default::default()
+            },
+        )?;
+        let mut app = Sharing::open(&catalog, temp.path())?;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))?;
+
+        terminal.draw(|frame| draw(frame, &mut app, false, &mut Screen::Main, &Herd::new()))?;
+
+        assert_eq!(app.upload_selection.selected(), Some(0));
+        Ok(())
+    }
 
     #[test]
     fn edits_a_mod_directly_from_the_upload_list() -> Result<()> {

@@ -45,7 +45,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Find and download a mod",
-        "Choose a preset, which is a list the publisher put together. Use Left or Right in the terminal to change presets. Pick a mod, check what it needs to work, then choose Download selected mod (Enter). The Downloader checks the files before saving them.",
+        "Choose a preset, which is a list the publisher put together. Use Left or Right in the terminal to change presets. Pick a mod, check what it needs to work, then choose Install or update selected mod (Enter). The Downloader checks the files before saving them.",
     ),
     (
         "Download several mods",
@@ -53,7 +53,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Save another Brahmin app",
-        "Open Apps (Tab in the terminal), pick an app and choose Save selected app (Enter). The app is saved in the folder shown above the list. On Windows, close that app before saving its update.",
+        "Open Apps (Tab in the terminal), pick an app and choose Download selected app (Enter). The app is saved in the folder shown above the list. On Windows, close that app before saving its update.",
     ),
     (
         "Update or remove a mod",

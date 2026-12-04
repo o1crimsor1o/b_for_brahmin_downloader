@@ -15,7 +15,8 @@ pub struct Proposal {
 impl Proposal {
     pub fn read(catalog_path: &Path, export_path: &Path, root: &Path) -> Result<Self> {
         let original = store::load_or_create_catalog(catalog_path)?;
-        let export: BrahminExport = store::read_json(export_path)?;
+        let export: BrahminExport =
+            store::read_json(export_path).context("Read the saved profile JSON file")?;
         let mut preview = export.preview_import(&original, Some(root))?;
         let change = export.stage_profile(&mut preview)?;
         let mut lines = vec![

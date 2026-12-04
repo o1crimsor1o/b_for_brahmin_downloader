@@ -7,7 +7,7 @@ If a friend sent you a file called **B for Brahmin Pack Installer**, follow the 
 1. Ask the publisher for the full Proton Drive Viewer link. Include the part after `#`.
 2. Open **Settings**, paste it, and choose **Apply**. Enter a password only if you were given one separately. You do not need a Proton account.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
-4. Pick a mod and choose **Download selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
+4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
 
 In the terminal, **H** opens Help and **S** opens Settings. You can run `brahmin-client pack-help` for the Windows pack steps, or `man brahmin-client` if you installed the Linux manual pages.
 
@@ -162,7 +162,7 @@ itself. Each mod still gets its own disk-space check.
 ### Apps
 
 The **Apps** tab (**Tab** in the TUI) lists the B for Brahmin apps the
-publisher shares. **Save selected app** (**Enter**) downloads this platform's
+publisher shares. **Download selected app** (**Enter**) downloads this platform's
 build, verifies its SHA-256, makes it executable on Linux, and saves it in the
 apps folder: `--apps-dir`, else `BRAHMIN_APPS_DIR`, else `B-for-Brahmin apps`
 in Downloads. `.brahmin-apps.json` there records each saved build, so apps

@@ -37,7 +37,7 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 
 - Write one EDIT_ME_ModPack_Archive.ini beside the storefront’s custom INI in the actual Windows Documents/My Games/Fallout 76 folder, including redirected Documents. Include [Archive], bInvalidateOlderFiles=1, and the populated sResourceArchive2List and sResourceIndexFileList for the installed selection, using real names in master order.
 - Offer **Copy Ready-to-Paste Config**, **Open Custom INI**, and **Open Config Folder**. Use the default text editor with Notepad fallback and offer **Create and Open** if absent. Read the current INI each time. Preserve unrelated keys and archives, remove stale pack entries, and give an example and exact manual edits for ambiguous files.
-- **Do It for Me** previews the same merge and asks for confirmation. Refresh the preview if the file changed, back up the INI, and save atomically. **Check My Config** reports missing or stale entries, incorrect order or list assignment, and duplicate sections. After undo, offer both config choices to restore prior pack entries or remove only the undone entries while preserving later edits.
+- **Preview Config Changes** previews the same merge and asks for confirmation. Refresh the preview if the file changed, back up the INI, and save atomically. **Check My Config** reports missing or stale entries, incorrect order or list assignment, and duplicate sections. After undo, offer both config choices to restore prior pack entries or remove only the undone entries while preserving later edits.
 
 ## Current implementation status
 
@@ -110,7 +110,7 @@ Priorities for upcoming releases, in order:
    every public write and refuses stale plans. The public catalog follows the
    private catalog. New and changed files upload to `mods/<sha256>/<filename>`,
    so the live catalog keeps pointing at verified files during publication.
-   Removed and replaced files stay on Drive until **Show remote** moves
+   Removed and replaced files stay on Drive until **View remote files** moves
    unreferenced files to Trash. The outgoing catalog is saved to the private
    archive before each publish, and **Roll back** republishes a saved one.
    Files remain public until a remote operation removes them.

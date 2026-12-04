@@ -9,7 +9,7 @@ If someone sent you **B for Brahmin Pack Installer**, start with [Install or upd
 3. Use **Review optional NSFW mods** if you want to see the adult-content choices. They are off until you select them.
 4. Choose **Check Current Pack**. You'll see the available version, the download size, and any files the update would remove. If a file you already have is in the way, the review shows where it is. Move that file somewhere safe if you want the pack's copy, then check again.
 5. Choose **Install Current Pack** or **Update Pack**. If an update offers a new version of a settings file you've edited, choose **Keep My Edits** or **Replace and Back Up**.
-6. Choose **Do It for Me** to review and save the Fallout 76 settings, or **Copy Ready-to-Paste Config** to do it yourself. Use **Check My Config** before starting the game.
+6. Choose **Preview Config Changes** to review and save the Fallout 76 settings, or **Copy Ready-to-Paste Config** to do it yourself. Use **Check My Config** before starting the game.
 
 When your friend publishes an update, reopen the same installer. Use **Undo Last Install** to reverse the last pack change, then review the game settings again.
 
