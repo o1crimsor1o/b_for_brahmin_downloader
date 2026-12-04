@@ -417,15 +417,12 @@ async fn publish(
     control.checkpoint()?;
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set the pack's Viewer link in Publisher settings.")?;
-    let (manifest, draft) = hash_pack(draft_path, progress, || control.checkpoint())?;
+    let draft = pack_manifest::Draft::read(draft_path)?;
     let (approved, approved_changes) = match &reviewed {
         Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
         Reviewed::Manifest(manifest) => (manifest, None),
     };
-    ensure!(
-        manifest == *approved,
-        "pack files changed since review; generate and review the manifest again"
-    );
+    approved.validate()?;
     let mut seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
@@ -440,16 +437,16 @@ async fn publish(
             root,
             link,
             &public_key,
-            &manifest.pack_id,
+            &approved.pack_id,
         ))
         .await?;
     let root = &remote.root;
     let previous = &remote.current;
-    let journal_path = journal_path(seed_file, root, &manifest.pack_id)?;
+    let journal_path = journal_path(seed_file, root, &approved.pack_id)?;
     let mut journal = load_journal(&journal_path)?;
     journal.observe(previous.as_ref())?;
     store::write_json(&journal_path, &journal, true)?;
-    let manifest = remote.normalized(manifest);
+    let manifest = remote.normalized(approved.clone());
     let (state, manifest_bytes) = release_state(&manifest)?;
     let ReleaseState::Available {
         manifest_path,
@@ -477,6 +474,26 @@ async fn publish(
             "The remote publish plan changed. Review the draft again before publishing."
         );
     }
+    let mut uploads: BTreeSet<_> = changes.uploads.iter().map(|file| &file.sha256).collect();
+    let mut unchecked_uploads = uploads.clone();
+    let checked = draft.manifest(draft_path, |number, total, destination, source| {
+        control.checkpoint()?;
+        // The first source of each new payload is hashed while staging its upload.
+        // Other entries still need checking, even when they share a payload.
+        if let Some(file) = approved.files.get(number - 1)
+            && unchecked_uploads.remove(&file.sha256)
+        {
+            return Ok((file.sha256.clone(), file.size_bytes));
+        }
+        progress(PublishProgress::stage(format!(
+            "Checking local file {number}/{total} · {destination}"
+        )));
+        pack_manifest::hash_source(source)
+    })?;
+    ensure!(
+        checked == *approved,
+        "pack files changed since review; generate and review the manifest again"
+    );
     let unchanged = previous
         .as_ref()
         .is_some_and(|record| record.state == state);
@@ -502,7 +519,6 @@ async fn publish(
     seed.fill(0);
     let signed = signed?;
     check_staging_space(changes.staging_bytes)?;
-    let mut uploads: BTreeSet<_> = changes.uploads.iter().map(|file| &file.sha256).collect();
     let mut transfer = PayloadProgress {
         uploaded: 0,
         total_files: changes.uploads.len(),
@@ -511,11 +527,12 @@ async fn publish(
         last_bytes_per_second: None,
     };
     let parent = draft_path.parent().unwrap_or(Path::new("."));
+    let mut pending_verification = None;
+    let payload_dir = format!("{root}/pack/payloads");
     for (file, source) in manifest.files.iter().zip(draft.files) {
         if !uploads.remove(&file.sha256) {
             continue;
         }
-        let remote = file.payload_path();
         control.checkpoint()?;
         let file_number = transfer.uploaded + 1;
         progress(PublishProgress::upload(
@@ -531,35 +548,45 @@ async fn publish(
             &file.sha256,
             file.size_bytes,
         )?;
-        progress(PublishProgress::upload(
+        let message = if pending_verification.is_some() {
+            format!(
+                "Uploading payload {file_number}/{} · {} (verifying previous payload)",
+                transfer.total_files, file.destination
+            )
+        } else {
             format!(
                 "Uploading payload {file_number}/{} · {}",
                 transfer.total_files, file.destination
-            ),
-            transfer,
-        ));
-        let started = Instant::now();
-        control
-            .while_uploading(backend.upload_file(
-                &snapshot.path,
-                &format!("{root}/pack/payloads"),
-                ConflictStrategy::Replace,
-            ))
+            )
+        };
+        progress(PublishProgress::upload(message, transfer));
+        let upload = async {
+            let started = Instant::now();
+            backend
+                .upload_file(&snapshot.path, &payload_dir, ConflictStrategy::Replace)
+                .await?;
+            Ok(started.elapsed())
+        };
+        let elapsed = control
+            .while_uploading(async {
+                let (elapsed, ()) = tokio::try_join!(
+                    upload,
+                    verify_payload(&backend, link, pending_verification),
+                )?;
+                Ok(elapsed)
+            })
             .await?;
-        transfer.uploaded(file.size_bytes, started.elapsed());
+        transfer.uploaded(file.size_bytes, elapsed);
+        pending_verification = Some(file);
+    }
+    if pending_verification.is_some() {
         progress(PublishProgress::upload(
-            format!(
-                "Verifying payload {file_number}/{} on Proton Drive · {}",
-                transfer.total_files, file.destination
-            ),
+            "Verifying the final payload on Proton Drive…".into(),
             transfer,
         ));
-        ensure!(
-            control
-                .while_uploading(remote_matches(&backend, link, &remote, &file.sha256))
-                .await?,
-            "payload verification failed: {remote}"
-        );
+        control
+            .while_uploading(verify_payload(&backend, link, pending_verification))
+            .await?;
     }
     progress(PublishProgress::upload(
         "Checking the release manifest on Proton Drive…".into(),
@@ -794,6 +821,21 @@ async fn promote(
     );
     upload?;
     anyhow::bail!("promotion has not appeared through the Viewer link; retry to verify it")
+}
+
+async fn verify_payload(
+    backend: &impl ProtonBackend,
+    link: &str,
+    file: Option<&PackFile>,
+) -> Result<()> {
+    if let Some(file) = file {
+        let path = file.payload_path();
+        ensure!(
+            remote_matches(backend, link, &path, &file.sha256).await?,
+            "payload verification failed: {path}"
+        );
+    }
+    Ok(())
 }
 
 async fn remote_matches(

@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
-    io::{self, BufReader},
+    fs::OpenOptions,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -65,49 +65,74 @@ pub(crate) fn build(
     path: &Path,
     mut checking: impl FnMut(usize, usize, &str) -> Result<()>,
 ) -> Result<(PackManifest, Draft)> {
-    let mut draft: Draft = serde_json::from_reader(BufReader::new(File::open(path)?))?;
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let files = draft
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            checking(index + 1, draft.files.len(), &entry.destination)?;
-            let source = parent.join(&entry.source);
-            let mut options = OpenOptions::new();
-            options.read(true);
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            }
-            let file = options
-                .open(&source)
-                .with_context(|| format!("opening {source:?}"))?;
-            ensure!(
-                file.metadata()?.is_file(),
-                "source {source:?} must be a regular file"
-            );
-            let (sha256, size_bytes) = hash_reader(file)?;
-            Ok(PackFile {
-                root: entry.root,
-                destination: entry.destination.clone(),
-                sha256,
-                size_bytes,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    ensure!(!files.is_empty(), "pack contains no files");
-    let manifest = PackManifest {
-        schema_version: 1,
-        pack_id: draft.pack_id.clone(),
-        version: draft.version.clone(),
-        files,
-        archives: std::mem::take(&mut draft.archives),
-        nsfw_mods: std::mem::take(&mut draft.nsfw_mods),
-        mod_files: std::mem::take(&mut draft.mod_files),
-        legacy_xscal: (),
-    };
-    manifest.validate()?;
+    let draft = Draft::read(path)?;
+    let manifest = draft.manifest(path, |index, total, destination, source| {
+        checking(index, total, destination)?;
+        hash_source(source)
+    })?;
     Ok((manifest, draft))
+}
+
+impl Draft {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
+        crate::store::read_json(path)
+    }
+
+    pub(crate) fn manifest(
+        &self,
+        path: &Path,
+        mut inspect: impl FnMut(usize, usize, &str, &Path) -> Result<(String, u64)>,
+    ) -> Result<PackManifest> {
+        let parent = path.parent().unwrap_or(Path::new("."));
+        let files = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let (sha256, size_bytes) = inspect(
+                    index + 1,
+                    self.files.len(),
+                    &entry.destination,
+                    &parent.join(&entry.source),
+                )?;
+                Ok(PackFile {
+                    root: entry.root,
+                    destination: entry.destination.clone(),
+                    sha256,
+                    size_bytes,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!files.is_empty(), "pack contains no files");
+        let manifest = PackManifest {
+            schema_version: 1,
+            pack_id: self.pack_id.clone(),
+            version: self.version.clone(),
+            files,
+            archives: self.archives.clone(),
+            nsfw_mods: self.nsfw_mods.clone(),
+            mod_files: self.mod_files.clone(),
+            legacy_xscal: (),
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+}
+
+pub(crate) fn hash_source(source: &Path) -> Result<(String, u64)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(source)
+        .with_context(|| format!("opening {source:?}"))?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "source {source:?} must be a regular file"
+    );
+    Ok(hash_reader(file)?)
 }
