@@ -8,6 +8,33 @@ use crate::{integrity::is_sha256, manifest::is_relative_path};
 
 pub const CURRENT_RELEASE_PATH: &str = "pack/current.json";
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackConnection {
+    pub pack_id: String,
+    pub public_key: String,
+    pub viewer_link: String,
+}
+
+impl PackConnection {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(!self.pack_id.trim().is_empty(), "missing pack ID");
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(&self.public_key, &mut bytes)
+            .context("invalid public key encoding")?;
+        VerifyingKey::from_bytes(&bytes).context("invalid public key")?;
+        self.access()
+            .validate("Copy the live pack setup from Publisher.")
+    }
+
+    pub fn access(&self) -> crate::share_settings::ShareAccess {
+        crate::share_settings::ShareAccess {
+            link: self.viewer_link.clone(),
+            password: String::new(),
+        }
+    }
+}
+
 const SIGNATURE_DOMAIN: &[u8] = b"brahmin-pack/current-release/v1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

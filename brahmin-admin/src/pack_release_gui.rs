@@ -6,13 +6,17 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
 
-use crate::pack_publish::{
-    self, CleanupMode, PublishControl, PublishProgress, PublishReview, ReleaseAction,
+use crate::{
+    pack_artifacts::{self, InstallerBuild},
+    pack_publish::{
+        self, CleanupMode, PublishControl, PublishProgress, PublishResult, PublishReview,
+        ReleaseAction,
+    },
 };
 
 #[derive(Default)]
@@ -26,7 +30,7 @@ pub struct PackReleases {
     confirm: Option<ReleaseAction>,
     source: String,
     backup_folder: String,
-    signed_folder: Option<PathBuf>,
+    installer_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
     progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
     publish_control: Option<Arc<PublishControl>>,
@@ -38,10 +42,10 @@ pub struct PackReleases {
 
 enum TaskReport {
     Release { preview: bool, text: String },
-    Signed(PathBuf),
+    Installers(InstallerBuild),
     Backup(String),
     DraftReview(PublishReview),
-    Published(String),
+    Published(PublishResult),
 }
 
 impl PackReleases {
@@ -51,19 +55,8 @@ impl PackReleases {
             root: std::env::var("BRAHMIN_PACK_DRIVE_ROOT").unwrap_or_else(|_| drive.into()),
             seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_default(),
             backup_folder: std::env::var("BRAHMIN_PACK_BACKUP_DIR").unwrap_or_default(),
-            source: std::env::var("BRAHMIN_INSTALLER_SOURCE").unwrap_or_else(|_| {
-                std::env::current_exe()
-                    .ok()
-                    .into_iter()
-                    .chain(std::env::current_dir().ok())
-                    .find_map(|path| {
-                        path.ancestors()
-                            .find(|folder| installer_source(folder))
-                            .and_then(Path::to_str)
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_default()
-            }),
+            source: pack_artifacts::default_source()
+                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
             ..Self::default()
         }
     }
@@ -78,7 +71,7 @@ impl PackReleases {
         match crate::pack_manifest::draft_contents(&path) {
             Ok((pack, destinations)) => {
                 if self.pack != pack {
-                    self.signed_folder = None;
+                    self.installer_folder = None;
                     self.publication.clear();
                 }
                 self.pack = pack;
@@ -102,7 +95,7 @@ impl PackReleases {
         self.approved_executables.clear();
         self.cleanup_preview = None;
         self.confirm = None;
-        self.signed_folder = None;
+        self.installer_folder = None;
         self.report.clear();
     }
 
@@ -114,9 +107,9 @@ impl PackReleases {
                     self.report = text;
                     self.task = None;
                 }
-                Ok(Ok(TaskReport::Signed(folder))) => {
-                    self.report = "Signed installer built and verified.".into();
-                    self.signed_folder = Some(folder);
+                Ok(Ok(TaskReport::Installers(build))) => {
+                    self.report = build.message;
+                    self.installer_folder = build.folder;
                     self.task = None;
                 }
                 Ok(Ok(TaskReport::Backup(report))) => {
@@ -129,8 +122,11 @@ impl PackReleases {
                     self.report.clear();
                     self.task = None;
                 }
-                Ok(Ok(TaskReport::Published(report))) => {
-                    self.report = report;
+                Ok(Ok(TaskReport::Published(result))) => {
+                    self.report = result.message;
+                    if result.installer_folder.is_some() {
+                        self.installer_folder = result.installer_folder;
+                    }
                     self.draft = None;
                     self.task = None;
                 }
@@ -185,18 +181,42 @@ impl PackReleases {
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            ui.collapsing("Build the Windows installer", |ui| {
-                ui.label("Share this installer once. Your friends can reopen it for each pack update.");
+            let setup_ready = !self.pack.trim().is_empty() && !self.seed.trim().is_empty()
+                && !access.link.is_empty();
+            if ui.add_enabled(setup_ready, egui::Button::new("Copy Live Pack Setup")).clicked() {
+                let setup = (|| -> Result<String> {
+                    let mut seed = crate::read_pack_seed(Path::new(self.seed.trim()))?;
+                    let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
+                    seed.fill(0);
+                    let connection = brahmin_core::release::PackConnection {
+                        pack_id: self.pack.trim().into(),
+                        public_key,
+                        viewer_link: access.link.clone(),
+                    };
+                    connection.validate()?;
+                    Ok(serde_json::to_string(&connection)?)
+                })();
+                match setup {
+                    Ok(text) => {
+                        ui.ctx().copy_text(text);
+                        self.report = "Live pack setup copied. Paste it into the desktop Downloader.".into();
+                    }
+                    Err(error) => self.report = access.redact(&format!("{error:#}")),
+                }
+            }
+
+            ui.collapsing("Pack Installers", |ui| {
+                ui.label("The first publish builds brahmin-pack-installer for Linux and brahmin-pack-installer.exe for Windows. Use these same installers for pack updates.");
                 let label = ui.label("Downloader source folder");
                 if ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id).changed() {
-                    self.signed_folder = None;
+                    self.installer_folder = None;
                 }
                 if ui.button("Choose source folder…").clicked()
                     && let Some(path) = rfd::FileDialog::new().pick_folder()
                 {
                     if let Some(path) = path.to_str() {
                         self.source = path.into();
-                        self.signed_folder = None;
+                        self.installer_folder = None;
                     } else {
                         self.report = "The source folder path must be valid UTF-8.".into();
                     }
@@ -210,11 +230,11 @@ impl PackReleases {
                     ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(ready, egui::Button::new("Build signed installer")).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new("Build Both Installers")).clicked() {
                         self.build_installer(ui, access);
                     }
-                    if let Some(folder) = &self.signed_folder
-                        && ui.button("Open installer folder").clicked()
+                    if let Some(folder) = &self.installer_folder
+                        && ui.button("Open Installer Output Folder").clicked()
                         && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
                     {
                         self.report = format!("Could not open {}: {error}", folder.display());
@@ -227,7 +247,7 @@ impl PackReleases {
                 let label = ui.label("Pack ID");
                 if ui.add(presentation::gui_text_input(&mut self.pack)).labelled_by(label.id).changed() {
                     self.cleanup_preview = None;
-                    self.signed_folder = None;
+                    self.installer_folder = None;
                     self.report.clear();
                 }
             });
@@ -340,7 +360,7 @@ impl PackReleases {
             self.draft_review = None;
             self.approved_executables.clear();
             self.cleanup_preview = None;
-            self.signed_folder = None;
+            self.installer_folder = None;
         }
     }
 
@@ -632,6 +652,7 @@ impl PackReleases {
         self.task = Some(receive);
         let control = review.as_ref().map(|_| Arc::new(PublishControl::default()));
         self.publish_control.clone_from(&control);
+        let source = PathBuf::from(self.source.trim());
         let state = Arc::new(Mutex::new(None));
         self.progress = Some(Arc::clone(&state));
         std::thread::spawn(move || {
@@ -654,7 +675,10 @@ impl PackReleases {
                             &root,
                             &access,
                             &mut progress,
-                            control.as_deref().context("missing publish control")?,
+                            (
+                                control.as_deref().context("missing publish control")?,
+                                Some(&source),
+                            ),
                         ))
                         .map(TaskReport::Published),
                     None => runtime
@@ -733,81 +757,26 @@ impl PackReleases {
         let access = access.clone();
         let ctx = ui.ctx().clone();
         let (send, receive) = mpsc::channel();
-        self.signed_folder = None;
-        self.report = "Building, signing, and verifying the Windows installer…".into();
+        self.installer_folder = None;
+        self.report = "Building Linux and Windows installers…".into();
         self.task = Some(receive);
         std::thread::spawn(move || {
-            let result = (|| -> Result<PathBuf> {
-                access.validate("Set the pack's Viewer link in Settings.")?;
-                ensure!(
-                    access.password.is_empty(),
-                    "Use a Viewer link without a separate password for the reusable installer."
-                );
-                for (variable, description) in [
-                    (
-                        "BRAHMIN_AUTHENTICODE_P12",
-                        "Windows signing certificate file",
-                    ),
-                    (
-                        "BRAHMIN_AUTHENTICODE_PASSWORD_FILE",
-                        "certificate password file",
-                    ),
-                    ("BRAHMIN_AUTHENTICODE_TIMESTAMP_URL", "timestamp service"),
-                ] {
-                    ensure!(
-                        std::env::var_os(variable).is_some_and(|value| !value.is_empty()),
-                        "Set {variable} for the {description} before opening Publisher."
-                    );
-                }
-                let source = source
-                    .canonicalize()
-                    .context("Open the Downloader source checkout")?;
-                ensure!(
-                    installer_source(&source),
-                    "Choose a Downloader source checkout with signed installer packaging."
-                );
+            let result = (|| -> Result<TaskReport> {
                 let mut seed = crate::read_pack_seed(&seed)?;
                 let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
                 seed.fill(0);
-                let output = Command::new("make")
-                    .current_dir(&source)
-                    .args(["windows-pack-installer-signed", "TARGET_DIR=target"])
-                    .env("BRAHMIN_INSTALLER_PACK_ID", pack)
-                    .env("BRAHMIN_INSTALLER_PUBLIC_KEY", public_key)
-                    .env("BRAHMIN_INSTALLER_VIEWER_LINK", &access.link)
-                    .output()
-                    .context("Run make from the Downloader checkout")?;
-                if !output.status.success() {
-                    let error = String::from_utf8_lossy(&output.stderr);
-                    let tail: Vec<_> = error.lines().rev().take(10).collect();
-                    anyhow::bail!(
-                        "Installer build or signing failed.
-{}",
-                        tail.into_iter().rev().collect::<Vec<_>>().join(
-                            "
-"
-                        )
-                    );
-                }
-                let folder = source.join("target/windows-pack-signed");
-                ensure!(
-                    folder.join("brahmin-pack-installer.exe").is_file(),
-                    "The build did not produce the signed installer."
-                );
-                Ok(folder)
+                Ok(TaskReport::Installers(pack_artifacts::build(
+                    Some(&source),
+                    &pack,
+                    &public_key,
+                    &access,
+                )))
             })()
-            .map(TaskReport::Signed)
             .map_err(|error| access.redact(&format!("{error:#}")));
             let _ = send.send(result);
             ctx.request_repaint();
         });
     }
-}
-
-fn installer_source(folder: &Path) -> bool {
-    folder.join("Makefile").is_file()
-        && folder.join("scripts/sign-pack-installer.sh").is_file()
-        && folder.join("brahmin-client/Cargo.toml").is_file()
 }
 
 fn install_path(file: &brahmin_core::pack::PackFile) -> String {

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=B for Brahmin Downloader
-GenericName=Mod Downloader
-Comment=Download Fallout 76 mods and mod packs that a friend shared
+GenericName=Mod Pack Installer
+Comment=Install and update the live Fallout 76 mod pack
 Exec=brahmin-client-gui
 Icon=brahmin-client-gui
 Terminal=false

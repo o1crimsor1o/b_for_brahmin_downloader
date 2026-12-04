@@ -5,6 +5,7 @@ mod extra;
 mod history;
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod nexus_search;
+mod pack_artifacts;
 mod pack_manifest;
 mod pack_publish;
 mod pack_recovery;

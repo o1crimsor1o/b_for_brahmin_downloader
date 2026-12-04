@@ -2,11 +2,12 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
-    backend::{ProtonBackend, PublicLinkBackend},
+    backend::{ProtonBackend, PublicLinkBackend, SharedPathNotFound},
     integrity::{HashingWriter, hash_reader},
     pack::PackManifest,
     release::{CURRENT_RELEASE_PATH, CurrentRelease, ReleaseState, SignedRelease},
@@ -20,6 +21,7 @@ use crate::pack_install::{self, ConfigPolicy, InstallPreview};
 pub struct InstallOffer {
     pub review: InstallPreview,
     pub download_bytes: u64,
+    pub optional: Vec<String>,
 }
 
 pub enum InstallMode<'a> {
@@ -50,10 +52,50 @@ pub async fn run(
     selection: Option<&std::collections::BTreeSet<String>>,
     optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
 ) -> Result<()> {
-    let access = share_access();
-    access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
-    let backend = PublicLinkBackend::new(access.password());
+    run_with_access(
+        (pack, key),
+        state,
+        cache,
+        install,
+        selection,
+        optional,
+        &share_access(),
+    )
+    .await
+}
 
+pub async fn run_with_access(
+    (pack, key): (&str, &str),
+    state: &Path,
+    cache: Option<&Path>,
+    install: Option<(&Path, &Path, InstallMode<'_>)>,
+    selection: Option<&std::collections::BTreeSet<String>>,
+    optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
+    access: &ShareAccess,
+) -> Result<()> {
+    access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
+    let backend = PublicLinkBackend::new(access.password()).with_session_reuse();
+    check_release(
+        &backend,
+        (&access.link, pack, key),
+        state,
+        cache,
+        install,
+        selection,
+        optional,
+    )
+    .await
+}
+
+async fn check_release(
+    backend: &impl ProtonBackend,
+    (link, pack, key): (&str, &str, &str),
+    state: &Path,
+    cache: Option<&Path>,
+    install: Option<(&Path, &Path, InstallMode<'_>)>,
+    selection: Option<&std::collections::BTreeSet<String>>,
+    optional: Option<std::sync::mpsc::Sender<Vec<String>>>,
+) -> Result<()> {
     let mut lock_path = state.as_os_str().to_os_string();
     lock_path.push(".lock");
     let lock = OpenOptions::new()
@@ -69,7 +111,14 @@ pub async fn run(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let record = fetch(&backend, &access.link, CURRENT_RELEASE_PATH, 64 * 1024).await?;
+    let record = match fetch(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await {
+        Err(error) if error.is::<SharedPathNotFound>() => {
+            return Err(error.context(
+                "This share has no live pack release. Check the Live Pack Setup or publish the pack in Publisher.",
+            ));
+        }
+        result => result?,
+    };
     let signed: SignedRelease = serde_json::from_slice(&record)?;
     let release = signed.verify_with_hex_key(key, pack, previous.as_ref())?;
 
@@ -98,7 +147,7 @@ pub async fn run(
                 current >= minimum,
                 "this pack requires installer {minimum_installer_version} or newer"
             );
-            let manifest = fetch(&backend, &access.link, &manifest_path, 16 * 1024 * 1024).await?;
+            let manifest = fetch(backend, link, &manifest_path, 16 * 1024 * 1024).await?;
             let (actual, _) = hash_reader(manifest.as_slice())?;
             ensure!(
                 actual.eq_ignore_ascii_case(&manifest_sha256),
@@ -114,6 +163,8 @@ pub async fn run(
                 optional.send(manifest.nsfw_mods.keys().cloned().collect())?;
                 return Ok(());
             }
+            #[cfg(feature = "gui")]
+            let optional = manifest.nsfw_mods.keys().cloned().collect();
             let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
             if let Some((game, documents, operation)) = install {
                 let (send, receive) = std::sync::mpsc::channel();
@@ -140,6 +191,7 @@ pub async fn run(
                         output.send(InstallOffer {
                             review,
                             download_bytes,
+                            optional,
                         })?;
                         return Ok(());
                     }
@@ -159,7 +211,7 @@ pub async fn run(
                         }
                         let download_bytes = check_cache(&manifest, cache)?;
                         review.check_download_space(game, documents, cache, download_bytes)?;
-                        stage_payloads(&backend, &access.link, &manifest, cache).await?;
+                        stage_payloads(backend, link, &manifest, cache).await?;
                         pack_install::run(
                             game,
                             documents,
@@ -174,7 +226,7 @@ pub async fn run(
                     }
                 }
             } else if let Some(cache) = cache {
-                stage_payloads(&backend, &access.link, &manifest, cache).await?;
+                stage_payloads(backend, link, &manifest, cache).await?;
             }
             println!(
                 "Verified pack {version}, publication {}.",
@@ -203,9 +255,12 @@ async fn fetch(
         bytes: Vec::new(),
         limit,
     };
-    backend
-        .download_file_stream(share, path, &mut bytes, None)
-        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        backend.download_file_stream(share, path, &mut bytes, None),
+    )
+    .await
+    .with_context(|| format!("Proton Drive timed out while checking {path}"))??;
     Ok(bytes.bytes)
 }
 
@@ -291,4 +346,168 @@ async fn stage_payloads(
         temporary.persist(destination)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod tests {
+    use std::{collections::BTreeMap, sync::mpsc};
+
+    use brahmin_core::{
+        backend::{RateLimiter, RemoteEntry},
+        pack::{InstallRoot, PackFile},
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fixture(BTreeMap<String, Vec<u8>>);
+
+    impl ProtonBackend for Fixture {
+        async fn list_shared_folder(&self, _: &str) -> Result<Vec<RemoteEntry>> {
+            Ok(Vec::new())
+        }
+
+        async fn download_file_stream(
+            &self,
+            _: &str,
+            path: &str,
+            writer: &mut dyn Write,
+            limiter: Option<&mut RateLimiter<'_>>,
+        ) -> Result<()> {
+            let bytes = self.0.get(path).ok_or(SharedPathNotFound)?;
+            if let Some(limit) = limiter {
+                limit(bytes.len())?;
+            }
+            writer.write_all(bytes)?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn live_pack_preview_and_install_respect_optional_choices() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let game = dir.path().join("game");
+        let documents = dir.path().join("documents");
+        let cache = dir.path().join("cache");
+        let state = dir.path().join("release.json");
+        fs::create_dir(&game)?;
+        fs::create_dir(&documents)?;
+        let mut drive = Fixture::default();
+        let seed = [9; 32];
+        let key = SignedRelease::public_key_for_seed(&seed);
+        let pack = "fixture";
+        let mut files = Vec::new();
+        for (destination, bytes) in [
+            ("Data/base.ba2", b"base".as_slice()),
+            ("Data/optional.ba2", b"option"),
+        ] {
+            let (sha256, size_bytes) = hash_reader(bytes)?;
+            let file = PackFile {
+                root: InstallRoot::Game,
+                destination: destination.into(),
+                sha256,
+                size_bytes,
+            };
+            drive.0.insert(file.payload_path(), bytes.to_vec());
+            files.push(file);
+        }
+        let manifest = PackManifest {
+            schema_version: 1,
+            pack_id: pack.into(),
+            version: "1".into(),
+            files,
+            archives: Default::default(),
+            nsfw_mods: BTreeMap::from([(
+                "Optional fixture".into(),
+                vec!["Data/optional.ba2".into()],
+            )]),
+            mod_files: BTreeMap::from([(
+                "Optional fixture".into(),
+                vec!["Data/optional.ba2".into()],
+            )]),
+            legacy_xscal: (),
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest)?;
+        let (hash, _) = hash_reader(manifest_bytes.as_slice())?;
+        let path = format!("pack/releases/{hash}.json");
+        let release = CurrentRelease {
+            pack_id: pack.into(),
+            publication: 1,
+            state: ReleaseState::Available {
+                version: "1".into(),
+                manifest_path: path.clone(),
+                manifest_sha256: hash,
+                minimum_installer_version: "0.32.0".into(),
+            },
+        };
+        drive.0.insert(path, manifest_bytes);
+        drive.0.insert(
+            CURRENT_RELEASE_PATH.into(),
+            serde_json::to_vec(&SignedRelease::sign_with_seed(&release, &seed)?)?,
+        );
+        let verify = ("fixture-link", pack, key.as_str());
+        let (send, receive) = mpsc::channel();
+        check_release(
+            &drive,
+            verify,
+            &state,
+            Some(&cache),
+            Some((&game, &documents, InstallMode::Preview(send))),
+            None,
+            None,
+        )
+        .await?;
+        let offer = receive.recv()?;
+        assert_eq!(offer.optional, ["Optional fixture"]);
+        assert_eq!(offer.download_bytes, 4);
+
+        let apply = |review| InstallMode::Apply {
+            configs: ConfigPolicy::Keep,
+            reviewed: review,
+        };
+        check_release(
+            &drive,
+            verify,
+            &state,
+            Some(&cache),
+            Some((&game, &documents, apply(Some(&offer.review)))),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(fs::read(game.join("Data/base.ba2"))?, b"base");
+        assert!(!game.join("Data/optional.ba2").exists());
+
+        let chosen = ["Optional fixture".into()].into_iter().collect();
+        check_release(
+            &drive,
+            verify,
+            &state,
+            Some(&cache),
+            Some((&game, &documents, apply(None))),
+            Some(&chosen),
+            None,
+        )
+        .await?;
+        assert_eq!(fs::read(game.join("Data/optional.ba2"))?, b"option");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_release_points_to_live_pack_setup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let error = check_release(
+            &Fixture::default(),
+            ("fixture-link", "pack", "key"),
+            &dir.path().join("release.json"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no live pack release"));
+        Ok(())
+    }
 }

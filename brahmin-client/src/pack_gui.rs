@@ -6,7 +6,10 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use brahmin_core::{presentation, startup};
+use brahmin_core::{
+    integrity::hash_reader, presentation, release::PackConnection, share_settings::ShareAccess,
+    startup,
+};
 use eframe::egui;
 
 use crate::{
@@ -17,6 +20,77 @@ use crate::{
 };
 
 pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
+    launch(pack, key, pack_check::share_access(), app_data, None)
+}
+
+pub fn run_desktop(directory: PathBuf) -> Result<()> {
+    std::fs::create_dir_all(&directory)?;
+    let saved = directory.join("live-pack.json");
+    let connection = match std::fs::read(&saved) {
+        Ok(bytes) => serde_json::from_slice::<PackConnection>(&bytes)
+            .ok()
+            .filter(|connection| connection.validate().is_ok()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context("reading the saved live pack setup"),
+    };
+    if let Some(connection) = connection {
+        let app_data = connection_state(&directory, &connection)?;
+        let access = connection.access();
+        launch(
+            connection.pack_id,
+            connection.public_key,
+            access,
+            app_data,
+            Some(saved),
+        )
+    } else {
+        launch(
+            String::new(),
+            String::new(),
+            ShareAccess::default(),
+            directory,
+            Some(saved),
+        )
+    }
+}
+
+fn connection_state(directory: &Path, connection: &PackConnection) -> Result<PathBuf> {
+    let identity = serde_json::to_vec(&(
+        &connection.pack_id,
+        connection.public_key.to_ascii_lowercase(),
+    ))?;
+    let (hash, _) = hash_reader(identity.as_slice())?;
+    Ok(directory.join(hash))
+}
+
+fn saved_choices(app_data: &Path) -> Result<BTreeSet<String>> {
+    match std::fs::read(app_data.join("nsfw-choices.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("reading NSFW choices"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct InstallFolders {
+    game: String,
+    documents: String,
+}
+
+fn folders_path(connection: Option<&Path>, app_data: &Path) -> PathBuf {
+    connection
+        .and_then(Path::parent)
+        .unwrap_or(app_data)
+        .join("install-folders.json")
+}
+
+fn launch(
+    pack: String,
+    key: String,
+    access: ShareAccess,
+    app_data: PathBuf,
+    connection_file: Option<PathBuf>,
+) -> Result<()> {
     std::fs::create_dir_all(&app_data)?;
     let games = detected_games();
     let icon = egui::IconData {
@@ -24,10 +98,23 @@ pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
         width: startup::GUI_LOGO_SIZE as u32,
         height: startup::GUI_LOGO_SIZE as u32,
     };
-    let choices = match std::fs::read(app_data.join("nsfw-choices.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("reading NSFW choices")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-        Err(error) => return Err(error.into()),
+    let choices = saved_choices(&app_data)?;
+    let folders = std::fs::read(folders_path(connection_file.as_deref(), &app_data))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<InstallFolders>(&bytes).ok());
+    let folders = folders.unwrap_or_else(|| InstallFolders {
+        game: if games.len() == 1 {
+            games[0].root.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        },
+        documents: detected_documents(&games).unwrap_or_default(),
+    });
+    let setup = pack.is_empty().then(String::new);
+    let status = if setup.is_some() {
+        "Set up your live pack."
+    } else {
+        "Choose your Fallout 76 installation, then check the live pack."
     };
     eframe::run_native(
         "B for Brahmin · Mod Pack",
@@ -65,21 +152,19 @@ pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
                 pack,
                 key,
                 app_data,
-                game: if games.len() == 1 {
-                    games[0].root.to_string_lossy().into_owned()
-                } else {
-                    String::new()
-                },
+                access,
+                connection_file,
+                setup,
+                game: folders.game,
                 games,
-                documents: detected_documents().unwrap_or_default(),
+                documents: folders.documents,
                 logo,
                 rider,
                 herd: presentation::Herd::new(),
-                status: "Choose your Fallout 76 installation.".into(),
+                status: status.into(),
                 task: None,
                 optional: Vec::new(),
                 choices,
-                review: None,
                 preview: None,
                 config_review: None,
                 install_offer: None,
@@ -93,6 +178,9 @@ struct Installer {
     pack: String,
     key: String,
     app_data: PathBuf,
+    access: ShareAccess,
+    connection_file: Option<PathBuf>,
+    setup: Option<String>,
     game: String,
     games: Vec<Game>,
     documents: String,
@@ -106,7 +194,6 @@ struct Installer {
     config_review: Option<ConfigReview>,
     optional: Vec<String>,
     choices: BTreeSet<String>,
-    review: Option<Receiver<Result<Vec<String>>>>,
 }
 
 enum InstallResult {
@@ -115,10 +202,39 @@ enum InstallResult {
 }
 
 impl Installer {
+    fn save_connection(&mut self, text: &str) -> Result<()> {
+        let file = self
+            .connection_file
+            .as_ref()
+            .context("pack setup is embedded")?;
+        let connection: PackConnection = serde_json::from_str(text)
+            .context("Paste the complete Live Pack Setup copied from Publisher.")?;
+        connection.validate()?;
+        let directory = connection_state(
+            file.parent().context("missing setup directory")?,
+            &connection,
+        )?;
+        std::fs::create_dir_all(&directory)?;
+        let choices = saved_choices(&directory)?;
+        let json = serde_json::to_vec(&connection)?;
+        crate::download::write_json(file, &json, "saving the live pack setup")?;
+        self.access = connection.access();
+        self.pack = connection.pack_id;
+        self.key = connection.public_key;
+        self.app_data = directory;
+        self.choices = choices;
+        self.optional.clear();
+        self.install_offer = None;
+        self.preview = None;
+        self.config_review = None;
+        self.status = "Live pack setup saved.".into();
+        Ok(())
+    }
+
     fn config(&mut self, action: pack_config::Action, message: &str) {
         self.status = match self.perform(pack_install::Action::Config(action)) {
             Ok(()) => message.into(),
-            Err(error) => pack_check::share_access().redact(&format!("{error:#}")),
+            Err(error) => self.access.redact(&format!("{error:#}")),
         };
     }
 
@@ -136,37 +252,24 @@ impl Installer {
         Ok(receiver.recv()?)
     }
 
-    fn review_optional(&mut self) {
-        let (sender, receiver) = mpsc::channel();
-        let (pack, key, state) = (
-            self.pack.clone(),
-            self.key.clone(),
-            self.app_data.join("release.json"),
-        );
-        self.review = Some(receiver);
-        self.status = "Checking for optional mods…".into();
-        std::thread::spawn(move || {
-            let result = (|| {
-                let (options, found) = mpsc::channel();
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(crate::pack_check::run(
-                    &pack,
-                    &key,
-                    &state,
-                    None,
-                    None,
-                    None,
-                    Some(options),
-                ))?;
-                Ok(found.recv()?)
-            })();
-            let _ = sender.send(result);
-        });
-    }
-
     fn install(&mut self, configs: Option<ConfigPolicy>) {
+        let folders = InstallFolders {
+            game: self.game.clone(),
+            documents: self.documents.clone(),
+        };
+        if let Err(error) = serde_json::to_vec(&folders)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| {
+                crate::download::write_json(
+                    &folders_path(self.connection_file.as_deref(), &self.app_data),
+                    &json,
+                    "saving Fallout 76 folders",
+                )
+            })
+        {
+            self.status = format!("{error:#}");
+            return;
+        }
         let (sender, receiver) = mpsc::channel();
         let (pack, key, base, game, documents) = (
             self.pack.clone(),
@@ -176,6 +279,7 @@ impl Installer {
             PathBuf::from(&self.documents),
         );
         let choices = self.choices.clone();
+        let access = self.access.clone();
         let approved = self
             .install_offer
             .as_ref()
@@ -231,14 +335,14 @@ impl Installer {
                     },
                     None => InstallMode::Preview(preview),
                 };
-                runtime.block_on(pack_check::run(
-                    &pack,
-                    &key,
+                runtime.block_on(pack_check::run_with_access(
+                    (&pack, &key),
                     &base.join("release.json"),
                     Some(&base.join("payloads")),
                     Some((&game, &documents, operation)),
                     Some(&choices),
                     None,
+                    &access,
                 ))?;
                 if !applying {
                     return Ok(InstallResult::Preview(found.recv()?));
@@ -257,31 +361,6 @@ impl Installer {
 
 impl eframe::App for Installer {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        if let Some(review) = &self.review {
-            match review.try_recv() {
-                Ok(result) => {
-                    self.status = match result {
-                        Ok(optional) => {
-                            self.optional = optional;
-                            if self.optional.is_empty() {
-                                "This release has no optional NSFW mods.".into()
-                            } else {
-                                "Choose any optional NSFW mods to install.".into()
-                            }
-                        }
-                        Err(error) => pack_check::share_access().redact(&format!("{error:#}")),
-                    };
-                    self.review = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.status = "The optional mod check stopped.".into();
-                    self.review = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.ctx().request_repaint_after(Duration::from_millis(100))
-                }
-            }
-        }
         if let Some(task) = &self.task {
             match task.try_recv() {
                 Ok(result) => {
@@ -294,12 +373,13 @@ impl eframe::App for Installer {
                             } else {
                                 "Review the pack before installing."
                             };
+                            self.optional.clone_from(&offer.optional);
                             self.install_offer = Some(offer);
                             status.into()
                         }
                         Ok(InstallResult::Applied) => {
                             self.install_offer = None;
-                            "Files installed. Configure Fallout 76 before playing.".into()
+                            "Pack installed. Choose Preview Config Changes to finish setup before playing.".into()
                         }
                         Err(error) => match error.downcast::<ConfigReview>() {
                             Ok(review) => {
@@ -308,7 +388,7 @@ impl eframe::App for Installer {
                             }
                             Err(error) => {
                                 self.install_offer = None;
-                                pack_check::share_access().redact(&format!("{error:#}"))
+                                self.access.redact(&format!("{error:#}"))
                             }
                         },
                     };
@@ -330,6 +410,29 @@ impl eframe::App for Installer {
         }
         presentation::gui_brand(ui, &self.logo, "Mod Pack");
         presentation::gui_status(ui, &mut self.herd, &self.status);
+        if let Some(mut setup) = self.setup.take() {
+            ui.label("In Publisher, open Mod packs and choose Copy Live Pack Setup.");
+            ui.add(
+                egui::TextEdit::multiline(&mut setup)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Paste Live Pack Setup"),
+            );
+            if ui
+                .add_enabled(
+                    !setup.trim().is_empty(),
+                    egui::Button::new("Save Live Pack Setup"),
+                )
+                .clicked()
+            {
+                if let Err(error) = self.save_connection(&setup) {
+                    self.status = self.access.redact(&format!("{error:#}"));
+                    self.setup = Some(setup);
+                }
+            } else if self.pack.is_empty() || !ui.button("Cancel").clicked() {
+                self.setup = Some(setup);
+            }
+            return;
+        }
         if self.task.is_some()
             && let Some(rider) = &self.rider
         {
@@ -378,12 +481,30 @@ impl eframe::App for Installer {
                     ui.label(*text);
                 }
             });
-            ui.add_enabled_ui(self.task.is_none() && self.review.is_none(), |ui| {
+            ui.add_enabled_ui(self.task.is_none(), |ui| {
                 let previous_selection = (
                     self.game.clone(),
                     self.documents.clone(),
                     self.choices.clone(),
                 );
+                if self.connection_file.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Live pack · {}", self.pack));
+                        if ui.button("Live Pack Setup…").clicked() {
+                            self.setup = Some(String::new());
+                        }
+                    });
+                    let changed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.access.password)
+                                .password(true)
+                                .hint_text("Separate Viewer password, if required"),
+                        )
+                        .changed();
+                    if changed {
+                        self.install_offer = None;
+                    }
+                }
                 ui.label("Fallout 76 game folder");
                 if !self.games.is_empty() {
                     egui::ComboBox::from_id_salt("detected-storefront")
@@ -396,26 +517,43 @@ impl eframe::App for Installer {
                         .show_ui(ui, |ui| {
                             for game in &self.games {
                                 let path = game.root.to_string_lossy().into_owned();
-                                ui.selectable_value(
-                                    &mut self.game,
-                                    path.clone(),
-                                    format!("{} · {path}", game.storefront.label()),
-                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut self.game,
+                                        path.clone(),
+                                        format!("{} · {path}", game.storefront.label()),
+                                    )
+                                    .changed()
+                                    && !cfg!(windows)
+                                {
+                                    self.documents = linux_documents(&game.root)
+                                        .map_or_else(String::new, |path| {
+                                            path.to_string_lossy().into_owned()
+                                        });
+                                }
                             }
                         });
                 }
                 ui.text_edit_singleline(&mut self.game);
                 let config_name = storefront::identify(Path::new(&self.game))
                     .map_or("Fallout76Custom.ini", |game| game.storefront.config_name());
-                if cfg!(windows) && ui.button("Choose Game Folder").clicked() {
-                    match choose_game_folder() {
-                        Ok(Some(path)) => self.game = path,
-                        Ok(None) => {}
-                        Err(error) => self.status = format!("{error:#}"),
+                if ui.button("Choose Game Folder…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.game = path.to_string_lossy().into_owned();
+                    if !cfg!(windows)
+                        && let Some(path) = linux_documents(&path)
+                    {
+                        self.documents = path.to_string_lossy().into_owned();
                     }
                 }
                 ui.label("Fallout 76 Documents folder");
                 ui.text_edit_singleline(&mut self.documents);
+                if ui.button("Choose Documents Folder…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.documents = path.to_string_lossy().into_owned();
+                }
                 if ui
                     .add_enabled(
                         !self.game.is_empty() && !self.documents.is_empty(),
@@ -425,18 +563,20 @@ impl eframe::App for Installer {
                 {
                     self.install(None);
                 }
-                if ui.button("Review optional NSFW mods").clicked() {
-                    self.review_optional();
-                }
-                for name in &self.optional {
-                    let mut selected = self.choices.contains(name);
-                    if ui.checkbox(&mut selected, name).changed() {
-                        if selected {
-                            self.choices.insert(name.clone());
-                        } else {
-                            self.choices.remove(name);
+                if !self.optional.is_empty() {
+                    ui.collapsing("Optional NSFW mods", |ui| {
+                        for name in &self.optional {
+                            let mut selected = self.choices.contains(name);
+                            if ui.checkbox(&mut selected, name).changed() {
+                                if selected {
+                                    self.choices.insert(name.clone());
+                                } else {
+                                    self.choices.remove(name);
+                                }
+                                self.status = "Optional selection changed. Check Current Pack to update the review.".into();
+                            }
                         }
-                    }
+                    });
                 }
                 if previous_selection
                     != (
@@ -519,8 +659,7 @@ impl eframe::App for Installer {
                 if ui.button("Check My Config").clicked() {
                     self.config(pack_config::Action::Check, "Config verified.");
                 }
-                if cfg!(windows)
-                    && ui.button(format!("Open {config_name}")).clicked()
+                if ui.button(format!("Open {config_name}")).clicked()
                     && let Err(error) = open_config(Path::new(&self.documents), config_name)
                 {
                     self.status = format!("{error:#}");
@@ -552,7 +691,15 @@ impl eframe::App for Installer {
 
 fn detected_games() -> Vec<Game> {
     if !cfg!(windows) {
-        return Vec::new();
+        let steam = std::env::var_os("HOME").into_iter().flat_map(|home| {
+            let home = PathBuf::from(home);
+            [
+                home.join(".local/share/Steam"),
+                home.join(".steam/steam"),
+                home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
+            ]
+        });
+        return storefront::discover(steam, [], []);
     }
     let steam = powershell(r#"
 $keys=@('HKCU:\Software\Valve\Steam','HKLM:\Software\WOW6432Node\Valve\Steam','HKLM:\Software\Valve\Steam');
@@ -581,7 +728,11 @@ foreach($key in $keys) { $entry=Get-ItemProperty $key -ErrorAction SilentlyConti
     )
 }
 
-fn detected_documents() -> Option<String> {
+fn detected_documents(games: &[Game]) -> Option<String> {
+    if !cfg!(windows) {
+        let [game] = games else { return None };
+        return linux_documents(&game.root).map(|path| path.to_string_lossy().into_owned());
+    }
     let output = powershell("[Environment]::GetFolderPath('MyDocuments')").ok()?;
     let folder = output.trim();
     if folder.is_empty() {
@@ -595,11 +746,11 @@ fn detected_documents() -> Option<String> {
     )
 }
 
-fn choose_game_folder() -> Result<Option<String>> {
-    let output = powershell(
-        "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Select the Fallout 76 installation folder'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }",
-    )?;
-    Ok((!output.trim().is_empty()).then(|| output.trim().to_owned()))
+fn linux_documents(game: &Path) -> Option<PathBuf> {
+    let steamapps = game.parent()?.parent()?;
+    let documents = steamapps
+        .join("compatdata/1151340/pfx/drive_c/users/steamuser/Documents/My Games/Fallout 76");
+    documents.is_dir().then_some(documents)
 }
 
 fn powershell(script: &str) -> Result<String> {
@@ -625,9 +776,41 @@ fn open_config(documents: &Path, config_name: &str) -> Result<()> {
         .create(true)
         .truncate(false)
         .open(&path)?;
-    std::process::Command::new("notepad.exe")
+    let editor = if cfg!(windows) {
+        "notepad.exe"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(editor)
         .arg(path)
         .spawn()
         .with_context(|| format!("opening {config_name}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brahmin_core::release::SignedRelease;
+
+    #[test]
+    fn live_pack_setup_round_trips_and_keeps_release_state_when_link_changes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let connection = PackConnection {
+            pack_id: "fixture".into(),
+            public_key: SignedRelease::public_key_for_seed(&[7; 32]),
+            viewer_link: "https://drive.proton.me/urls/TESTTOKEN#secret".into(),
+        };
+        let json = serde_json::to_string(&connection)?;
+        let mut imported: PackConnection = serde_json::from_str(&json)?;
+        imported.validate()?;
+        let state = connection_state(directory.path(), &imported)?;
+        imported.viewer_link = "https://drive.proton.me/urls/NEWTOKEN#newsecret".into();
+        assert_eq!(state, connection_state(directory.path(), &imported)?);
+        imported.public_key = SignedRelease::public_key_for_seed(&[8; 32]);
+        assert_ne!(state, connection_state(directory.path(), &imported)?);
+        imported.viewer_link = "https://example.com/not-a-viewer-link".into();
+        assert!(imported.validate().is_err());
+        Ok(())
+    }
 }

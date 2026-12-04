@@ -11,7 +11,7 @@ pub const PACK: &[(&str, &str)] = &[
     ),
     (
         "Choose optional mods",
-        "Use Review optional NSFW mods to see the adult-content choices. New choices stay off until you turn them on. Check the pack again after changing your choices.",
+        "After checking the pack, open Optional NSFW mods if the pack offers adult content. New choices stay off until you turn them on. Check the pack again after changing your choices.",
     ),
     (
         "Keep your own files",
@@ -19,7 +19,7 @@ pub const PACK: &[(&str, &str)] = &[
     ),
     (
         "Finish setup and play",
-        "After installing, use Do It for Me to review and save the game's settings. Use Copy Ready-to-Paste Config if you prefer to make the changes yourself. Choose Check My Config before playing.",
+        "After installing, use Preview Config Changes to review and save the game's settings. Use Copy Ready-to-Paste Config if you prefer to make the changes yourself. Choose Check My Config before playing.",
     ),
     (
         "Update or undo later",
@@ -27,7 +27,7 @@ pub const PACK: &[(&str, &str)] = &[
     ),
     (
         "If the installer cannot continue",
-        "Close the game, free space on the drive named in the message, and try again. If the pack is unavailable, ask the pack maker. If a message says the installer is too old, ask for a newer EXE.",
+        "Close the game, free space on the drive named in the message, and try again. If the pack is unavailable, ask the pack maker. If a message says the installer is too old, update the desktop Downloader or ask for a newer installer.",
     ),
 ];
 

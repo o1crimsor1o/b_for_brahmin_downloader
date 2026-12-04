@@ -1,10 +1,10 @@
 # Windows and Linux downloader
 
-If a friend sent you a file called **B for Brahmin Pack Installer**, follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). This page covers choosing individual mods from a shared list.
+The desktop Downloader opens the live pack on Linux and Windows. Follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). The rest of this page covers older individual-mod catalogues in the terminal Downloader or the explicit `brahmin-client catalog-gui` command.
 
 ## Pick and download a mod
 
-1. Open Downloader. It loads the built-in catalog automatically.
+1. Open the terminal Downloader. It loads the built-in catalog automatically.
 2. To use a different catalog, open **Settings**, replace the prefilled Viewer link with the full link including the part after `#`, and choose **Apply**. Enter a password only if you were given one separately.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
 4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.

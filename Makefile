@@ -36,6 +36,10 @@ linux-tui:
 linux-gui:
 	$(CARGO) build --locked --release $(LINUX_PACKAGES) --no-default-features --features gui --target-dir "$(TARGET_DIR)/linux-gui" $(CARGO_ARGS)
 
+.PHONY: linux-pack-installer
+linux-pack-installer: linux-gui
+	cp "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(TARGET_DIR)/linux-gui/release/brahmin-pack-installer"
+
 linux-admin:
 	$(CARGO) build --locked --release -p brahmin-admin --target-dir "$(TARGET_DIR)"
 
@@ -75,7 +79,9 @@ windows-tui:
 	cp "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client-tui.exe"
 
 windows-pack-installer:
-	@test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set the installer pack ID, public key, and Viewer link first."; exit 1; }
+	@if [ -n "$${BRAHMIN_INSTALLER_PACK_ID}$${BRAHMIN_INSTALLER_PUBLIC_KEY}$${BRAHMIN_INSTALLER_VIEWER_LINK}" ]; then \
+		 test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set all three installer pack setup values."; exit 1; }; \
+	fi
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)/windows-pack"
 	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-pack-installer.exe"
 

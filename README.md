@@ -4,16 +4,16 @@
 
 Current workspace version **0.31.0**.
 
-**Installing a pack on Windows?** Open the EXE your pack maker sent you, pick your copy of Fallout 76, and choose **Check Current Pack**. The same EXE can install future pack updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
+**Installing the live pack?** Open the desktop Downloader on Linux or Windows, paste the setup copied from Publisher, and choose **Check Current Pack**. A Windows EXE built for the pack already includes the setup. Either app can pick up future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
 **Making a pack on Linux?** Choose the mods in B for Brahmin Manager. Publisher sends the reviewed pack to Proton Drive and can build the Windows installer you send to friends. [Pack maker guide](docs/mod-packs.md#make-a-pack-on-linux)
 
-**Browsing a shared list of individual mods?** Open Downloader and use the Viewer link from the person who shared it. Individual mods can be downloaded and removed from that catalog. [Downloader guide](docs/downloader.md)
+**Browsing an older individual-mod catalogue?** Use the terminal Downloader and the Viewer link from the person who shared it. Individual mods can be downloaded and removed from that catalog. [Downloader guide](docs/downloader.md)
 
 ## Quick help
 
 - **Someone sent you a pack installer.** Open it and choose **Help with this pack**. You can also run `brahmin-client pack-help`.
-- **Someone sent you a Proton Drive Viewer link.** Open Downloader, go to **Settings**, paste the whole link, and choose **Apply**. Open **Help** for the download steps or **Error log** if you get stuck.
+- **Someone sent you Live Pack Setup.** Paste it into the desktop Downloader. The app remembers the pack and uses it each time you check for updates.
 - **You're sharing a pack.** Start in Manager to choose the files. Use Publisher to send the changes to Proton Drive, make a recovery backup, and build the EXE.
 
 Press **H** for help in either terminal app. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-client` or `man brahmin-admin`.
@@ -32,7 +32,7 @@ Open **Pack releases** from the Publisher upload list. Use Settings for the pack
 
 Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-To build from the Publisher desktop window, open **Pack releases → Windows installer**, enter the Downloader source checkout, and choose **Build signed EXE**. The window shows the result and offers **Open EXE Folder**.
+The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Both Installers**. The desktop Downloader also accepts **Copy Live Pack Setup**.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

@@ -517,6 +517,22 @@ pub(crate) fn check_game_closed() -> Result<()> {
         });
         ensure!(!running, "Close Fallout 76, then try again.");
     }
+    #[cfg(target_os = "linux")]
+    {
+        let running = fs::read_dir("/proc")
+            .context("checking whether Fallout 76 is running")?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .iter()
+                    .all(u8::is_ascii_digit)
+            })
+            .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
+            .any(|name| name.trim().eq_ignore_ascii_case("Fallout76.exe"));
+        ensure!(!running, "Close Fallout 76, then try again.");
+    }
     Ok(())
 }
 

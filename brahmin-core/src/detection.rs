@@ -38,6 +38,11 @@ pub fn downloader_cache_directory() -> Option<PathBuf> {
     ProjectDirs::from("org", "B-for-Brahmin", "brahmin-client").map(|dirs| dirs.cache_dir().into())
 }
 
+pub fn pack_data_directory() -> Option<PathBuf> {
+    ProjectDirs::from("org", "B-for-Brahmin", "brahmin-client")
+        .map(|dirs| dirs.data_local_dir().join("pack"))
+}
+
 pub fn read_mod_directory(data_dir: &Path) -> Result<Option<PathBuf>> {
     let path = data_dir.join("state.json");
     let file = match File::open(&path) {

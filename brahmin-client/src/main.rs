@@ -28,9 +28,10 @@ use brahmin_core::{
 };
 
 const HELP: &str = "Usage:
-  brahmin-client-gui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client-gui
+  brahmin-pack-installer
   brahmin-client-tui [--mods-dir <directory>] [--apps-dir <directory>]
-  brahmin-client gui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client gui
   brahmin-client tui [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client list [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client download <mod-id> [--mods-dir <directory>]
@@ -78,29 +79,33 @@ async fn run() -> Result<()> {
         help::print_pack()?;
         return Ok(());
     }
-    #[cfg(all(windows, feature = "gui"))]
+    #[cfg(feature = "gui")]
     if args.is_empty()
-        && matches!(
-            env::current_exe()?
-                .file_stem()
-                .and_then(|name| name.to_str()),
-            Some("brahmin-pack-installer")
-        )
+        && env::current_exe()?
+            .file_stem()
+            .is_some_and(|name| name == "brahmin-pack-installer")
     {
-        let pack =
-            option_env!("BRAHMIN_INSTALLER_PACK_ID").context("installer build has no pack ID")?;
-        let key = option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY")
-            .context("installer build has no public key")?;
-        ensure!(
-            option_env!("BRAHMIN_INSTALLER_VIEWER_LINK").is_some(),
-            "installer build has no Viewer link"
-        );
-        let state = PathBuf::from(
-            env::var_os("LOCALAPPDATA").context("Windows Local AppData is unavailable")?,
-        )
-        .join("B for Brahmin")
-        .join("Pack Installer");
-        return pack_gui::run(pack.into(), key.into(), state);
+        return match (
+            option_env!("BRAHMIN_INSTALLER_PACK_ID"),
+            option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY"),
+            option_env!("BRAHMIN_INSTALLER_VIEWER_LINK"),
+        ) {
+            (Some(pack), Some(key), Some(_)) => {
+                let state = if cfg!(windows) {
+                    PathBuf::from(
+                        env::var_os("LOCALAPPDATA")
+                            .context("Windows Local AppData is unavailable")?,
+                    )
+                    .join("B for Brahmin")
+                    .join("Pack Installer")
+                } else {
+                    pack_desktop_data()?.join("embedded")
+                };
+                pack_gui::run(pack.into(), key.into(), state)
+            }
+            (None, None, None) => pack_gui::run_desktop(pack_desktop_data()?),
+            _ => bail!("The installer build must include all three pack setup values."),
+        };
     }
     if let [command, pack, key, state] = args.as_slice()
         && command == "pack-check"
@@ -248,14 +253,20 @@ async fn run() -> Result<()> {
             PathBuf::from(state),
         );
     }
+    #[cfg(feature = "gui")]
+    if matches!(args.as_slice(), [command] if command == "gui")
+        || (args.is_empty() && default_interface() == Some("gui"))
+    {
+        return pack_gui::run_desktop(pack_desktop_data()?);
+    }
     let apps_dir = take_flag(&mut args, "--apps-dir")?;
     if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
-        && let Some(interface) = default_interface()
+        && default_interface() == Some("tui")
     {
-        args.insert(0, interface.into());
+        args.insert(0, "tui".into());
     }
     #[cfg(any(feature = "gui", feature = "tui"))]
-    if let Some(command @ ("gui" | "tui")) = args.first().and_then(|arg| arg.to_str()) {
+    if let Some(command @ ("catalog-gui" | "tui")) = args.first().and_then(|arg| arg.to_str()) {
         let root = match &args[1..] {
             [] => detect_mod_directory()?,
             [flag, directory] if flag == "--mods-dir" => Some(PathBuf::from(directory)),
@@ -264,7 +275,7 @@ async fn run() -> Result<()> {
         let apps_dir = apps_dir.or_else(default_apps_directory);
         return match command {
             #[cfg(feature = "gui")]
-            "gui" => interface::gui(root, apps_dir),
+            "catalog-gui" => interface::gui(root, apps_dir),
             #[cfg(feature = "tui")]
             "tui" => interface::tui(root, apps_dir),
             _ => bail!("this build does not include the {command}"),
@@ -470,6 +481,12 @@ fn split_mods_dir(args: &[OsString]) -> (&[OsString], Option<PathBuf>) {
     }
 }
 
+#[cfg(feature = "gui")]
+fn pack_desktop_data() -> Result<PathBuf> {
+    brahmin_core::detection::pack_data_directory()
+        .context("could not locate the pack installer's data directory")
+}
+
 fn default_interface() -> Option<&'static str> {
     match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
         (true, false) => Some("gui"),
@@ -483,8 +500,7 @@ fn default_interface() -> Option<&'static str> {
         {
             Some("brahmin-client-gui") => Some("gui"),
             Some("brahmin-client-tui") => Some("tui"),
-            _ if cfg!(windows) => Some("gui"),
-            _ => None,
+            _ => Some("gui"),
         },
         _ => None,
     }

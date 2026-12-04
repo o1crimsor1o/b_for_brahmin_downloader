@@ -376,11 +376,18 @@ pub async fn run(
             root,
             &access,
             &mut |_| {},
-            &PublishControl::default()
+            (&PublishControl::default(), None)
         )
         .await?
+        .message
     );
     Ok(())
+}
+
+pub(crate) struct PublishResult {
+    pub message: String,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub installer_folder: Option<std::path::PathBuf>,
 }
 
 #[cfg(feature = "gui")]
@@ -391,8 +398,8 @@ pub(crate) async fn publish_review(
     root: &str,
     access: &ShareAccess,
     progress: &mut dyn FnMut(PublishProgress),
-    control: &PublishControl,
-) -> Result<String> {
+    build: (&PublishControl, Option<&Path>),
+) -> Result<PublishResult> {
     publish(
         draft_path,
         Reviewed::Incremental(Box::new(review)),
@@ -400,7 +407,7 @@ pub(crate) async fn publish_review(
         root,
         access,
         progress,
-        control,
+        build,
     )
     .await
 }
@@ -412,8 +419,8 @@ async fn publish(
     root: &str,
     access: &ShareAccess,
     progress: &mut dyn FnMut(PublishProgress),
-    control: &PublishControl,
-) -> Result<String> {
+    (control, installer_source): (&PublishControl, Option<&Path>),
+) -> Result<PublishResult> {
     control.checkpoint()?;
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set the pack's Viewer link in Publisher settings.")?;
@@ -648,13 +655,16 @@ async fn publish(
     if unchanged {
         progress(PublishProgress::stage("Finishing publication checks…"));
         let message = format!("Publication {publication} is already current.");
-        return Ok(release_report(
-            message,
-            seed_file,
-            &manifest.pack_id,
-            requested_root,
-            access,
-        ));
+        return Ok(PublishResult {
+            message: release_report(
+                message,
+                seed_file,
+                &manifest.pack_id,
+                requested_root,
+                access,
+            ),
+            installer_folder: None,
+        });
     }
     journal.pending = Some(Pending {
         expected: previous.clone(),
@@ -684,13 +694,29 @@ async fn publish(
         "Published pack {} as publication {}.",
         manifest.version, release.publication
     );
-    Ok(release_report(
+    let mut message = release_report(
         message,
         seed_file,
         &manifest.pack_id,
         requested_root,
         access,
-    ))
+    );
+    let installer_folder = if previous.is_none() {
+        progress(PublishProgress::stage(
+            "Pack is live. Building Linux and Windows installers…",
+        ));
+        let build =
+            crate::pack_artifacts::build(installer_source, &manifest.pack_id, &public_key, access);
+        message.push_str("\n");
+        message.push_str(&build.message);
+        build.folder
+    } else {
+        None
+    };
+    Ok(PublishResult {
+        message,
+        installer_folder,
+    })
 }
 
 fn release_report(

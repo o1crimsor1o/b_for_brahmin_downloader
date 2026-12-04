@@ -1,0 +1,230 @@
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, ensure};
+use brahmin_core::share_settings::ShareAccess;
+
+const TARGET_DIR: &str = "target/pack-installers";
+
+const SIGNING_VARIABLES: [&str; 3] = [
+    "BRAHMIN_AUTHENTICODE_P12",
+    "BRAHMIN_AUTHENTICODE_PASSWORD_FILE",
+    "BRAHMIN_AUTHENTICODE_TIMESTAMP_URL",
+];
+
+pub struct InstallerBuild {
+    pub message: String,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub folder: Option<PathBuf>,
+}
+
+pub fn default_source() -> Option<PathBuf> {
+    std::env::var_os("BRAHMIN_INSTALLER_SOURCE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .into_iter()
+                .chain(std::env::current_dir().ok())
+                .find_map(|path| {
+                    path.ancestors()
+                        .find(|folder| installer_source(folder))
+                        .map(Path::to_path_buf)
+                })
+        })
+}
+
+fn installer_source(folder: &Path) -> bool {
+    folder.join("Makefile").is_file()
+        && folder.join("scripts/sign-pack-installer.sh").is_file()
+        && folder.join("brahmin-client/Cargo.toml").is_file()
+}
+
+pub fn build(
+    source: Option<&Path>,
+    pack: &str,
+    public_key: &str,
+    access: &ShareAccess,
+) -> InstallerBuild {
+    let result = build_impl(source, pack, public_key, access);
+    match result {
+        Ok(build) => build,
+        Err(error) => InstallerBuild {
+            message: access.redact(&format!(
+                "Installers could not be built: {error:#}. Set the Downloader source folder in Publisher or BRAHMIN_INSTALLER_SOURCE, then use Build Both Installers."
+            )),
+            folder: None,
+        },
+    }
+}
+
+fn build_impl(
+    source: Option<&Path>,
+    pack: &str,
+    public_key: &str,
+    access: &ShareAccess,
+) -> Result<InstallerBuild> {
+    access.validate("Set the pack's Viewer link in Publisher Settings.")?;
+    let source = source
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(default_source)
+        .context("Downloader source checkout was not found")?
+        .canonicalize()
+        .context("opening the Downloader source checkout")?;
+    ensure!(
+        installer_source(&source),
+        "choose a Downloader source checkout"
+    );
+    let folder = source.join(TARGET_DIR);
+    std::fs::create_dir_all(&folder)?;
+    let _lock = crate::store::lock_catalog(&folder.join("build"))?;
+    let signed = SIGNING_VARIABLES
+        .iter()
+        .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    let windows_task = if signed {
+        "windows-pack-installer-signed"
+    } else {
+        "windows-pack-installer"
+    };
+    let windows_folder = if signed {
+        "windows-pack-signed"
+    } else {
+        "windows-pack"
+    };
+    let linux = run_make(&source, "linux-pack-installer", pack, public_key, access)
+        .and_then(|()| executable(&folder, "linux-gui/release/brahmin-pack-installer"));
+    let windows = run_make(&source, windows_task, pack, public_key, access).and_then(|()| {
+        executable(
+            &folder,
+            &format!("{windows_folder}/brahmin-pack-installer.exe"),
+        )
+    });
+
+    let describe = |label: &str, result: &Result<PathBuf>| match result {
+        Ok(path) => format!("{label}: {}", path.display()),
+        Err(error) => access.redact(&format!("{label} build failed: {error:#}")),
+    };
+    let windows_label = if signed {
+        "Signed Windows installer"
+    } else {
+        "Unsigned Windows installer"
+    };
+    let mut message = format!(
+        "{}\n{}",
+        describe("Linux installer", &linux),
+        describe(windows_label, &windows)
+    );
+    if !signed {
+        message.push_str("\nTo sign Windows builds, configure all Authenticode settings and use Build Both Installers.");
+    }
+    if !access.password.is_empty() {
+        message.push_str(
+            "\nThese installers use Live Pack Setup. Share the separate Viewer password privately.",
+        );
+    }
+    if linux.is_err() || windows.is_err() {
+        message.push_str("\nUse Build Both Installers to retry.");
+    }
+    Ok(InstallerBuild {
+        message,
+        folder: (linux.is_ok() || windows.is_ok()).then_some(folder),
+    })
+}
+
+fn executable(folder: &Path, relative: &str) -> Result<PathBuf> {
+    let path = folder.join(relative);
+    ensure!(path.is_file(), "build did not produce {relative}");
+    Ok(path)
+}
+
+fn run_make(
+    source: &Path,
+    target: &str,
+    pack: &str,
+    key: &str,
+    access: &ShareAccess,
+) -> Result<()> {
+    let mut make = Command::new("make");
+    make.current_dir(source)
+        .arg(target)
+        .arg(format!("TARGET_DIR={TARGET_DIR}"))
+        .env_remove("BRAHMIN_SHARE_URL")
+        .env_remove("BRAHMIN_SHARE_PASSWORD");
+    for (name, value) in [
+        ("BRAHMIN_INSTALLER_PACK_ID", pack),
+        ("BRAHMIN_INSTALLER_PUBLIC_KEY", key),
+        ("BRAHMIN_INSTALLER_VIEWER_LINK", &access.link),
+    ] {
+        if access.password.is_empty() {
+            make.env(name, value);
+        } else {
+            make.env_remove(name);
+        }
+    }
+    let output = make.output().context("running make")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines: Vec<_> = stderr.lines().rev().take(8).collect();
+        lines.reverse();
+        anyhow::bail!("{}\n{}", output.status, lines.join("\n"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn reports_both_outputs_and_keeps_linux_result_if_windows_fails() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        for folder in ["scripts", "brahmin-client"] {
+            fs::create_dir(source.path().join(folder))?;
+        }
+        fs::write(source.path().join("scripts/sign-pack-installer.sh"), "")?;
+        fs::write(source.path().join("brahmin-client/Cargo.toml"), "")?;
+        let makefile = r#"linux-pack-installer:
+	@mkdir -p $(TARGET_DIR)/linux-gui/release
+	@touch $(TARGET_DIR)/linux-gui/release/brahmin-pack-installer
+windows-pack-installer:
+	@mkdir -p $(TARGET_DIR)/windows-pack
+	@touch $(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe
+windows-pack-installer-signed:
+	@mkdir -p $(TARGET_DIR)/windows-pack-signed
+	@touch $(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe
+"#;
+        let path = source.path().join("Makefile");
+        fs::write(&path, makefile)?;
+        let access = ShareAccess {
+            link: "https://drive.proton.me/urls/TESTTOKEN#secret".into(),
+            password: String::new(),
+        };
+        let both = build(Some(source.path()), "pack", "test-key", &access);
+        assert!(both.message.contains("Linux installer:"));
+        assert!(both.message.contains("Windows installer:"));
+        assert!(!both.message.contains("build failed"));
+        assert!(both.folder.is_some());
+
+        fs::write(
+            &path,
+            format!(
+                "{}windows-pack-installer windows-pack-installer-signed:
+	@false
+",
+                makefile.split("windows-pack-installer:").next().unwrap()
+            ),
+        )?;
+        let partial = build(Some(source.path()), "pack", "test-key", &access);
+        assert!(partial.message.contains("Linux installer:"));
+        assert!(partial.message.contains("Windows installer build failed"));
+        assert!(partial.message.contains("Build Both Installers to retry"));
+        assert!(partial.folder.is_some());
+        Ok(())
+    }
+}
