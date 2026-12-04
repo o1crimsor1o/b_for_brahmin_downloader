@@ -25,6 +25,16 @@ impl VerifiedSnapshot {
         expected_hash: &str,
         expected_size: u64,
     ) -> Result<Self> {
+        Self::create_named_checked(source, name, expected_hash, expected_size, || Ok(()))
+    }
+
+    pub fn create_named_checked(
+        source: &Path,
+        name: &std::ffi::OsStr,
+        expected_hash: &str,
+        expected_size: u64,
+        check: impl FnMut() -> io::Result<()>,
+    ) -> Result<Self> {
         ensure!(
             Path::new(name).file_name() == Some(name),
             "expected a single upload filename"
@@ -48,7 +58,10 @@ impl VerifiedSnapshot {
         let path = staging.path().join(name);
         let mut writer = HashingWriter::new(File::create(&path)?);
         let size = io::copy(
-            &mut input.take(expected_size.saturating_add(1)),
+            &mut CheckedReader {
+                input: input.take(expected_size.saturating_add(1)),
+                check,
+            },
             &mut writer,
         )
         .with_context(|| format!("staging {source:?}"))?;
@@ -61,6 +74,18 @@ impl VerifiedSnapshot {
             _staging: staging,
             path,
         })
+    }
+}
+
+struct CheckedReader<R, F> {
+    input: R,
+    check: F,
+}
+
+impl<R: Read, F: FnMut() -> io::Result<()>> Read for CheckedReader<R, F> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        (self.check)()?;
+        self.input.read(bytes)
     }
 }
 

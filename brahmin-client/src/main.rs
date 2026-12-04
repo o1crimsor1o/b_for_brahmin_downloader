@@ -331,13 +331,13 @@ async fn run() -> Result<()> {
             manifest
         }
         Err(error) if listing => {
-            let saved = cache::load(link)
-                .ok()
-                .flatten()
-                .ok_or(error)
-                .context("loading the catalog")?;
+            let Some(saved) = cache::load(link).ok().flatten() else {
+                return Err(error);
+            };
             eprintln!(
-                "The share could not be reached. Showing the catalog saved from {}.",
+                "{}
+Showing the catalog saved from {}.",
+                access.redact(&error.to_string()),
                 saved.last_updated
             );
             saved

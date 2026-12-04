@@ -4,13 +4,16 @@ use std::{
     future::Future,
     io,
     path::Path,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
-    backend::{ConflictStrategy, ProtonBackend},
+    backend::{ConflictStrategy, ProtonBackend, RemoteEntry},
     integrity::{HashingWriter, hash_reader},
     pack::{PackFile, PackManifest, plan_payloads},
     release::{CURRENT_RELEASE_PATH, CurrentRelease, ReleaseState, SignedRelease},
@@ -179,7 +182,7 @@ enum Reviewed {
 
 struct RemotePack {
     root: String,
-    listing: BTreeMap<String, Option<u64>>,
+    listing: BTreeMap<String, RemoteEntry>,
     current: Option<CurrentRelease>,
     prior: Option<PackManifest>,
 }
@@ -233,7 +236,7 @@ impl RemotePack {
         };
         let listing = entries
             .into_iter()
-            .map(|entry| (entry.path, entry.plaintext_size))
+            .map(|entry| (entry.path.clone(), entry))
             .collect();
         Ok(Self {
             root,
@@ -274,10 +277,10 @@ impl RemotePack {
         for file in &manifest.files {
             let path = file.payload_path();
             if checked.insert(&file.sha256)
-                && let Some(size) = self.listing.get(&path)
-                && ((*size == Some(file.size_bytes)
+                && let Some(entry) = self.listing.get(&path)
+                && ((entry.plaintext_size == Some(file.size_bytes)
                     && previously_verified.contains(&(&file.sha256, file.size_bytes)))
-                    || remote_matches(backend, link, &path, &file.sha256).await?)
+                    || payload_matches(backend, link, file, &entry.uid).await?)
             {
                 reusable.insert(file.sha256.clone());
                 verified_sizes.insert(path, file.size_bytes);
@@ -302,12 +305,7 @@ impl RemotePack {
             .is_some_and(|record| record.state == *state);
         Ok(ReviewChanges {
             previous: self.current.clone(),
-            staging_bytes: payloads
-                .upload
-                .iter()
-                .map(|file| file.size_bytes)
-                .max()
-                .unwrap_or(0),
+            staging_bytes: staging_space(&payloads.upload, &manifest.files),
             upload_bytes: payloads.upload_bytes,
             no_changes: unchanged && self.prior.is_some() && payloads.upload.is_empty(),
             metadata_only: !unchanged
@@ -529,25 +527,31 @@ async fn publish(
     let parent = draft_path.parent().unwrap_or(Path::new("."));
     let mut pending_verification = None;
     let payload_dir = format!("{root}/pack/payloads");
-    for (file, source) in manifest.files.iter().zip(draft.files) {
-        if !uploads.remove(&file.sha256) {
-            continue;
-        }
+    let mut sources = manifest
+        .files
+        .iter()
+        .zip(draft.files)
+        .filter(|(file, _)| uploads.remove(&file.sha256))
+        .peekable();
+    let mut staged = None;
+    while let Some((file, source)) = sources.next() {
         control.checkpoint()?;
         let file_number = transfer.uploaded + 1;
-        progress(PublishProgress::upload(
-            format!(
-                "Preparing payload {file_number}/{} · {}",
-                transfer.total_files, file.destination
-            ),
-            transfer,
-        ));
-        let snapshot = VerifiedSnapshot::create_named(
-            &parent.join(source.source),
-            file.sha256.as_ref(),
-            &file.sha256,
-            file.size_bytes,
-        )?;
+        let snapshot = match staged.take() {
+            Some(snapshot) => snapshot,
+            None => {
+                progress(PublishProgress::upload(
+                    format!(
+                        "Preparing payload {file_number}/{} · {}",
+                        transfer.total_files, file.destination
+                    ),
+                    transfer,
+                ));
+                stage_payload(control, file, parent.join(source.source), async { Ok(()) })
+                    .await?
+                    .1
+            }
+        };
         let message = if pending_verification.is_some() {
             format!(
                 "Uploading payload {file_number}/{} · {} (verifying previous payload)",
@@ -560,24 +564,35 @@ async fn publish(
             )
         };
         progress(PublishProgress::upload(message, transfer));
-        let upload = async {
-            let started = Instant::now();
-            backend
-                .upload_file(&snapshot.path, &payload_dir, ConflictStrategy::Replace)
-                .await?;
-            Ok(started.elapsed())
+        let transfer_payload = async {
+            let upload = async {
+                let started = Instant::now();
+                let uid = backend
+                    .upload_pack_payload(&snapshot.path, &payload_dir)
+                    .await?;
+                Ok((uid, started.elapsed()))
+            };
+            let (receipt, ()) = tokio::try_join!(
+                upload,
+                verify_payload(&backend, link, pending_verification.take()),
+            )?;
+            Ok(receipt)
         };
-        let elapsed = control
-            .while_uploading(async {
-                let (elapsed, ()) = tokio::try_join!(
-                    upload,
-                    verify_payload(&backend, link, pending_verification),
-                )?;
-                Ok(elapsed)
-            })
+        let (uid, elapsed) = if let Some((next_file, source)) = sources.peek() {
+            let (receipt, next_snapshot) = stage_payload(
+                control,
+                next_file,
+                parent.join(&source.source),
+                transfer_payload,
+            )
             .await?;
+            staged = Some(next_snapshot);
+            receipt
+        } else {
+            control.while_uploading(transfer_payload).await?
+        };
         transfer.uploaded(file.size_bytes, elapsed);
-        pending_verification = Some(file);
+        pending_verification = Some((file, uid));
     }
     if pending_verification.is_some() {
         progress(PublishProgress::upload(
@@ -687,6 +702,53 @@ fn release_report(
         Some(backup) => format!("{backup}\n{message}"),
         None => message,
     }
+}
+
+fn staging_space(uploads: &[&PackFile], files: &[PackFile]) -> u64 {
+    let mut hashes: BTreeSet<_> = uploads.iter().map(|file| &file.sha256).collect();
+    let mut previous = 0_u64;
+    let mut required = 0;
+    for file in files.iter().filter(|file| hashes.remove(&file.sha256)) {
+        required = required.max(previous.saturating_add(file.size_bytes));
+        previous = file.size_bytes;
+    }
+    required
+}
+
+async fn stage_payload<T>(
+    control: &PublishControl,
+    file: &PackFile,
+    source: std::path::PathBuf,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<(T, VerifiedSnapshot)> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancelled);
+    let hash = file.sha256.clone();
+    let size = file.size_bytes;
+    let mut preparation = tokio::task::spawn_blocking(move || {
+        VerifiedSnapshot::create_named_checked(&source, hash.as_ref(), &hash, size, || {
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::Error::other("payload staging stopped"));
+            }
+            Ok(())
+        })
+    });
+    let mut preparation_finished = false;
+    let result = control
+        .while_uploading(async {
+            tokio::try_join!(operation, async {
+                let snapshot = (&mut preparation).await;
+                preparation_finished = true;
+                snapshot?
+            })
+        })
+        .await;
+    if !preparation_finished {
+        cancelled.store(true, Ordering::Relaxed);
+        // Wait for the worker to release its temporary file before releasing the publish lock.
+        let _ = preparation.await;
+    }
+    result
 }
 
 fn check_staging_space(required: u64) -> Result<()> {
@@ -826,16 +888,29 @@ async fn promote(
 async fn verify_payload(
     backend: &impl ProtonBackend,
     link: &str,
-    file: Option<&PackFile>,
+    payload: Option<(&PackFile, String)>,
 ) -> Result<()> {
-    if let Some(file) = file {
-        let path = file.payload_path();
+    if let Some((file, uid)) = payload {
         ensure!(
-            remote_matches(backend, link, &path, &file.sha256).await?,
-            "payload verification failed: {path}"
+            payload_matches(backend, link, file, &uid).await?,
+            "payload verification failed: {}",
+            file.payload_path()
         );
     }
     Ok(())
+}
+
+async fn payload_matches(
+    backend: &impl ProtonBackend,
+    link: &str,
+    file: &PackFile,
+    uid: &str,
+) -> Result<bool> {
+    let mut writer = HashingWriter::new(io::sink());
+    backend
+        .download_pack_payload(link, &file.payload_path(), uid, &mut writer)
+        .await?;
+    Ok(writer.finish() == file.sha256)
 }
 
 async fn remote_matches(
@@ -1219,6 +1294,53 @@ async fn cleanup(
 mod tests {
     use super::*;
 
+    #[test]
+    fn staging_space_counts_adjacent_distinct_uploads_only() {
+        let make_file = |digit: char, size_bytes| PackFile {
+            root: brahmin_core::pack::InstallRoot::Game,
+            destination: format!("{digit}.ba2"),
+            sha256: digit.to_string().repeat(64),
+            size_bytes,
+        };
+        let first = make_file('a', 100);
+        let second = make_file('b', 10);
+        let reused = make_file('c', 500);
+        let last = make_file('d', 90);
+        let files = [
+            first.clone(),
+            reused,
+            first.clone(),
+            second.clone(),
+            last.clone(),
+        ];
+        assert_eq!(staging_space(&[&first, &second, &last], &files), 110);
+        assert_eq!(staging_space(&[&first], &files), 100);
+        assert_eq!(staging_space(&[], &files), 0);
+    }
+
+    #[tokio::test]
+    async fn staging_and_transfer_finish_together() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        fs::write(&source, b"payload")?;
+        let (sha256, size_bytes) = hash_reader(&b"payload"[..])?;
+        let file = PackFile {
+            root: brahmin_core::pack::InstallRoot::Game,
+            destination: "data.ba2".into(),
+            sha256,
+            size_bytes,
+        };
+        let control = PublishControl::default();
+        let (uploaded, snapshot) = stage_payload(&control, &file, source, async {
+            tokio::task::yield_now().await;
+            Ok(42)
+        })
+        .await?;
+        assert_eq!(uploaded, 42);
+        assert_eq!(fs::read(snapshot.path)?, b"payload");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn abort_stops_an_in_flight_upload_before_finalizing() -> Result<()> {
         let control = PublishControl::default();
@@ -1329,10 +1451,19 @@ mod tests {
                 state,
             }),
             prior: Some(prior.clone()),
-            listing: BTreeMap::from([
-                (kept.payload_path(), Some(kept.size_bytes)),
-                (added.payload_path(), None),
-            ]),
+            listing: [(&kept, Some(kept.size_bytes)), (&added, None)]
+                .into_iter()
+                .map(|(file, plaintext_size)| {
+                    (
+                        file.payload_path(),
+                        RemoteEntry {
+                            path: file.payload_path(),
+                            uid: String::new(),
+                            plaintext_size,
+                        },
+                    )
+                })
+                .collect(),
         };
         let incoming = PackManifest {
             files: vec![kept.clone(), added.clone()],

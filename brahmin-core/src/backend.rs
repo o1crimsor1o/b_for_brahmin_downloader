@@ -7,7 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use proton_drive_rs::{Node, NodeKind, ProtonDrivePublicLinkClient};
-use proton_sdk::config::ProtonClientConfiguration;
+use proton_sdk::{config::ProtonClientConfiguration, ids::NodeUid};
+use tokio::sync::OnceCell;
 
 #[derive(Debug)]
 pub struct RemoteEntry {
@@ -15,6 +16,17 @@ pub struct RemoteEntry {
     pub uid: String,
     pub plaintext_size: Option<u64>,
 }
+
+#[derive(Debug)]
+pub struct SharedPathNotFound;
+
+impl std::fmt::Display for SharedPathNotFound {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("file not found in the share")
+    }
+}
+
+impl std::error::Error for SharedPathNotFound {}
 
 #[derive(Clone, Copy, Debug)]
 pub enum ConflictStrategy {
@@ -37,6 +49,17 @@ pub trait ProtonBackend {
         rate_limiter: Option<&mut RateLimiter<'_>>,
     ) -> impl Future<Output = Result<()>>;
 
+    async fn download_pack_payload(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        _uid: &str,
+        writer: &mut dyn Write,
+    ) -> Result<()> {
+        self.download_file_stream(share_url, relative_path, writer, None)
+            .await
+    }
+
     async fn upload_file(
         &self,
         _local_path: &Path,
@@ -53,14 +76,38 @@ pub trait ProtonBackend {
 
 pub struct PublicLinkBackend {
     password: Option<String>,
+    session: Option<OnceCell<(String, ProtonDrivePublicLinkClient, Node)>>,
 }
 
 impl PublicLinkBackend {
     pub fn new(password: Option<String>) -> Self {
-        Self { password }
+        Self {
+            password,
+            session: None,
+        }
+    }
+
+    pub fn with_session_reuse(mut self) -> Self {
+        self.session = Some(OnceCell::new());
+        self
     }
 
     async fn open_folder(&self, url: &str) -> Result<(ProtonDrivePublicLinkClient, Node)> {
+        if let Some(session) = &self.session {
+            let (cached_url, client, root) = session
+                .get_or_try_init(|| async {
+                    let (client, root) = self.connect(url).await?;
+                    Ok::<_, anyhow::Error>((url.to_owned(), client, root))
+                })
+                .await?;
+            if cached_url == url {
+                return Ok((client.clone(), root.clone()));
+            }
+        }
+        self.connect(url).await
+    }
+
+    async fn connect(&self, url: &str) -> Result<(ProtonDrivePublicLinkClient, Node)> {
         let config = ProtonClientConfiguration::new(concat!(
             "external-drive-brahmin@",
             env!("CARGO_PKG_VERSION")
@@ -92,6 +139,58 @@ impl PublicLinkBackend {
         share_url: &str,
         relative_path: &str,
     ) -> Result<(ProtonDrivePublicLinkClient, Node)> {
+        let (client, node) = self.open_path(share_url, relative_path).await?;
+        ensure!(node.is_file(), "expected a file at {relative_path:?}");
+        Ok((client, node))
+    }
+
+    pub async fn shared_directory_id(&self, share_url: &str, path: &str) -> Result<String> {
+        let (_, node) = self.open_path(share_url, path).await?;
+        ensure!(node.is_folder(), "expected a shared folder at {path:?}");
+        Ok(node.uid.to_string())
+    }
+
+    pub async fn download_file_by_id(
+        &self,
+        share_url: &str,
+        uid: &str,
+        parent_uid: &str,
+        name: &str,
+        mut writer: &mut dyn Write,
+    ) -> Result<()> {
+        let (client, _) = self.open_folder(share_url).await?;
+        let (volume, link) = uid.split_once('~').context("invalid Proton file ID")?;
+        ensure!(
+            !volume.is_empty() && !link.is_empty() && !link.contains('~'),
+            "invalid Proton file ID"
+        );
+        let uid = NodeUid::new(volume.into(), link.into());
+        let node = client
+            .get_node(&uid)
+            .await?
+            .context("file not found in the share")?;
+        ensure!(
+            node.uid == uid
+                && node.is_file()
+                && !node.trashed
+                && node.name == name
+                && node
+                    .parent_uid
+                    .as_ref()
+                    .is_some_and(|parent| parent.to_string() == parent_uid),
+            "Proton file ID no longer matches the expected shared path"
+        );
+        client
+            .download_file_to(&uid, &mut writer)
+            .await
+            .context("streaming the shared file")
+    }
+
+    async fn open_path(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+    ) -> Result<(ProtonDrivePublicLinkClient, Node)> {
         ensure!(is_share_path(relative_path), "invalid relative share path");
         let (client, mut node) = self.open_folder(share_url).await?;
         for component in relative_path.split('/') {
@@ -110,13 +209,12 @@ impl PublicLinkBackend {
             let mut matches = nodes
                 .into_iter()
                 .filter(|child| !child.trashed && child.name == component);
-            node = matches.next().context("file not found in the share")?;
+            node = matches.next().ok_or(SharedPathNotFound)?;
             ensure!(
                 matches.next().is_none(),
                 "ambiguous share path {relative_path:?}"
             );
         }
-        ensure!(node.is_file(), "expected a file at {relative_path:?}");
         Ok((client, node))
     }
 

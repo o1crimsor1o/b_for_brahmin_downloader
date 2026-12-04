@@ -161,7 +161,14 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                     return;
                 }
                 let block = brahmin_core::presentation::tui_box().title(format!("Mod catalog · {}", browser.visible.len()));
-                if browser.catalog.is_some() && browser.visible.is_empty() {
+                if browser.catalog.is_none() {
+                    frame.render_widget(
+                        Paragraph::new(presentation::terminal_text(&browser.status))
+                            .wrap(Wrap { trim: true })
+                            .block(block),
+                        files,
+                    );
+                } else if browser.visible.is_empty() {
                     frame.render_widget(Paragraph::new("No mods in this preset.").block(block), files);
                 } else {
                     let items = browser.visible_mods()

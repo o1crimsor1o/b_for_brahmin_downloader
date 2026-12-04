@@ -270,7 +270,7 @@ impl eframe::App for Application {
         }
         presentation::gui_heading(ui, format!("Mod catalog · {}", self.browser.visible.len()));
         if !self.browser.busy() && self.browser.catalog.is_none() {
-            ui.label("Add the folder Viewer link in Settings to see the list of mods.");
+            ui.label(&self.browser.status);
         }
         if self.browser.catalog.is_some() {
             let mut selected = self.browser.selected;

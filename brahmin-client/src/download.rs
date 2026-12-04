@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
-    backend::ProtonBackend,
+    backend::{ProtonBackend, SharedPathNotFound},
     client_state::{
         DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, INSTALLED_MODS_FILENAME,
         InstalledFile, InstalledMod, InstalledMods, QUEUED_MODS_FILENAME, QueuedFile, QueuedMod,
@@ -38,10 +38,20 @@ const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::ZERO; ATTEMPTS - 1];
 pub async fn load_manifest(backend: &impl ProtonBackend, link: &str) -> Result<Manifest> {
     let mut bytes = Vec::new();
     let mut writer = LimitedWriter::new(&mut bytes, MANIFEST_BYTES);
-    backend
-        .download_file_stream(link, MANIFEST_FILENAME, &mut writer, None)
-        .await
-        .context("downloading the public mod catalog")?;
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(60),
+        backend.download_file_stream(link, MANIFEST_FILENAME, &mut writer, None),
+    )
+    .await
+    .context("Timed out after 60 seconds while loading the mod catalog from Proton Drive")?;
+    if let Err(error) = fetched {
+        if error.is::<SharedPathNotFound>() {
+            return Err(error.context(format!(
+                "No mod catalog ({MANIFEST_FILENAME}) on this share. If you published a mod pack, open its pack installer. For individual mods, use the Viewer link for the published catalog."
+            )));
+        }
+        return Err(error);
+    }
     let manifest: Manifest =
         serde_json::from_slice(&bytes).context("parsing the public mod catalog")?;
     manifest.validate()?;
@@ -1121,7 +1131,7 @@ mod tests {
             {
                 progress.cancel();
             }
-            let bytes = self.files.get(path).context("missing test file")?;
+            let bytes = self.files.get(path).ok_or(SharedPathNotFound)?;
             if let Some(remaining) = self.failures.borrow_mut().get_mut(path)
                 && *remaining > 0
             {
@@ -1132,6 +1142,15 @@ mod tests {
             writer.write_all(bytes)?;
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn missing_catalog_points_pack_users_to_the_pack_installer() {
+        let drive = FakeDrive::default();
+        let error = load_manifest(&drive, "fixture").await.unwrap_err();
+        assert!(error.is::<SharedPathNotFound>());
+        assert!(error.to_string().contains(MANIFEST_FILENAME));
+        assert!(error.to_string().contains("open its pack installer"));
     }
 
     fn bundle_of(contents: &[(&str, &[u8], UpdatePolicy)]) -> Result<(Mod, FakeDrive)> {

@@ -57,13 +57,15 @@ fn pinned_path(path: &str, uid: &str) -> Result<String> {
 pub struct CliBackend {
     public: PublicLinkBackend,
     publication: Option<String>,
+    payload_directory_id: tokio::sync::OnceCell<(String, String)>,
     publish_directories: Mutex<BTreeMap<String, String>>,
 }
 
 impl CliBackend {
     pub fn new(password: Option<String>) -> Self {
         Self {
-            public: PublicLinkBackend::new(password),
+            public: PublicLinkBackend::new(password).with_session_reuse(),
+            payload_directory_id: tokio::sync::OnceCell::new(),
             publication: None,
             publish_directories: Mutex::new(BTreeMap::new()),
         }
@@ -87,6 +89,7 @@ impl CliBackend {
         );
         let verified = pinned_path(path, &node.uid)?;
         self.publication = Some(verified.clone());
+        self.payload_directory_id.take();
         self.publish_directories
             .get_mut()
             .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
@@ -294,6 +297,39 @@ impl CliBackend {
             .context("reading Proton Drive node metadata")
     }
 
+    pub async fn upload_pack_payload(&self, local: &Path, directory: &str) -> Result<String> {
+        let directory = self.destination_for_upload(directory).await?;
+        Self::upload_to_directory(local, &directory).await?;
+        let name = local
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid payload name")?;
+        let node = Self::node_info(&format!("{directory}/{name}")).await?;
+        ensure!(
+            node.kind == "file" && node.name.ok && node.name.value.as_deref() == Some(name),
+            "the uploaded payload did not resolve to the expected file"
+        );
+        Ok(node.uid)
+    }
+
+    async fn upload_to_directory(local_path: &Path, remote_path: &str) -> Result<()> {
+        let local_path = std::path::absolute(local_path).context("resolving upload source")?;
+        ensure!(local_path.is_file(), "upload source must be a regular file");
+        Self::filesystem(
+            "upload",
+            &[
+                local_path.as_os_str(),
+                remote_path.as_ref(),
+                "--folder-conflict-strategy".as_ref(),
+                "merge".as_ref(),
+                "--file-conflict-strategy".as_ref(),
+                "replace".as_ref(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
     fn command() -> Command {
         let mut command = Command::new("proton-drive");
         command
@@ -344,6 +380,36 @@ impl ProtonBackend for CliBackend {
             .await
     }
 
+    async fn download_pack_payload(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        uid: &str,
+        writer: &mut dyn Write,
+    ) -> Result<()> {
+        let (directory, name) = relative_path
+            .rsplit_once('/')
+            .context("invalid payload path")?;
+        ensure!(directory == "pack/payloads", "invalid payload directory");
+        let (url, parent_uid) = self
+            .payload_directory_id
+            .get_or_try_init(|| async {
+                let uid = self
+                    .public
+                    .shared_directory_id(share_url, directory)
+                    .await?;
+                Ok::<_, anyhow::Error>((share_url.to_owned(), uid))
+            })
+            .await?;
+        ensure!(
+            url == share_url,
+            "the payload directory belongs to a different share"
+        );
+        self.public
+            .download_file_by_id(share_url, uid, parent_uid, name, writer)
+            .await
+    }
+
     async fn upload_file(
         &self,
         local_path: &Path,
@@ -351,22 +417,8 @@ impl ProtonBackend for CliBackend {
         conflict_strategy: ConflictStrategy,
     ) -> Result<()> {
         let ConflictStrategy::Replace = conflict_strategy;
-        let local_path = std::path::absolute(local_path).context("resolving upload source")?;
-        ensure!(local_path.is_file(), "upload source must be a regular file");
         let remote_path = self.destination_for_upload(remote_path).await?;
-        Self::filesystem(
-            "upload",
-            &[
-                local_path.as_os_str(),
-                remote_path.as_ref(),
-                "--folder-conflict-strategy".as_ref(),
-                "merge".as_ref(),
-                "--file-conflict-strategy".as_ref(),
-                "replace".as_ref(),
-            ],
-        )
-        .await?;
-        Ok(())
+        Self::upload_to_directory(local_path, &remote_path).await
     }
 
     async fn move_file(&self, remote_src: &str, remote_dst: &str) -> Result<()> {
