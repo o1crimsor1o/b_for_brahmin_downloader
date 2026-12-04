@@ -7,11 +7,11 @@ pub const PACK: &[(&str, &str)] = &[
     ),
     (
         "Check before installing",
-        "Choose Check Current Pack. The installer shows what needs downloading, what an update will remove, and any files that are in the way. Use Install Current Pack or Update Pack when you are ready.",
+        "The installer checks the latest release and shows the download and any conflicts. Choose Start when you are ready.",
     ),
     (
         "Choose optional mods",
-        "After checking the pack, open Optional NSFW mods if the pack offers adult content. New choices stay off until you turn them on. Check the pack again after changing your choices.",
+        "After checking the pack, open Optional NSFW mods if the pack offers adult content. New choices stay off until you turn them on. The review refreshes when you change your choices.",
     ),
     (
         "Keep your own files",
@@ -19,7 +19,7 @@ pub const PACK: &[(&str, &str)] = &[
     ),
     (
         "Finish setup and play",
-        "After installing, use Preview Config Changes to review and save the game's settings. Use Copy Ready-to-Paste Config if you prefer to make the changes yourself. Choose Check My Config before playing.",
+        "The installer updates the archive settings and backs up your INI. Advanced contains the manual config tools.",
     ),
     (
         "Update or undo later",

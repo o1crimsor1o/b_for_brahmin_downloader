@@ -181,32 +181,41 @@ impl PackReleases {
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            let setup_ready = !self.pack.trim().is_empty() && !self.seed.trim().is_empty()
-                && !access.link.is_empty();
-            if ui.add_enabled(setup_ready, egui::Button::new("Copy Live Pack Setup")).clicked() {
-                let setup = (|| -> Result<String> {
-                    let mut seed = crate::read_pack_seed(Path::new(self.seed.trim()))?;
-                    let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
-                    seed.fill(0);
-                    let connection = brahmin_core::release::PackConnection {
-                        pack_id: self.pack.trim().into(),
-                        public_key,
-                        viewer_link: access.link.clone(),
-                    };
-                    connection.validate()?;
-                    Ok(serde_json::to_string(&connection)?)
-                })();
-                match setup {
-                    Ok(text) => {
-                        ui.ctx().copy_text(text);
-                        self.report = "Live pack setup copied. Paste it into the desktop Downloader.".into();
-                    }
-                    Err(error) => self.report = access.redact(&format!("{error:#}")),
-                }
+            if let Some(folder) = &self.installer_folder
+                && ui.button("Open Ready-to-Share Installer Folder").clicked()
+                && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
+            {
+                self.report = format!("Could not open {}: {error}", folder.display());
             }
 
+            ui.collapsing("Manual Setup for QA", |ui| {
+                let setup_ready = !self.pack.trim().is_empty() && !self.seed.trim().is_empty()
+                    && !access.link.is_empty();
+                if ui.add_enabled(setup_ready, egui::Button::new("Copy Live Pack Setup")).clicked() {
+                    let setup = (|| -> Result<String> {
+                        let mut seed = crate::read_pack_seed(Path::new(self.seed.trim()))?;
+                        let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
+                        seed.fill(0);
+                        let connection = brahmin_core::release::PackConnection {
+                            pack_id: self.pack.trim().into(),
+                            public_key,
+                            viewer_link: access.link.clone(),
+                        };
+                        connection.validate()?;
+                        Ok(serde_json::to_string(&connection)?)
+                    })();
+                    match setup {
+                        Ok(text) => {
+                            ui.ctx().copy_text(text);
+                            self.report = "Live pack setup copied. Paste it into the desktop Downloader.".into();
+                        }
+                        Err(error) => self.report = access.redact(&format!("{error:#}")),
+                    }
+                }
+            });
+
             ui.collapsing("Pack Installers", |ui| {
-                ui.label("The first publish builds brahmin-pack-installer for Linux and brahmin-pack-installer.exe for Windows. Use these same installers for pack updates.");
+                ui.label("Give players brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows. These builds open your pack automatically and keep working for future updates.");
                 let label = ui.label("Downloader source folder");
                 if ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id).changed() {
                     self.installer_folder = None;
@@ -230,15 +239,10 @@ impl PackReleases {
                     ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(ready, egui::Button::new("Build Both Installers")).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new("Build Ready-to-Share Installers")).clicked() {
                         self.build_installer(ui, access);
                     }
-                    if let Some(folder) = &self.installer_folder
-                        && ui.button("Open Installer Output Folder").clicked()
-                        && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
-                    {
-                        self.report = format!("Could not open {}: {error}", folder.display());
-                    }
+
                 });
             });
 

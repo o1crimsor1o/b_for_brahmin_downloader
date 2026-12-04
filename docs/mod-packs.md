@@ -4,29 +4,26 @@ If someone sent you **B for Brahmin Pack Installer**, start with [Install or upd
 
 ## Install or update a pack
 
-1. Close Fallout 76 and open the desktop Downloader. On first launch, paste the Live Pack Setup from your publisher. If you received `brahmin-pack-installer.exe`, open it with that filename. It already has the live pack setup.
-2. Pick your Steam or Xbox / Game Pass installation. If the installer can't find it, choose the folder that contains the Fallout 76 program. Check the suggested Fallout 76 Documents folder too.
-3. Choose **Check Current Pack**. If the pack offers adult content, it appears under **Optional NSFW mods**. Optional mods are off until you select them. Check the pack again after changing selections.
-4. You'll see the available version, the download size, and any files the update would remove. If a file you already have is in the way, the review shows where it is. Move that file somewhere safe if you want the pack's copy, then check again.
-5. Choose **Install Current Pack** or **Update Pack**. If an update offers a new version of a settings file you've edited, choose **Keep My Edits** or **Replace and Back Up**.
-6. Choose **Preview Config Changes** to review and save the Fallout 76 settings, or **Copy Ready-to-Paste Config** to do it yourself. Use **Check My Config** before starting the game.
+1. Close Fallout 76 and open the installer Publisher built for your pack. Keep its filename. On Linux it is `brahmin-pack-installer`. On Windows it is `brahmin-pack-installer.exe`.
+2. If more than one installation is detected, choose the one you play. The installer asks for folders if it cannot find them.
+3. Choose any optional content you want, then click **Start**. The installer downloads the pack and updates the archive settings, backing up the existing INI. If your own files need attention, it will tell you what to do.
 
-When your friend publishes an update, reopen the same installer. Use **Undo Last Install** to reverse the last pack change, then review the game settings again.
+Reopen the same installer to get future updates. **Advanced** contains folder overrides, manual config tools, and **Undo Last Install**.
 
 ## Test the pack installer on Linux
 
-Run `make linux-pack-installer` and open `target/linux-gui/release/brahmin-pack-installer`. In Publisher, choose **Copy Live Pack Setup** and paste it into the Linux installer. It uses the same release checks, installer review, optional mods and config workflow as the Windows EXE. The first successful publish builds both platforms. Later updates reuse the installers. If a build fails, retry with **Build Both Installers** in Publisher.
+Run `make linux-pack-installer` and open `target/linux-gui/release/brahmin-pack-installer`. In Publisher, open **Manual Setup for QA**, choose **Copy Live Pack Setup** and paste it into the Linux installer. It uses the same release checks, installer review, optional mods and config workflow as the Windows EXE. The first successful publish builds both platforms. Later updates reuse the installers. If a build fails, retry with **Build Ready-to-Share Installers** in Publisher.
 
 ## Make a pack on Linux
 
 1. Open the **B for Brahmin Manager** Mods page and enable the mods you want to share.
 2. Mark any adult-content mod as **NSFW**. Use **Pack Files** and **Dependency bundles** to check what each mod brings along. Files shared by several mods are included once.
 3. If your pack includes xScal, put its `loadorder.txt` in the xScal bundle at the path xScal expects. The pack installer copies it as supplied. Include ReShade files only if you want them in the pack.
-4. Choose **Make mod pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
+4. Choose **Publish Mod Pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
    To continue with a saved draft, open **Publisher → Mod packs → Open Manager pack draft** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
-6. After the first publish, the Publisher report lists the Linux and Windows installer paths. Windows is signed when Authenticode is configured. You can also choose **Publisher → Mod packs → Copy Live Pack Setup** to share the setup for desktop Downloader users. They paste it once. Ordinary pack updates use the same setup.
+6. After the first publish, the Publisher report lists the Linux and Windows installer paths. Windows is signed when Authenticode is configured. You can also choose **Publisher → Mod packs → Manual Setup for QA → Copy Live Pack Setup** to share the setup for desktop Downloader users. They paste it once. Ordinary pack updates use the same setup.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 

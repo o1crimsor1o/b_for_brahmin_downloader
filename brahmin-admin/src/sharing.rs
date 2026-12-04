@@ -34,7 +34,7 @@ use crate::{
 const HELP: &[(&str, &str)] = &[
     (
         "Send a mod pack to friends",
-        "In Manager, choose Make mod pack to review which files will upload, be reused, or leave the pack. In Publisher, open Mod packs to review a saved pack draft, manage published releases, or build the Windows installer. Friends can reopen that same EXE when you publish an update.",
+        "In Manager, choose Publish Mod Pack to review and publish. In Publisher, open Mod packs to manage releases and find the ready-to-share installers. Players reopen the same installer for updates.",
     ),
     (
         "Set up your Proton Drive folder",
@@ -2078,13 +2078,16 @@ impl eframe::App for Desktop {
                     *screen = Screen::Main;
                     *confirm = false;
                 }
-                if ui
-                    .selectable_label(main && !*show_packs, "Mod catalog")
-                    .clicked()
-                {
-                    *show_packs = false;
-                    *screen = Screen::Main;
-                }
+                ui.menu_button("Advanced", |ui| {
+                    if ui
+                        .selectable_label(main && !*show_packs, "Legacy Mod Catalog")
+                        .clicked()
+                    {
+                        *show_packs = false;
+                        *screen = Screen::Main;
+                        ui.close();
+                    }
+                });
                 if ui
                     .selectable_label(
                         matches!(screen, Screen::Settings(_)),

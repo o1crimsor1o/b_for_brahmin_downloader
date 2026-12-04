@@ -4,7 +4,7 @@
 
 Current workspace version **0.31.0**.
 
-**Installing the live pack?** Open the desktop Downloader on Linux or Windows, paste the setup copied from Publisher, and choose **Check Current Pack**. A Windows EXE built for the pack already includes the setup. Either app can pick up future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
+**Installing the live pack?** Open the Linux or Windows installer your publisher sent you, choose any optional content, and click **Start**. Reuse the same installer for future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
 **Making a pack on Linux?** Choose the mods in B for Brahmin Manager. Publisher sends the reviewed pack to Proton Drive and can build the Windows installer you send to friends. [Pack maker guide](docs/mod-packs.md#make-a-pack-on-linux)
 
@@ -13,7 +13,7 @@ Current workspace version **0.31.0**.
 ## Quick help
 
 - **Someone sent you a pack installer.** Open it and choose **Help with this pack**. You can also run `brahmin-client pack-help`.
-- **Someone sent you Live Pack Setup.** Paste it into the desktop Downloader. The app remembers the pack and uses it each time you check for updates.
+- **Someone sent you the pack installer.** Open it to install the pack or get the latest update.
 - **You're sharing a pack.** Start in Manager to choose the files. Use Publisher to send the changes to Proton Drive, make a recovery backup, and build the EXE.
 
 Press **H** for help in either terminal app. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-client` or `man brahmin-admin`.
@@ -28,11 +28,11 @@ For the current implementation status and what remains before distribution, see 
 
 Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
 
-Open **Pack releases** from the Publisher upload list. Use Settings for the pack's Viewer link, then enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. You can view history, roll back, retire, stop retaining an older publication, or preview and confirm cleanup.
+Open **Mod packs** in Publisher. Use Settings for the pack's Viewer link, then enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. You can view history, roll back, retire, stop retaining an older publication, or preview and confirm cleanup.
 
 Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Both Installers**. The desktop Downloader also accepts **Copy Live Pack Setup**.
+The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Ready-to-Share Installers**. The manual setup in Publisher is available for QA builds.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

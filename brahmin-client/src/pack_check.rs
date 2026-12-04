@@ -476,6 +476,16 @@ mod tests {
         )
         .await?;
         assert_eq!(fs::read(game.join("Data/base.ba2"))?, b"base");
+        let ini = documents.join("Fallout76Custom.ini");
+        let original = "[Display]\nfDefaultWorldFOV=90\n";
+        fs::write(&ini, original)?;
+        crate::pack_gui::configure_installed_game(&game, &documents, true)?;
+        assert!(fs::read_to_string(&ini)?.contains("fDefaultWorldFOV=90"));
+        assert_eq!(
+            fs::read_to_string(documents.join("Fallout76Custom.ini.brahmin-backup"))?,
+            original
+        );
+
         assert!(!game.join("Data/optional.ba2").exists());
 
         let chosen = ["Optional fixture".into()].into_iter().collect();
