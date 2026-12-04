@@ -53,7 +53,12 @@ impl PackReleases {
         Self {
             pack: "fallout76".into(),
             root: std::env::var("BRAHMIN_PACK_DRIVE_ROOT").unwrap_or_else(|_| drive.into()),
-            seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_default(),
+            seed: std::env::var("BRAHMIN_PACK_SIGNING_SEED").unwrap_or_else(|_| {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join("brahmin-pack.seed"))
+                    .filter(|path| path.is_file())
+                    .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+            }),
             backup_folder: std::env::var("BRAHMIN_PACK_BACKUP_DIR").unwrap_or_default(),
             source: pack_artifacts::default_source()
                 .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),

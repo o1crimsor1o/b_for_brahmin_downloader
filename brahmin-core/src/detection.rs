@@ -13,6 +13,19 @@ struct BrahminState {
     library_dir: Option<PathBuf>,
 }
 
+#[derive(Default, Deserialize)]
+pub struct ManagerGameLocation {
+    pub game_dir: Option<PathBuf>,
+    pub prefix: Option<PathBuf>,
+}
+
+pub fn manager_game_location() -> ManagerGameLocation {
+    ProjectDirs::from("org", "F76Manager", "F76Manager")
+        .and_then(|dirs| File::open(dirs.data_dir().join("state.json")).ok())
+        .and_then(|file| serde_json::from_reader(BufReader::new(file)).ok())
+        .unwrap_or_default()
+}
+
 /// Finds the configured library for an initialized B-for-Brahmin installation.
 pub fn detect_mod_directory() -> Result<Option<PathBuf>> {
     let Some(dirs) = ProjectDirs::from("org", "F76Manager", "F76Manager") else {

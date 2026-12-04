@@ -102,14 +102,33 @@ fn launch(
     let folders = std::fs::read(folders_path(connection_file.as_deref(), &app_data))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<InstallFolders>(&bytes).ok());
-    let folders = folders.unwrap_or_else(|| InstallFolders {
-        game: if games.len() == 1 {
-            games[0].root.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        },
-        documents: detected_documents(&games).unwrap_or_default(),
-    });
+    let folders = folders
+        .filter(|saved| storefront::identify(Path::new(&saved.game)).is_some())
+        .unwrap_or_else(|| {
+            let selected = if games.len() == 1 {
+                games.first()
+            } else if !cfg!(windows) {
+                let configured = brahmin_core::detection::manager_game_location()
+                    .game_dir
+                    .and_then(|path| storefront::identify(&path));
+                games
+                    .iter()
+                    .find(|candidate| configured.as_ref() == Some(*candidate))
+            } else {
+                None
+            };
+            InstallFolders {
+                game: selected
+                    .map_or_else(String::new, |game| game.root.to_string_lossy().into_owned()),
+                documents: if cfg!(windows) {
+                    detected_documents(&games).unwrap_or_default()
+                } else {
+                    selected
+                        .and_then(|game| linux_documents(&game.root))
+                        .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+                },
+            }
+        });
     let status = "Choose your Fallout 76 folders, then click Start.";
     eframe::run_native(
         "B for Brahmin · Mod Pack",
@@ -120,7 +139,7 @@ fn launch(
             ..Default::default()
         },
         Box::new(move |context| {
-            presentation::gui_style(&context.egui_ctx);
+            installer_style(&context.egui_ctx);
             let logo = context.egui_ctx.load_texture(
                 "brahmin",
                 egui::ColorImage::from_rgba_unmultiplied(
@@ -405,7 +424,20 @@ impl Installer {
     }
 }
 
+fn installer_style(ctx: &egui::Context) {
+    presentation::gui_style(ctx);
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.visuals.override_text_color = Some(egui::Color32::WHITE);
+        style.visuals.weak_text_color = Some(egui::Color32::from_gray(210));
+        style.spacing.item_spacing.y = 10.0;
+    });
+}
+
 impl eframe::App for Installer {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        presentation::gui_clear_color()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if let Some(task) = &self.task {
             match task.try_recv() {
@@ -474,17 +506,20 @@ impl eframe::App for Installer {
             ui.label("Use the ready-to-share brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows.");
             return;
         }
-        if self.task.is_some()
-            && let Some(rider) = &self.rider
-        {
-            let width = ui.available_width();
-            let artwork = 132.0_f32.min(width);
-            let position = ui.input(|input| input.time / 3.0).rem_euclid(2.0);
-            let progress = 1.0 - (position - 1.0).abs() as f32;
-            ui.horizontal(|ui| {
-                ui.add_space((width - artwork) * progress);
-                ui.image((rider.id(), egui::vec2(artwork, artwork * 0.65)));
-            });
+        if self.task.is_some() {
+            if let Some(rider) = &self.rider {
+                let width = ui.available_width();
+                let artwork = 132.0_f32.min(width);
+                let position = ui.input(|input| input.time / 3.0).rem_euclid(2.0);
+                let progress = 1.0 - (position - 1.0).abs() as f32;
+                ui.horizontal(|ui| {
+                    ui.add_space((width - artwork) * progress);
+                    ui.image((rider.id(), egui::vec2(artwork, artwork * 0.65)));
+                });
+            }
+            ui.label(egui::RichText::new(&self.status).strong());
+            ui.spinner();
+            return;
         }
         if let Some(review) = &self.config_review {
             ui.label("The pack includes new versions of these configs. Keep your edits or back them up and install the published copies.");
@@ -727,7 +762,8 @@ fn detected_games() -> Vec<Game> {
                 home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
             ]
         });
-        return storefront::discover(steam, [], []);
+        let manager = brahmin_core::detection::manager_game_location();
+        return storefront::discover(steam, [], manager.game_dir);
     }
     let steam = powershell(r#"
 $keys=@('HKCU:\Software\Valve\Steam','HKLM:\Software\WOW6432Node\Valve\Steam','HKLM:\Software\Valve\Steam');
@@ -775,10 +811,44 @@ fn detected_documents(games: &[Game]) -> Option<String> {
 }
 
 fn linux_documents(game: &Path) -> Option<PathBuf> {
-    let steamapps = game.parent()?.parent()?;
-    let documents = steamapps
-        .join("compatdata/1151340/pfx/drive_c/users/steamuser/Documents/My Games/Fallout 76");
-    documents.is_dir().then_some(documents)
+    let manager = brahmin_core::detection::manager_game_location();
+    let manager_prefix = manager
+        .game_dir
+        .and_then(|path| path.canonicalize().ok())
+        .zip(game.canonicalize().ok())
+        .filter(|(saved, selected)| saved == selected)
+        .and(manager.prefix);
+    let steam_prefix = game
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("compatdata/1151340/pfx"));
+    manager_prefix
+        .into_iter()
+        .chain(steam_prefix)
+        .find_map(prefix_documents)
+}
+
+fn prefix_documents(prefix: PathBuf) -> Option<PathBuf> {
+    let direct = prefix.join("Documents/My Games/Fallout 76");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let users = prefix.join("drive_c/users");
+    let steamuser = users.join("steamuser/Documents/My Games/Fallout 76");
+    if steamuser.is_dir() {
+        return Some(steamuser);
+    }
+    let mut candidates: Vec<_> = std::fs::read_dir(users)
+        .ok()?
+        .flatten()
+        .map(|user| user.path().join("Documents/My Games/Fallout 76"))
+        .filter(|path| path.is_dir())
+        .collect();
+    candidates.sort();
+    let [directory] = candidates.as_slice() else {
+        return None;
+    };
+    Some(directory.clone())
 }
 
 fn powershell(script: &str) -> Result<String> {
@@ -820,6 +890,28 @@ fn open_config(documents: &Path, config_name: &str) -> Result<()> {
 mod tests {
     use super::*;
     use brahmin_core::release::SignedRelease;
+
+    #[test]
+    fn installer_theme_keeps_primary_and_secondary_text_bright() {
+        let context = egui::Context::default();
+        installer_style(&context);
+        let visuals = &context.style_of(egui::Theme::Dark).visuals;
+        assert!(visuals.dark_mode);
+        assert_eq!(visuals.text_color(), egui::Color32::WHITE);
+        assert_eq!(visuals.weak_text_color(), egui::Color32::from_gray(210));
+        assert!(visuals.panel_fill.r() < 48);
+    }
+
+    #[test]
+    fn detects_linux_configs_for_a_nondefault_proton_user() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let docs = temp
+            .path()
+            .join("drive_c/users/player/Documents/My Games/Fallout 76");
+        std::fs::create_dir_all(&docs)?;
+        assert_eq!(prefix_documents(temp.path().to_path_buf()), Some(docs));
+        Ok(())
+    }
 
     #[test]
     fn live_pack_setup_round_trips_and_keeps_release_state_when_link_changes() -> Result<()> {

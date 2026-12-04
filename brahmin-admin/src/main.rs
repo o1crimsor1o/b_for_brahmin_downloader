@@ -49,6 +49,7 @@ const HELP: &str = "Usage:
   brahmin-admin pack-release cleanup <pack-id> <private-seed-file> <shared-drive-root> [--trash]
   brahmin-admin pack-release rollback <pack-id> <private-seed-file> <shared-drive-root> <publication>
   brahmin-admin pack-backup <private-seed-file> <backup-folder> <pack-id> <shared-drive-root>
+  brahmin-admin pack-build-installers <pack-id> <private-seed-file> [<source-checkout>]
   brahmin-admin pack-review <draft.json> <private-seed-file> <shared-drive-root>
   brahmin-admin pack-manifest <draft.json>
   brahmin-admin pack-create-seed <private-seed-file>
@@ -169,6 +170,22 @@ async fn run() -> Result<()> {
                 &access,
             )?;
             println!("{}", pack_recovery::summary(&saved));
+        }
+        Some("pack-build-installers") => {
+            let (pack, seed, source) = match args {
+                [pack, seed] => (pack, seed, None),
+                [pack, seed, source] => (pack, seed, Some(Path::new(source))),
+                _ => bail!("{HELP}"),
+            };
+            let pack = pack.to_str().context("Pack ID must be Unicode")?;
+            let access = brahmin_core::share_settings::ShareAccess::from_env();
+            let mut seed = read_pack_seed(Path::new(seed))?;
+            let key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
+            seed.fill(0);
+            pack_publish::verify_live_pack(pack, &key, &access).await?;
+            let outcome = pack_artifacts::build(source, pack, &key, &access);
+            println!("{}", outcome.message);
+            ensure!(outcome.folder.is_some(), "Neither installer was built");
         }
         Some("pack-review") => {
             let [draft, seed, root] = args else {

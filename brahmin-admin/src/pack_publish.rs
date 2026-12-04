@@ -719,7 +719,6 @@ async fn publish(
     })
 }
 
-#[cfg(feature = "gui")]
 pub(crate) async fn verify_live_pack(pack: &str, key: &str, access: &ShareAccess) -> Result<()> {
     access.validate("Set the published pack’s Viewer link in Publisher Settings.")?;
     let backend =
