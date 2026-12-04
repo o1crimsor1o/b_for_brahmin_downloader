@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::Path,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,60 @@ pub(crate) struct ReviewChanges {
     pub(crate) staging_bytes: u64,
     metadata_only: bool,
     pub(crate) no_changes: bool,
+}
+
+pub(crate) struct PublishProgress {
+    pub message: String,
+    pub payloads: Option<PayloadProgress>,
+    pub started: Instant,
+}
+
+impl PublishProgress {
+    fn stage(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            payloads: None,
+            started: Instant::now(),
+        }
+    }
+
+    fn upload(message: String, payloads: PayloadProgress) -> Self {
+        Self {
+            message,
+            payloads: Some(payloads),
+            started: Instant::now(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PayloadProgress {
+    pub uploaded: usize,
+    pub total_files: usize,
+    pub bytes_uploaded: u64,
+    pub total_bytes: u64,
+    pub last_bytes_per_second: Option<u64>,
+}
+
+impl PayloadProgress {
+    fn uploaded(&mut self, bytes: u64, elapsed: Duration) {
+        self.uploaded += 1;
+        self.bytes_uploaded += bytes;
+        if bytes > 0 && !elapsed.is_zero() {
+            self.last_bytes_per_second = Some((bytes as f64 / elapsed.as_secs_f64()) as u64);
+        }
+    }
+}
+
+fn hash_pack(
+    draft: &Path,
+    progress: &mut dyn FnMut(PublishProgress),
+) -> Result<(PackManifest, pack_manifest::Draft)> {
+    pack_manifest::build(draft, |index, total, destination| {
+        progress(PublishProgress::stage(format!(
+            "Checking local file {index}/{total} · {destination}"
+        )));
+    })
 }
 
 #[derive(Deserialize)]
@@ -188,7 +243,7 @@ impl RemotePack {
 
 pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<()> {
     let access = ShareAccess::from_env();
-    let review = prepare_review(draft_path, seed_file, root, &access).await?;
+    let review = prepare_review(draft_path, seed_file, root, &access, &mut |_| {}).await?;
     serde_json::to_writer(io::stdout().lock(), &review)?;
     println!();
     Ok(())
@@ -199,18 +254,25 @@ pub(crate) async fn prepare_review(
     seed_file: &Path,
     root: &str,
     access: &ShareAccess,
+    progress: &mut dyn FnMut(PublishProgress),
 ) -> Result<PublishReview> {
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
-    let (manifest, _) = pack_manifest::build(draft_path)?;
+    let (manifest, _) = hash_pack(draft_path, progress)?;
     let mut seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     seed.fill(0);
     let mut backend = CliBackend::new(access.password());
     let link = &access.link;
+    progress(PublishProgress::stage(
+        "Checking the current release on Proton Drive…",
+    ));
     let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
     let normalized = remote.normalized(manifest.clone());
     let (state, _) = release_state(&normalized)?;
+    progress(PublishProgress::stage(
+        "Checking which payloads can be reused…",
+    ));
     let changes = remote.changes(&backend, link, &normalized, &state).await?;
     check_staging_space(changes.staging_bytes)?;
     Ok(PublishReview { manifest, changes })
@@ -226,7 +288,7 @@ pub async fn run(
     let reviewed = store::read_json(reviewed_path)?;
     println!(
         "{}",
-        publish(draft_path, reviewed, seed_file, root, &access).await?
+        publish(draft_path, reviewed, seed_file, root, &access, &mut |_| {}).await?
     );
     Ok(())
 }
@@ -238,6 +300,7 @@ pub(crate) async fn publish_review(
     seed_file: &Path,
     root: &str,
     access: &ShareAccess,
+    progress: &mut dyn FnMut(PublishProgress),
 ) -> Result<String> {
     publish(
         draft_path,
@@ -245,6 +308,7 @@ pub(crate) async fn publish_review(
         seed_file,
         root,
         access,
+        progress,
     )
     .await
 }
@@ -255,10 +319,11 @@ async fn publish(
     seed_file: &Path,
     root: &str,
     access: &ShareAccess,
+    progress: &mut dyn FnMut(PublishProgress),
 ) -> Result<String> {
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set the pack's Viewer link in Publisher settings.")?;
-    let (manifest, draft) = pack_manifest::build(draft_path)?;
+    let (manifest, draft) = hash_pack(draft_path, progress)?;
     let (approved, approved_changes) = match &reviewed {
         Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
         Reviewed::Manifest(manifest) => (manifest, None),
@@ -272,6 +337,9 @@ async fn publish(
     let mut backend = CliBackend::new(access.password());
     let link = &access.link;
     let requested_root = root;
+    progress(PublishProgress::stage(
+        "Checking the current release on Proton Drive…",
+    ));
     let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
     let root = &remote.root;
     let previous = &remote.current;
@@ -289,6 +357,9 @@ async fn publish(
     else {
         unreachable!("a pack manifest is available");
     };
+    progress(PublishProgress::stage(
+        "Checking which payloads can be reused…",
+    ));
     let changes = remote.changes(&backend, link, &manifest, &state).await?;
     if let Some(approved) = approved_changes {
         ensure!(
@@ -328,18 +399,41 @@ async fn publish(
     let signed = signed?;
     check_staging_space(changes.staging_bytes)?;
     let mut uploads: BTreeSet<_> = changes.uploads.iter().map(|file| &file.sha256).collect();
+    let mut transfer = PayloadProgress {
+        uploaded: 0,
+        total_files: changes.uploads.len(),
+        bytes_uploaded: 0,
+        total_bytes: changes.upload_bytes,
+        last_bytes_per_second: None,
+    };
     let parent = draft_path.parent().unwrap_or(Path::new("."));
     for (file, source) in manifest.files.iter().zip(draft.files) {
         if !uploads.remove(&file.sha256) {
             continue;
         }
         let remote = file.payload_path();
+        let file_number = transfer.uploaded + 1;
+        progress(PublishProgress::upload(
+            format!(
+                "Preparing payload {file_number}/{} · {}",
+                transfer.total_files, file.destination
+            ),
+            transfer,
+        ));
         let snapshot = VerifiedSnapshot::create_named(
             &parent.join(source.source),
             file.sha256.as_ref(),
             &file.sha256,
             file.size_bytes,
         )?;
+        progress(PublishProgress::upload(
+            format!(
+                "Uploading payload {file_number}/{} · {}",
+                transfer.total_files, file.destination
+            ),
+            transfer,
+        ));
+        let started = Instant::now();
         backend
             .upload_file(
                 &snapshot.path,
@@ -347,15 +441,31 @@ async fn publish(
                 ConflictStrategy::Replace,
             )
             .await?;
+        transfer.uploaded(file.size_bytes, started.elapsed());
+        progress(PublishProgress::upload(
+            format!(
+                "Verifying payload {file_number}/{} on Proton Drive · {}",
+                transfer.total_files, file.destination
+            ),
+            transfer,
+        ));
         ensure!(
             remote_matches(&backend, link, &remote, &file.sha256).await?,
             "payload verification failed: {remote}"
         );
     }
+    progress(PublishProgress::upload(
+        "Checking the release manifest on Proton Drive…".into(),
+        transfer,
+    ));
     if (!unchanged || remote.prior.is_none())
         && (!remote.listing.contains_key(manifest_path)
             || !remote_matches(&backend, link, manifest_path, manifest_sha256).await?)
     {
+        progress(PublishProgress::upload(
+            "Uploading the release manifest…".into(),
+            transfer,
+        ));
         upload_metadata(&backend, root, manifest_path, &manifest_bytes).await?;
         ensure!(
             remote_matches(&backend, link, manifest_path, manifest_sha256).await?,
@@ -363,6 +473,7 @@ async fn publish(
         );
     }
     if unchanged {
+        progress(PublishProgress::stage("Finishing publication checks…"));
         let message = format!("Publication {publication} is already current.");
         return Ok(release_report(
             message,
@@ -377,6 +488,10 @@ async fn publish(
         intended: release.clone(),
     });
     store::write_json(&journal_path, &journal, true)?;
+    progress(PublishProgress::upload(
+        "Making the release available to installers…".into(),
+        transfer,
+    ));
     promote(
         &backend,
         root,
@@ -389,6 +504,9 @@ async fn publish(
     .await?;
     journal.observe(Some(&release))?;
     store::write_json(&journal_path, &journal, true)?;
+    progress(PublishProgress::stage(
+        "Saving release history and recovery information…",
+    ));
     let message = format!(
         "Published pack {} as publication {}.",
         manifest.version, release.publication
@@ -927,6 +1045,26 @@ async fn cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_progress_counts_completed_bytes_and_measures_each_upload() {
+        let mut progress = PayloadProgress {
+            uploaded: 0,
+            total_files: 2,
+            bytes_uploaded: 0,
+            total_bytes: 180,
+            last_bytes_per_second: None,
+        };
+        progress.uploaded(120, Duration::from_secs(2));
+        assert_eq!(progress.uploaded, 1);
+        assert_eq!(progress.bytes_uploaded, 120);
+        assert_eq!(progress.last_bytes_per_second, Some(60));
+        progress.uploaded(60, Duration::from_secs(3));
+        assert_eq!(progress.uploaded, progress.total_files);
+        assert_eq!(progress.bytes_uploaded, progress.total_bytes);
+        assert_eq!(progress.last_bytes_per_second, Some(20));
+    }
+
     use brahmin_core::backend::{RateLimiter, RemoteEntry};
     use std::{cell::RefCell, io::Write, path::PathBuf};
 

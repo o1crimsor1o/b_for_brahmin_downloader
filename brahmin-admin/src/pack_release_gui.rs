@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
 
-use crate::pack_publish::{self, CleanupMode, PublishReview, ReleaseAction};
+use crate::pack_publish::{self, CleanupMode, PublishProgress, PublishReview, ReleaseAction};
 
 #[derive(Default)]
 pub struct PackReleases {
@@ -26,6 +26,7 @@ pub struct PackReleases {
     backup_folder: String,
     signed_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
+    progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
     draft: Option<PathBuf>,
     draft_destinations: Vec<String>,
     draft_review: Option<PublishReview>,
@@ -148,6 +149,9 @@ impl PackReleases {
             }
         }
 
+        if self.task.is_none() {
+            self.progress = None;
+        }
         if let Some(draft) = self.draft.clone() {
             self.show_draft(ui, access, &draft);
         } else {
@@ -440,7 +444,46 @@ impl PackReleases {
                 self.start_draft(ui, access, draft, Some(review));
             }
         });
-        if !self.report.is_empty() {
+        if let Some(progress) = self
+            .progress
+            .as_ref()
+            .and_then(|progress| progress.lock().ok())
+            .as_deref()
+            .and_then(Option::as_ref)
+        {
+            ui.strong(&progress.message);
+            let seconds = progress.started.elapsed().as_secs();
+            ui.label(format!(
+                "Time in this step: {}:{:02}",
+                seconds / 60,
+                seconds % 60
+            ));
+            if let Some(payloads) = progress
+                .payloads
+                .filter(|payloads| payloads.total_files > 0)
+            {
+                use brahmin_core::size::format_bytes;
+
+                let fraction = if payloads.total_bytes > 0 {
+                    payloads.bytes_uploaded as f32 / payloads.total_bytes as f32
+                } else {
+                    payloads.uploaded as f32 / payloads.total_files as f32
+                };
+                ui.add(egui::ProgressBar::new(fraction).text(format!(
+                    "{} / {} uploaded · {} / {} payloads",
+                    format_bytes(payloads.bytes_uploaded),
+                    format_bytes(payloads.total_bytes),
+                    payloads.uploaded,
+                    payloads.total_files,
+                )));
+                if let Some(speed) = payloads.last_bytes_per_second {
+                    ui.label(format!(
+                        "Last payload upload: {}/s average",
+                        format_bytes(speed)
+                    ));
+                }
+            }
+        } else if !self.report.is_empty() {
             ui.label(&self.report);
         }
         if let Some(review) = &self.draft_review {
@@ -546,7 +589,15 @@ impl PackReleases {
             "Checking local files and the current Proton release…".into()
         };
         self.task = Some(receive);
+        let state = Arc::new(Mutex::new(None));
+        self.progress = Some(Arc::clone(&state));
         std::thread::spawn(move || {
+            let mut progress = |update| {
+                if let Ok(mut state) = state.lock() {
+                    *state = Some(update);
+                }
+                ctx.request_repaint();
+            };
             let result = (|| -> Result<TaskReport> {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -554,11 +605,22 @@ impl PackReleases {
                 match review {
                     Some(review) => runtime
                         .block_on(pack_publish::publish_review(
-                            &draft, review, &seed, &root, &access,
+                            &draft,
+                            review,
+                            &seed,
+                            &root,
+                            &access,
+                            &mut progress,
                         ))
                         .map(TaskReport::Published),
                     None => runtime
-                        .block_on(pack_publish::prepare_review(&draft, &seed, &root, &access))
+                        .block_on(pack_publish::prepare_review(
+                            &draft,
+                            &seed,
+                            &root,
+                            &access,
+                            &mut progress,
+                        ))
                         .map(TaskReport::DraftReview),
                 }
             })()
