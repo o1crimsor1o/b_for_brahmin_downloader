@@ -1050,11 +1050,12 @@ pub async fn manage(
             journal.pending.is_none(),
             "a different promotion is pending; retry that operation first"
         );
-        writeln!(
-            output,
-            "Already current at publication {}.",
-            current.publication
-        )?;
+        let message = if current.state == ReleaseState::Unavailable {
+            "Live production is already clear"
+        } else {
+            "Already current"
+        };
+        writeln!(output, "{message} at publication {}.", current.publication)?;
         return Ok(());
     }
     let intended = CurrentRelease {
@@ -1095,11 +1096,12 @@ pub async fn manage(
     {
         writeln!(output, "{message}")?;
     }
-    writeln!(
-        output,
-        "Published release state as publication {}.",
-        intended.publication
-    )?;
+    let message = if intended.state == ReleaseState::Unavailable {
+        "Cleared live production"
+    } else {
+        "Published release state"
+    };
+    writeln!(output, "{message} as publication {}.", intended.publication)?;
     Ok(())
 }
 

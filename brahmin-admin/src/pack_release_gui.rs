@@ -251,7 +251,7 @@ impl PackReleases {
                         {
                             self.confirm = Some(ReleaseAction::Rollback(publication));
                         }
-                        if ui.button("Stop offering the current release…").clicked() {
+                        if ui.button("Clear Live Production…").clicked() {
                             self.confirm = Some(ReleaseAction::Retire);
                         }
                     });
@@ -299,14 +299,21 @@ impl PackReleases {
                 ReleaseAction::Forget(number) => format!(
                     "Stop retaining publication {number}? Its unreferenced files become eligible for cleanup after seven days."
                 ),
-                ReleaseAction::Retire => {
-                    "Retire the current release? Existing installations remain usable.".into()
-                }
+                ReleaseAction::Retire => format!(
+                    "Clear live production for {} in {}? The installer will stop offering this pack until you publish or restore a release. Existing installations remain usable.",
+                    self.pack.trim(),
+                    self.root.trim()
+                ),
                 _ => "Move the files in the cleanup preview to Proton Drive Trash?".into(),
+            };
+            let confirm_label = if matches!(action, ReleaseAction::Retire) {
+                "Clear Live Production"
+            } else {
+                "Confirm"
             };
             ui.label(prompt);
             ui.horizontal(|ui| {
-                if ui.button("Confirm").clicked()
+                if ui.button(confirm_label).clicked()
                     && let Some(action) = self.confirm.take()
                 {
                     self.start(ui, access, action);
