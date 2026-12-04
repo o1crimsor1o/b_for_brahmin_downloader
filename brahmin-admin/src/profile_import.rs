@@ -14,9 +14,15 @@ pub struct Proposal {
 
 impl Proposal {
     pub fn read(catalog_path: &Path, export_path: &Path, root: &Path) -> Result<Self> {
-        let original = store::load_or_create_catalog(catalog_path)?;
-        let export: BrahminExport =
+        let document: serde_json::Value =
             store::read_json(export_path).context("Read the saved profile JSON file")?;
+        ensure!(
+            !(document.get("pack_id").is_some() && document.get("files").is_some()),
+            "This JSON is a mod pack draft. To publish the pack, use Manager → Make mod pack → Publish pack. For this screen, export a saved profile from Manager → Profiles → More → Export for Publisher profile import."
+        );
+        let export: BrahminExport =
+            serde_json::from_value(document).context("Read the saved profile JSON file")?;
+        let original = store::load_or_create_catalog(catalog_path)?;
         let mut preview = export.preview_import(&original, Some(root))?;
         let change = export.stage_profile(&mut preview)?;
         let mut lines = vec![
@@ -96,5 +102,23 @@ impl Proposal {
         );
         store::save_catalog(path, &self.catalog).context("Save the imported catalog and preset")?;
         Ok(self.catalog.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_a_pack_draft_even_with_the_profile_export_filename() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let export = directory.path().join("b_for_brahmin_export.json");
+        std::fs::write(&export, r#"{"pack_id":"fallout76","version":"1","files":[]}"#)?;
+        let catalog = directory.path().join("admin_catalog.json");
+
+        let result = Proposal::read(&catalog, &export, directory.path());
+        assert!(matches!(result, Err(error) if error.to_string().contains("This JSON is a mod pack draft")));
+        assert!(!catalog.exists());
+        Ok(())
     }
 }
