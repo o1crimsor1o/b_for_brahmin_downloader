@@ -2101,7 +2101,7 @@ impl eframe::App for Desktop {
         match app.view {
             View::ProfileImport => {
                 presentation::gui_heading(ui, "Import profile");
-                ui.label("Enter the path to the JSON file saved by Manager.");
+                ui.label("Choose the JSON file saved by Manager, or enter its path.");
                 ui.label(format!("Mods directory: {}", app.root.display()));
                 let label = ui.label("Saved profile JSON file");
                 if ui
@@ -2120,6 +2120,20 @@ impl eframe::App for Desktop {
                     if ui.button("Back to upload list").clicked() {
                         app.view = View::Upload;
                         app.profile_preview = None;
+                    }
+                    if ui.button("Browse for profile…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_title("Choose a Manager profile")
+                            .add_filter("JSON profile", &["json"])
+                            .pick_file()
+                        {
+                            if let Some(path) = path.to_str() {
+                                app.profile_path = path.to_owned();
+                                app.preview_profile();
+                            } else {
+                                app.status = "The profile path must be valid UTF-8.".into();
+                            }
+                        }
                     }
                     if ui
                         .add_enabled(
