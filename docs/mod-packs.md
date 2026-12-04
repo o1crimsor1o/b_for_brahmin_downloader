@@ -12,7 +12,7 @@ Reopen the same installer to get future updates. **Advanced** contains folder ov
 
 ## Test the pack installer on Linux
 
-Run `make linux-pack-installer` and open `target/linux-gui/release/brahmin-pack-installer`. In Publisher, open **Manual Setup for QA**, choose **Copy Live Pack Setup** and paste it into the Linux installer. It uses the same release checks, installer review, optional mods and config workflow as the Windows EXE. The first successful publish builds both platforms. Later updates reuse the installers. If a build fails, retry with **Build Ready-to-Share Installers** in Publisher.
+In Publisher, choose **Build Ready-to-Share Installers**, then **Open Ready-to-Share Installer Folder**. Open `brahmin-pack-installer` on Linux to test the same flow as Windows. Publisher remembers where it built the installers for the Viewer link.
 
 ## Make a pack on Linux
 
@@ -23,7 +23,7 @@ Run `make linux-pack-installer` and open `target/linux-gui/release/brahmin-pack-
    To continue with a saved draft, open **Publisher → Mod packs → Open Manager pack draft** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
-6. After the first publish, the Publisher report lists the Linux and Windows installer paths. Windows is signed when Authenticode is configured. You can also choose **Publisher → Mod packs → Manual Setup for QA → Copy Live Pack Setup** to share the setup for desktop Downloader users. They paste it once. Ordinary pack updates use the same setup.
+6. After the first publish, the Publisher report lists the Linux and Windows installer paths. Windows is signed when Authenticode is configured. Give players the two platform-specific files from **Open Ready-to-Share Installer Folder**. The same installer finds future updates.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 

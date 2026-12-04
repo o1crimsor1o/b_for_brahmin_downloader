@@ -43,6 +43,38 @@ fn installer_source(folder: &Path) -> bool {
         && folder.join("brahmin-client/Cargo.toml").is_file()
 }
 
+fn share_index(directory: &Path, link: &str) -> Result<PathBuf> {
+    let (hash, _) = brahmin_core::integrity::hash_reader(link.as_bytes())?;
+    Ok(directory.join(format!(".{hash}.json")))
+}
+
+fn installer_identity(pack: &str, key: &str, link: &str) -> Result<String> {
+    let identity = serde_json::to_vec(&(pack, key, link))?;
+    Ok(brahmin_core::integrity::hash_reader(identity.as_slice())?.0)
+}
+
+#[cfg(feature = "gui")]
+pub fn find_ready(source: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
+    let directory = source.join(TARGET_DIR).join("ready-to-share");
+    let identity = if let Some(key) = key {
+        installer_identity(pack, key, link)?
+    } else {
+        crate::store::read_json(&share_index(&directory, link)?)
+            .context("no installers have been built for this Viewer link")?
+    };
+    ensure!(
+        brahmin_core::integrity::is_sha256(&identity),
+        "invalid installer folder record"
+    );
+    let folder = directory.join(identity);
+    ensure!(
+        folder.join("brahmin-pack-installer").is_file()
+            || folder.join("brahmin-pack-installer.exe").is_file(),
+        "no ready-to-share files were found for this pack"
+    );
+    Ok(folder)
+}
+
 pub fn build(
     source: Option<&Path>,
     pack: &str,
@@ -90,9 +122,9 @@ fn build_impl(
     let folder = source.join(TARGET_DIR);
     std::fs::create_dir_all(&folder)?;
     let _lock = crate::store::lock_catalog(&folder.join("build"))?;
-    let identity = serde_json::to_vec(&(pack, public_key, &access.link))?;
-    let (hash, _) = brahmin_core::integrity::hash_reader(identity.as_slice())?;
-    let share_folder = folder.join("ready-to-share").join(hash);
+    let identity = installer_identity(pack, public_key, &access.link)?;
+    let share_directory = folder.join("ready-to-share");
+    let share_folder = share_directory.join(&identity);
     std::fs::create_dir_all(&share_folder)?;
     let signed = SIGNING_VARIABLES
         .iter()
@@ -142,6 +174,14 @@ fn build_impl(
     }
     if linux.is_err() || windows.is_err() {
         message.push_str("\nUse Build Ready-to-Share Installers to retry.");
+    }
+    if (linux.is_ok() || windows.is_ok())
+        && let Err(error) = share_index(&share_directory, &access.link)
+            .and_then(|path| crate::store::write_json(&path, &identity, true))
+    {
+        message.push_str(&format!(
+            "\nCould not save the installer folder for reopening: {error:#}"
+        ));
     }
     Ok(InstallerBuild {
         message,
@@ -230,6 +270,18 @@ windows-pack-installer-signed:
         let folder = both.folder.context("missing share folder")?;
         assert!(folder.join("brahmin-pack-installer").is_file());
         assert!(folder.join("brahmin-pack-installer.exe").is_file());
+        #[cfg(feature = "gui")]
+        {
+            assert_eq!(
+                find_ready(source.path(), "pack", None, &access.link)?,
+                folder
+            );
+            assert_eq!(
+                find_ready(source.path(), "pack", Some(&key), &access.link)?,
+                folder
+            );
+            assert!(find_ready(source.path(), "pack", None, "different link").is_err());
+        }
 
         fs::write(
             &path,

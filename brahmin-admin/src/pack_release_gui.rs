@@ -181,38 +181,27 @@ impl PackReleases {
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            if let Some(folder) = &self.installer_folder
-                && ui.button("Open Ready-to-Share Installer Folder").clicked()
-                && let Err(error) = Command::new("xdg-open").arg(folder).spawn()
-            {
-                self.report = format!("Could not open {}: {error}", folder.display());
-            }
-
-            ui.collapsing("Manual Setup for QA", |ui| {
-                let setup_ready = !self.pack.trim().is_empty() && !self.seed.trim().is_empty()
-                    && !access.link.is_empty();
-                if ui.add_enabled(setup_ready, egui::Button::new("Copy Live Pack Setup")).clicked() {
-                    let setup = (|| -> Result<String> {
-                        let mut seed = crate::read_pack_seed(Path::new(self.seed.trim()))?;
-                        let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
-                        seed.fill(0);
-                        let connection = brahmin_core::release::PackConnection {
-                            pack_id: self.pack.trim().into(),
-                            public_key,
-                            viewer_link: access.link.clone(),
-                        };
-                        connection.validate()?;
-                        Ok(serde_json::to_string(&connection)?)
-                    })();
-                    match setup {
-                        Ok(text) => {
-                            ui.ctx().copy_text(text);
-                            self.report = "Live pack setup copied. Paste it into the desktop Downloader.".into();
-                        }
-                        Err(error) => self.report = access.redact(&format!("{error:#}")),
-                    }
+            if ui.button("Open Ready-to-Share Installer Folder").clicked() {
+                let result = (|| -> Result<()> {
+                    let folder = if let Some(folder) = &self.installer_folder {
+                        folder.clone()
+                    } else {
+                        let mut seed = crate::read_pack_seed(Path::new(self.seed.trim())).ok();
+                        let key = seed.as_mut().map(|seed| {
+                            let key = brahmin_core::release::SignedRelease::public_key_for_seed(seed);
+                            seed.fill(0);
+                            key
+                        });
+                        pack_artifacts::find_ready(Path::new(self.source.trim()), self.pack.trim(), key.as_deref(), &access.link)
+                            .context("Open Pack Installers and choose Build Ready-to-Share Installers")?
+                    };
+                    Command::new("xdg-open").arg(folder).spawn().context("opening the installer folder")?;
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    self.report = access.redact(&format!("{error:#}"));
                 }
-            });
+            }
 
             ui.collapsing("Pack Installers", |ui| {
                 ui.label("Give players brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows. These builds open your pack automatically and keep working for future updates.");
@@ -762,13 +751,18 @@ impl PackReleases {
         let ctx = ui.ctx().clone();
         let (send, receive) = mpsc::channel();
         self.installer_folder = None;
-        self.report = "Building Linux and Windows installers…".into();
+        self.report =
+            "Checking the live pack on Proton Drive, then building both installers…".into();
         self.task = Some(receive);
         std::thread::spawn(move || {
             let result = (|| -> Result<TaskReport> {
                 let mut seed = crate::read_pack_seed(&seed)?;
                 let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
                 seed.fill(0);
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(pack_publish::verify_live_pack(&pack, &public_key, &access))?;
                 Ok(TaskReport::Installers(pack_artifacts::build(
                     Some(&source),
                     &pack,

@@ -719,6 +719,47 @@ async fn publish(
     })
 }
 
+#[cfg(feature = "gui")]
+pub(crate) async fn verify_live_pack(pack: &str, key: &str, access: &ShareAccess) -> Result<()> {
+    access.validate("Set the published pack’s Viewer link in Publisher Settings.")?;
+    let backend =
+        brahmin_core::backend::PublicLinkBackend::new(access.password()).with_session_reuse();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let record = download_metadata(&backend, &access.link, CURRENT_RELEASE_PATH, 64 * 1024)
+            .await
+            .context("opening the live release record in Proton Drive")?;
+        let record: SignedRelease = serde_json::from_slice(&record)?;
+        let release = record
+            .verify_with_hex_key(key, pack, None)
+            .context("the Viewer link, pack ID, or signing seed does not match the live pack")?;
+        let ReleaseState::Available {
+            manifest_path,
+            manifest_sha256,
+            version,
+            ..
+        } = release.state
+        else {
+            anyhow::bail!("Publish the pack before building its installers");
+        };
+        let bytes = download_metadata(&backend, &access.link, &manifest_path, 16 * 1024 * 1024)
+            .await
+            .context("opening the live pack manifest in Proton Drive")?;
+        ensure!(
+            hash_reader(bytes.as_slice())?.0 == manifest_sha256,
+            "live manifest hash mismatch"
+        );
+        let manifest: PackManifest = serde_json::from_slice(&bytes)?;
+        manifest.validate()?;
+        ensure!(
+            manifest.pack_id == pack && manifest.version == version,
+            "the live manifest belongs to a different release"
+        );
+        Ok(())
+    })
+    .await
+    .context("Proton Drive timed out while checking the live pack")?
+}
+
 fn release_report(
     message: String,
     seed_file: &Path,

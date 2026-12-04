@@ -114,7 +114,7 @@ async fn check_release(
     let record = match fetch(backend, link, CURRENT_RELEASE_PATH, 64 * 1024).await {
         Err(error) if error.is::<SharedPathNotFound>() => {
             return Err(error.context(
-                "This share has no live pack release. Check the Live Pack Setup or publish the pack in Publisher.",
+                "This share has no live pack release. Build the installer from the Viewer link for the published pack.",
             ));
         }
         result => result?,

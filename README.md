@@ -32,7 +32,7 @@ Open **Mod packs** in Publisher. Use Settings for the pack's Viewer link, then e
 
 Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Ready-to-Share Installers**. The manual setup in Publisher is available for QA builds.
+The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Ready-to-Share Installers**.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

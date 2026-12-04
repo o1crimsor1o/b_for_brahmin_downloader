@@ -24,7 +24,7 @@ impl PackConnection {
             .context("invalid public key encoding")?;
         VerifyingKey::from_bytes(&bytes).context("invalid public key")?;
         self.access()
-            .validate("Copy the live pack setup from Publisher.")
+            .validate("Use the Viewer link for the published pack.")
     }
 
     pub fn access(&self) -> crate::share_settings::ShareAccess {
