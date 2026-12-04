@@ -65,11 +65,12 @@ impl eframe::App for Application {
         self.browser.poll();
         let split_y = ui.available_rect_before_wrap().center().y;
         let status = &self.browser.status;
-        presentation::gui_status(
-            ui,
-            &mut self.herd,
-            if status.is_empty() { "Ready" } else { status },
-        );
+        egui::Panel::bottom("brahmin_status")
+            .resizable(false)
+            .show(ui, |ui| {
+                presentation::gui_downloader_herd(ui, &mut self.herd);
+                ui.label(if status.is_empty() { "Ready" } else { status });
+            });
 
         if self.browser.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));

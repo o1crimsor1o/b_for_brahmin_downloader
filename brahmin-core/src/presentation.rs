@@ -28,9 +28,9 @@ impl Herd {
         }
     }
 
-    fn steps(&self) -> [(usize, f32, bool); 2] {
+    fn steps<const N: usize>(&self, offsets: [f64; N]) -> [(usize, f32, bool); N] {
         let seconds = self.started.elapsed().as_secs_f64();
-        [0.0, 0.45].map(|offset| {
+        offsets.map(|offset| {
             let stride = (seconds / 0.14 + offset * FRAMES as f64) as usize % FRAMES;
             let position = (seconds * 0.16 + offset).rem_euclid(2.0);
             let left = position >= 1.0;
@@ -243,36 +243,49 @@ pub fn gui_heading(ui: &mut egui::Ui, title: impl AsRef<str>) {
 
 #[cfg(feature = "gui")]
 pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
-    use egui::{Color32, Pos2, Rect, Vec2};
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(100));
     egui::Panel::bottom("brahmin_status")
         .resizable(false)
         .show(ui, |ui| {
-            let steps = herd.steps();
-            let texture = herd.texture.get_or_insert_with(|| {
-                ui.ctx().load_texture(
-                    "brahmin-walk",
-                    egui::ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT * FRAMES], WALK),
-                    egui::TextureOptions::NEAREST,
-                )
-            });
-            let (track, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::hover());
-            let travel = (track.width() - 32.0).max(0.0);
-            let painter = ui.painter().with_clip_rect(track);
-            for (frame, position, left) in steps {
-                let origin = track.min + Vec2::new(position * travel, 0.0);
-                let image = Rect::from_min_size(origin, Vec2::new(32.0, 16.0));
-                let (start, end) = if left { (1.0, 0.0) } else { (0.0, 1.0) };
-                let uv = Rect {
-                    min: Pos2::new(start, frame as f32 / FRAMES as f32),
-                    max: Pos2::new(end, (frame + 1) as f32 / FRAMES as f32),
-                };
-                painter.image(texture.id(), image, uv, Color32::WHITE);
-            }
-            ui.label(egui::RichText::new(status));
+            gui_walk(ui, herd, 16.0, [0.0, 0.45]);
+            ui.label(status);
         });
+}
+
+#[cfg(feature = "gui")]
+pub fn gui_downloader_herd(ui: &mut egui::Ui, herd: &mut Herd) {
+    gui_walk(ui, herd, 32.0, [0.0, 0.68, 1.36]);
+}
+
+#[cfg(feature = "gui")]
+fn gui_walk<const N: usize>(ui: &mut egui::Ui, herd: &mut Herd, height: f32, offsets: [f64; N]) {
+    use egui::{Color32, Pos2, Rect, Vec2};
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(100));
+    let steps = herd.steps(offsets);
+    let texture = herd.texture.get_or_insert_with(|| {
+        ui.ctx().load_texture(
+            "brahmin-walk",
+            egui::ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT * FRAMES], WALK),
+            egui::TextureOptions::NEAREST,
+        )
+    });
+    let (track, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height + 2.0),
+        egui::Sense::hover(),
+    );
+    let size = Vec2::new(height * WIDTH as f32 / HEIGHT as f32, height);
+    let travel = (track.width() - size.x).max(0.0);
+    let painter = ui.painter().with_clip_rect(track);
+    for (frame, position, left) in steps {
+        let origin = track.min + Vec2::new(position * travel, 0.0);
+        let image = Rect::from_min_size(origin, size);
+        let (start, end) = if left { (1.0, 0.0) } else { (0.0, 1.0) };
+        let uv = Rect {
+            min: Pos2::new(start, frame as f32 / FRAMES as f32),
+            max: Pos2::new(end, (frame + 1) as f32 / FRAMES as f32),
+        };
+        painter.image(texture.id(), image, uv, Color32::WHITE);
+    }
 }
 
 #[cfg(feature = "gui")]
@@ -385,21 +398,38 @@ pub fn tui_status(
     height: u16,
 ) -> ratatui::widgets::Paragraph<'static> {
     use ratatui::{
-        style::{Color, Stylize},
-        text::{Line, Span},
+        style::Stylize,
+        text::Line,
         widgets::{Paragraph, Wrap},
     };
+
     let width = usize::from(width);
-    if height >= 7 && width >= TERMINAL_RIDER_WIDTH {
-        let (_, position, left) = herd.steps()[0];
+    let mut lines = if height >= 7 && width >= TERMINAL_RIDER_WIDTH {
+        let [(.., position, left)] = herd.steps([0.0]);
         let offset = (position * (width - TERMINAL_RIDER_WIDTH) as f32) as usize;
-        let mut lines = terminal_rider(offset, left);
-        lines.push(Line::from(terminal_text(status)));
-        return Paragraph::new(lines).bg(tui_color(palette::BACKGROUND));
+        terminal_rider(offset, left)
+    } else {
+        Vec::new()
+    };
+    if lines.len() + 1 < usize::from(height) {
+        lines.push(terminal_walk(herd, width));
     }
+    lines.push(Line::from(terminal_text(status)));
+    Paragraph::new(lines)
+        .bg(tui_color(palette::BACKGROUND))
+        .wrap(Wrap { trim: false })
+}
+
+#[cfg(feature = "tui")]
+fn terminal_walk(herd: &Herd, width: usize) -> ratatui::text::Line<'static> {
+    use ratatui::{
+        style::{Color, Stylize},
+        text::{Line, Span},
+    };
+
     let mut track = vec![Span::raw(" "); width];
     let travel = width.saturating_sub(8);
-    for (frame, position, left) in herd.steps() {
+    for (frame, position, left) in herd.steps([0.0, 0.68, 1.36]) {
         let offset = (position * travel as f32) as usize;
         for column in 0..8 {
             let x = if left { 7 - column } else { column } * 8 + 4;
@@ -418,9 +448,7 @@ pub fn tui_status(
             }
         }
     }
-    Paragraph::new(vec![Line::from(track), Line::from(terminal_text(status))])
-        .bg(tui_color(palette::BACKGROUND))
-        .wrap(Wrap { trim: false })
+    Line::from(track)
 }
 
 mod settings;

@@ -6,7 +6,8 @@ Use this checklist when you're trying a release before sending it to friends. Us
 
 - With the branding and app repositories checked out side by side, run `python3 ../b_for_brahmin_branding/tools/build_assets.py --workspace .. --check` from the downloader root.
 - Open Publisher and Downloader GUIs and check the shared pink badge in each title bar and window icon. On Windows, check that Explorer and the taskbar show the badge with the download glyph for the GUI, TUI and pack installer EXEs. Once the pack installer progress screen is implemented, check that it uses the approved rider illustration.
-- Open both TUIs at 35×38 or larger and verify the coloured rider moves across the status area without obscuring the status text. Resize below either threshold and verify the compact walking animation returns. Check the narrow title bar's text-only fallback.
+- Open the Downloader and Mod Pack desktop windows. Check that three Brahmins walk along the footer while the window is idle and during download activity. Check that the download status and progress stay readable.
+- Open both TUIs at 35×38 or larger and check the coloured rider. In the Downloader, check that the walking herd has its own row under the rider. Resize below either threshold and verify the compact walking animation and status text are still visible. Check the narrow title bar's text-only fallback.
 - Asset sync and 45 downloader workspace tests passed locally. Interactive colour, resize, and native Windows checks remain pending.
 
 ## Local pack installation prototype

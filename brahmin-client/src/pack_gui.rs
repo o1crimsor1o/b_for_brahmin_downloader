@@ -162,6 +162,7 @@ fn launch(
                 games,
                 documents: folders.documents,
                 logo,
+                herd: presentation::Herd::new(),
                 status: status.into(),
                 task: None,
                 activity: None,
@@ -197,6 +198,7 @@ struct Installer {
     games: Vec<Game>,
     documents: String,
     logo: egui::TextureHandle,
+    herd: presentation::Herd,
     status: String,
     task: Option<Receiver<Result<InstallResult>>>,
     activity: Option<InstallerActivity>,
@@ -580,6 +582,11 @@ impl Installer {
                 }
             }
         }
+        egui::Panel::bottom("brahmin_herd")
+            .resizable(false)
+            .show(ui, |ui| {
+                presentation::gui_downloader_herd(ui, &mut self.herd)
+            });
         presentation::gui_brand(ui, &self.logo, "Mod Pack");
         if self.pack.is_empty() {
             ui.heading("Open the installer from your pack publisher");
@@ -1017,6 +1024,7 @@ mod tests {
             games: Vec::new(),
             documents: String::new(),
             logo,
+            herd: presentation::Herd::new(),
             status: "Checking the live pack on Proton Drive…".into(),
             task: Some(task),
             activity: None,

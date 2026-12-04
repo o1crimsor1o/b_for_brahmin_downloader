@@ -30,6 +30,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
             }
             terminal.draw(|frame| {
                 brahmin_core::presentation::tui_background(frame);
+                let status_height = presentation::tui_status_height(frame.area().width, frame.area().height);
                 let [banner, files, controls, errors, status] = Layout::vertical([
                     Constraint::Length(3),
                     Constraint::Min(0),
@@ -39,7 +40,7 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                     } else {
                         0
                     }),
-                    Constraint::Length(presentation::tui_status_height(frame.area().width, frame.area().height)),
+                    Constraint::Length(if status_height == 7 { 8 } else { status_height }),
                 ])
                 .areas(frame.area());
                 let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
