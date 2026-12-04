@@ -19,6 +19,8 @@ optdepends=('wayland: the desktop programs on Wayland'
             'libxrandr: the desktop programs on X11'
             'libxkbcommon-x11: the desktop programs on X11')
 makedepends=('git' 'rustup')
+# makepkg's LTO turns aws-lc-sys's C code into bitcode that Rust's linker can't use.
+options=('!lto')
 provides=('b-for-brahmin-downloader')
 conflicts=('b-for-brahmin-downloader')
 source=("$_repo::git+ssh://git@github.com/o1crimsor1o/$_repo.git#branch=main")
