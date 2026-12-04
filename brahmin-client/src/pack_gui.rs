@@ -148,20 +148,6 @@ fn launch(
                 ),
                 egui::TextureOptions::LINEAR,
             );
-            let rider = eframe::icon_data::from_png_bytes(include_bytes!(
-                "../../brahmin-core/assets/brahmin-cargo.png"
-            ))
-            .ok()
-            .map(|art| {
-                context.egui_ctx.load_texture(
-                    "cargo-rider",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [art.width as usize, art.height as usize],
-                        &art.rgba,
-                    ),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
             let folders_file = folders_path(connection_file.as_deref(), &app_data);
             let mut installer = Installer {
                 pack,
@@ -173,10 +159,9 @@ fn launch(
                 games,
                 documents: folders.documents,
                 logo,
-                rider,
-                herd: presentation::Herd::new(),
                 status: status.into(),
                 task: None,
+                checking_options: false,
                 optional: Vec::new(),
                 choices,
                 preview: None,
@@ -207,10 +192,9 @@ struct Installer {
     games: Vec<Game>,
     documents: String,
     logo: egui::TextureHandle,
-    rider: Option<egui::TextureHandle>,
-    herd: presentation::Herd,
     status: String,
     task: Option<Receiver<Result<InstallResult>>>,
+    checking_options: bool,
     install_offer: Option<InstallOffer>,
     preview: Option<pack_config::Preview>,
     config_review: Option<ConfigReview>,
@@ -232,7 +216,7 @@ impl Installer {
 
     fn choose_folders(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Mods Folder…").clicked()
+            if ui.button("Choose Fallout 76 Folder…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title("Choose the folder containing Fallout 76")
                     .pick_folder()
@@ -245,14 +229,13 @@ impl Installer {
                 }
                 self.install_offer = None;
             }
-            ui.label(if self.game.is_empty() {
-                "Choose the folder containing Fallout 76"
-            } else {
-                &self.game
-            });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.game)
+                    .hint_text("Folder containing Fallout76.exe"),
+            );
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Config Folder…").clicked()
+            if ui.button("Choose Config Folder…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title("Choose the Fallout 76 Documents folder")
                     .pick_folder()
@@ -260,11 +243,10 @@ impl Installer {
                 self.documents = path.to_string_lossy().into_owned();
                 self.install_offer = None;
             }
-            ui.label(if self.documents.is_empty() {
-                "Choose the Fallout 76 Documents folder"
-            } else {
-                &self.documents
-            });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.documents)
+                    .hint_text("Fallout 76 Documents folder"),
+            );
         });
     }
 
@@ -277,6 +259,7 @@ impl Installer {
             self.access.clone(),
         );
         self.status = "Checking the live pack on Proton Drive…".into();
+        self.checking_options = true;
         self.task = Some(receiver);
         std::thread::spawn(move || {
             let result = (|| -> Result<InstallResult> {
@@ -439,9 +422,17 @@ impl eframe::App for Installer {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl Installer {
+    fn show(&mut self, ui: &mut egui::Ui) {
         if let Some(task) = &self.task {
             match task.try_recv() {
                 Ok(result) => {
+                    let preview_after_options = matches!(&result, Ok(InstallResult::Options(_)))
+                        && self.has_install_folders();
                     self.status = match result {
                         Ok(InstallResult::Options(options)) => {
                             self.optional = options;
@@ -484,11 +475,16 @@ impl eframe::App for Installer {
                         },
                     };
                     self.task = None;
+                    self.checking_options = false;
+                    if preview_after_options {
+                        self.install(None);
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.status =
                         "The install worker stopped. Reopen the installer to recover.".into();
                     self.task = None;
+                    self.checking_options = false;
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -500,24 +496,23 @@ impl eframe::App for Installer {
             }
         }
         presentation::gui_brand(ui, &self.logo, "Mod Pack");
-        presentation::gui_status(ui, &mut self.herd, &self.status);
         if self.pack.is_empty() {
             ui.heading("Open the installer from your pack publisher");
             ui.label("Use the ready-to-share brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows.");
             return;
         }
+        ui.strong(&self.pack);
+        let previous_selection = (
+            self.game.clone(),
+            self.documents.clone(),
+            self.choices.clone(),
+        );
+        ui.add_enabled_ui(
+            (self.task.is_none() || self.checking_options) && self.config_review.is_none(),
+            |ui| self.choose_folders(ui),
+        );
+        ui.label(egui::RichText::new(&self.status).strong());
         if self.task.is_some() {
-            if let Some(rider) = &self.rider {
-                let width = ui.available_width();
-                let artwork = 132.0_f32.min(width);
-                let position = ui.input(|input| input.time / 3.0).rem_euclid(2.0);
-                let progress = 1.0 - (position - 1.0).abs() as f32;
-                ui.horizontal(|ui| {
-                    ui.add_space((width - artwork) * progress);
-                    ui.image((rider.id(), egui::vec2(artwork, artwork * 0.65)));
-                });
-            }
-            ui.label(egui::RichText::new(&self.status).strong());
             ui.spinner();
             return;
         }
@@ -558,12 +553,6 @@ impl eframe::App for Installer {
                 }
             });
             ui.add_enabled_ui(self.task.is_none(), |ui| {
-                let previous_selection = (
-                    self.game.clone(),
-                    self.documents.clone(),
-                    self.choices.clone(),
-                );
-                ui.strong(&self.pack);
                 if self.games.len() > 1 {
                     ui.label("Fallout 76 installation");
                     egui::ComboBox::from_id_salt("detected-storefront")
@@ -593,7 +582,6 @@ impl eframe::App for Installer {
                             }
                         });
                 }
-                self.choose_folders(ui);
                 let ready = self.has_install_folders();
                 if !self.optional.is_empty() {
                     let mut include = self.optional.iter().any(|name| self.choices.contains(name));
@@ -890,6 +878,73 @@ fn open_config(documents: &Path, config_name: &str) -> Result<()> {
 mod tests {
     use super::*;
     use brahmin_core::release::SignedRelease;
+
+    #[test]
+    fn folder_buttons_are_visible_while_the_live_pack_is_loading() -> Result<()> {
+        fn collect_text(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let context = egui::Context::default();
+        installer_style(&context);
+        let logo = context.load_texture(
+            "test",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::NEAREST,
+        );
+        let (_sender, task) = mpsc::channel();
+        let directory = tempfile::tempdir()?;
+        let mut installer = Installer {
+            pack: "fixture".into(),
+            key: String::new(),
+            app_data: directory.path().into(),
+            access: ShareAccess::default(),
+            folders_file: directory.path().join("folders.json"),
+            game: String::new(),
+            games: Vec::new(),
+            documents: String::new(),
+            logo,
+            status: "Checking the live pack on Proton Drive…".into(),
+            task: Some(task),
+            checking_options: true,
+            install_offer: None,
+            preview: None,
+            config_review: None,
+            configure_game: true,
+            optional: Vec::new(),
+            choices: BTreeSet::new(),
+        };
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(660.0, 510.0),
+                )),
+                ..Default::default()
+            },
+            |ui| installer.show(ui),
+        );
+        output.textures_delta.clear();
+        let mut labels = Vec::new();
+        for shape in output.shapes {
+            collect_text(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Choose Fallout 76 Folder…")
+        );
+        assert!(labels.iter().any(|label| label == "Choose Config Folder…"));
+        Ok(())
+    }
 
     #[test]
     fn installer_theme_keeps_primary_and_secondary_text_bright() {
