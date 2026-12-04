@@ -79,34 +79,6 @@ async fn run() -> Result<()> {
         help::print_pack()?;
         return Ok(());
     }
-    #[cfg(feature = "gui")]
-    if args.is_empty()
-        && env::current_exe()?
-            .file_stem()
-            .is_some_and(|name| name == "brahmin-pack-installer")
-    {
-        return match (
-            option_env!("BRAHMIN_INSTALLER_PACK_ID"),
-            option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY"),
-            option_env!("BRAHMIN_INSTALLER_VIEWER_LINK"),
-        ) {
-            (Some(pack), Some(key), Some(_)) => {
-                let state = if cfg!(windows) {
-                    PathBuf::from(
-                        env::var_os("LOCALAPPDATA")
-                            .context("Windows Local AppData is unavailable")?,
-                    )
-                    .join("B for Brahmin")
-                    .join("Pack Installer")
-                } else {
-                    pack_desktop_data()?.join("embedded")
-                };
-                pack_gui::run(pack.into(), key.into(), state)
-            }
-            (None, None, None) => pack_gui::run_desktop(pack_desktop_data()?),
-            _ => bail!("The installer build must include all three pack setup values."),
-        };
-    }
     if let [command, pack, key, state] = args.as_slice()
         && command == "pack-check"
     {
@@ -257,7 +229,7 @@ async fn run() -> Result<()> {
     if matches!(args.as_slice(), [command] if command == "gui")
         || (args.is_empty() && default_interface() == Some("gui"))
     {
-        return pack_gui::run_desktop(pack_desktop_data()?);
+        return open_desktop_pack();
     }
     let apps_dir = take_flag(&mut args, "--apps-dir")?;
     if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
@@ -485,6 +457,30 @@ fn split_mods_dir(args: &[OsString]) -> (&[OsString], Option<PathBuf>) {
 fn pack_desktop_data() -> Result<PathBuf> {
     brahmin_core::detection::pack_data_directory()
         .context("could not locate the pack installer's data directory")
+}
+
+#[cfg(feature = "gui")]
+fn open_desktop_pack() -> Result<()> {
+    match (
+        option_env!("BRAHMIN_INSTALLER_PACK_ID"),
+        option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY"),
+        option_env!("BRAHMIN_INSTALLER_VIEWER_LINK"),
+    ) {
+        (Some(pack), Some(key), Some(_)) => {
+            let state = if cfg!(windows) {
+                PathBuf::from(
+                    env::var_os("LOCALAPPDATA").context("Windows Local AppData is unavailable")?,
+                )
+                .join("B for Brahmin")
+                .join("Pack Installer")
+            } else {
+                pack_desktop_data()?.join("embedded")
+            };
+            pack_gui::run(pack.into(), key.into(), state)
+        }
+        (None, None, None) => pack_gui::run_desktop(pack_desktop_data()?),
+        _ => bail!("The installer build must include all three pack setup values."),
+    }
 }
 
 fn default_interface() -> Option<&'static str> {
