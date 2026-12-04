@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    future::Future,
+    io,
     path::Path,
+    sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
 
@@ -78,15 +81,93 @@ impl PayloadProgress {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct PublishAborted;
+
+impl std::fmt::Display for PublishAborted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Publish aborted before promotion. Preview the pack again to retry.")
+    }
+}
+
+impl std::error::Error for PublishAborted {}
+
+#[derive(Default)]
+pub(crate) struct PublishControl {
+    state: AtomicU8,
+    signal: tokio::sync::Notify,
+}
+
+const UPLOADING: u8 = 0;
+const ABORT_REQUESTED: u8 = 1;
+const FINALIZING: u8 = 2;
+
+impl PublishControl {
+    #[cfg(feature = "gui")]
+    pub(crate) fn can_abort(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == UPLOADING
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn abort_requested(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == ABORT_REQUESTED
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn request_abort(&self) {
+        if self
+            .state
+            .compare_exchange(
+                UPLOADING,
+                ABORT_REQUESTED,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            self.signal.notify_one();
+        }
+    }
+
+    fn checkpoint(&self) -> Result<()> {
+        if self.state.load(Ordering::Relaxed) == ABORT_REQUESTED {
+            return Err(PublishAborted.into());
+        }
+        Ok(())
+    }
+
+    /// Once promotion starts, finish recording its outcome even if the GUI requests an abort.
+    fn begin_finalizing(&self) -> Result<()> {
+        self.state
+            .compare_exchange(UPLOADING, FINALIZING, Ordering::Relaxed, Ordering::Relaxed)
+            .map(|_| ())
+            .map_err(|_| PublishAborted.into())
+    }
+
+    async fn while_uploading<T>(&self, operation: impl Future<Output = Result<T>>) -> Result<T> {
+        self.checkpoint()?;
+        tokio::select! {
+            biased;
+            _ = self.signal.notified() => Err(PublishAborted.into()),
+            result = operation => result,
+        }
+    }
+}
+
 fn hash_pack(
     draft: &Path,
     progress: &mut dyn FnMut(PublishProgress),
+    mut check: impl FnMut() -> Result<()>,
 ) -> Result<(PackManifest, pack_manifest::Draft)> {
-    pack_manifest::build(draft, |index, total, destination| {
+    let hashed = pack_manifest::build(draft, |index, total, destination| {
+        check()?;
         progress(PublishProgress::stage(format!(
             "Checking local file {index}/{total} · {destination}"
         )));
-    })
+        Ok(())
+    })?;
+    check()?;
+    Ok(hashed)
 }
 
 #[derive(Deserialize)]
@@ -258,7 +339,7 @@ pub(crate) async fn prepare_review(
 ) -> Result<PublishReview> {
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
-    let (manifest, _) = hash_pack(draft_path, progress)?;
+    let (manifest, _) = hash_pack(draft_path, progress, || Ok(()))?;
     let mut seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     seed.fill(0);
@@ -288,7 +369,16 @@ pub async fn run(
     let reviewed = store::read_json(reviewed_path)?;
     println!(
         "{}",
-        publish(draft_path, reviewed, seed_file, root, &access, &mut |_| {}).await?
+        publish(
+            draft_path,
+            reviewed,
+            seed_file,
+            root,
+            &access,
+            &mut |_| {},
+            &PublishControl::default()
+        )
+        .await?
     );
     Ok(())
 }
@@ -301,6 +391,7 @@ pub(crate) async fn publish_review(
     root: &str,
     access: &ShareAccess,
     progress: &mut dyn FnMut(PublishProgress),
+    control: &PublishControl,
 ) -> Result<String> {
     publish(
         draft_path,
@@ -309,6 +400,7 @@ pub(crate) async fn publish_review(
         root,
         access,
         progress,
+        control,
     )
     .await
 }
@@ -320,10 +412,12 @@ async fn publish(
     root: &str,
     access: &ShareAccess,
     progress: &mut dyn FnMut(PublishProgress),
+    control: &PublishControl,
 ) -> Result<String> {
+    control.checkpoint()?;
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set the pack's Viewer link in Publisher settings.")?;
-    let (manifest, draft) = hash_pack(draft_path, progress)?;
+    let (manifest, draft) = hash_pack(draft_path, progress, || control.checkpoint())?;
     let (approved, approved_changes) = match &reviewed {
         Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
         Reviewed::Manifest(manifest) => (manifest, None),
@@ -340,7 +434,15 @@ async fn publish(
     progress(PublishProgress::stage(
         "Checking the current release on Proton Drive…",
     ));
-    let remote = RemotePack::read(&mut backend, root, link, &public_key, &manifest.pack_id).await?;
+    let remote = control
+        .while_uploading(RemotePack::read(
+            &mut backend,
+            root,
+            link,
+            &public_key,
+            &manifest.pack_id,
+        ))
+        .await?;
     let root = &remote.root;
     let previous = &remote.current;
     let journal_path = journal_path(seed_file, root, &manifest.pack_id)?;
@@ -360,7 +462,9 @@ async fn publish(
     progress(PublishProgress::stage(
         "Checking which payloads can be reused…",
     ));
-    let changes = remote.changes(&backend, link, &manifest, &state).await?;
+    let changes = control
+        .while_uploading(remote.changes(&backend, link, &manifest, &state))
+        .await?;
     if let Some(approved) = approved_changes {
         ensure!(
             changes.no_changes
@@ -412,6 +516,7 @@ async fn publish(
             continue;
         }
         let remote = file.payload_path();
+        control.checkpoint()?;
         let file_number = transfer.uploaded + 1;
         progress(PublishProgress::upload(
             format!(
@@ -434,12 +539,12 @@ async fn publish(
             transfer,
         ));
         let started = Instant::now();
-        backend
-            .upload_file(
+        control
+            .while_uploading(backend.upload_file(
                 &snapshot.path,
                 &format!("{root}/pack/payloads"),
                 ConflictStrategy::Replace,
-            )
+            ))
             .await?;
         transfer.uploaded(file.size_bytes, started.elapsed());
         progress(PublishProgress::upload(
@@ -450,7 +555,9 @@ async fn publish(
             transfer,
         ));
         ensure!(
-            remote_matches(&backend, link, &remote, &file.sha256).await?,
+            control
+                .while_uploading(remote_matches(&backend, link, &remote, &file.sha256))
+                .await?,
             "payload verification failed: {remote}"
         );
     }
@@ -460,18 +567,40 @@ async fn publish(
     ));
     if (!unchanged || remote.prior.is_none())
         && (!remote.listing.contains_key(manifest_path)
-            || !remote_matches(&backend, link, manifest_path, manifest_sha256).await?)
+            || !control
+                .while_uploading(remote_matches(
+                    &backend,
+                    link,
+                    manifest_path,
+                    manifest_sha256,
+                ))
+                .await?)
     {
         progress(PublishProgress::upload(
             "Uploading the release manifest…".into(),
             transfer,
         ));
-        upload_metadata(&backend, root, manifest_path, &manifest_bytes).await?;
+        control
+            .while_uploading(upload_metadata(
+                &backend,
+                root,
+                manifest_path,
+                &manifest_bytes,
+            ))
+            .await?;
         ensure!(
-            remote_matches(&backend, link, manifest_path, manifest_sha256).await?,
+            control
+                .while_uploading(remote_matches(
+                    &backend,
+                    link,
+                    manifest_path,
+                    manifest_sha256
+                ))
+                .await?,
             "manifest verification failed"
         );
     }
+    control.begin_finalizing()?;
     if unchanged {
         progress(PublishProgress::stage("Finishing publication checks…"));
         let message = format!("Publication {publication} is already current.");
@@ -1045,6 +1174,34 @@ async fn cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn abort_stops_an_in_flight_upload_before_finalizing() -> Result<()> {
+        let control = PublishControl::default();
+        let result = control
+            .while_uploading(async {
+                control.request_abort();
+                std::future::pending::<Result<()>>().await
+            })
+            .await;
+        assert!(result.unwrap_err().is::<PublishAborted>());
+        assert!(
+            control
+                .begin_finalizing()
+                .unwrap_err()
+                .is::<PublishAborted>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn abort_does_not_interrupt_finalizing_the_release() -> Result<()> {
+        let control = PublishControl::default();
+        control.begin_finalizing()?;
+        control.request_abort();
+        assert_eq!(control.state.load(Ordering::Relaxed), FINALIZING);
+        Ok(())
+    }
 
     #[test]
     fn payload_progress_counts_completed_bytes_and_measures_each_upload() {

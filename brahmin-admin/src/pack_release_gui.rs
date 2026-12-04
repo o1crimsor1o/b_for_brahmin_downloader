@@ -11,7 +11,9 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
 
-use crate::pack_publish::{self, CleanupMode, PublishProgress, PublishReview, ReleaseAction};
+use crate::pack_publish::{
+    self, CleanupMode, PublishControl, PublishProgress, PublishReview, ReleaseAction,
+};
 
 #[derive(Default)]
 pub struct PackReleases {
@@ -27,6 +29,7 @@ pub struct PackReleases {
     signed_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
     progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
+    publish_control: Option<Arc<PublishControl>>,
     draft: Option<PathBuf>,
     draft_destinations: Vec<String>,
     draft_review: Option<PublishReview>,
@@ -151,6 +154,7 @@ impl PackReleases {
 
         if self.task.is_none() {
             self.progress = None;
+            self.publish_control = None;
         }
         if let Some(draft) = self.draft.clone() {
             self.show_draft(ui, access, &draft);
@@ -444,6 +448,17 @@ impl PackReleases {
                 self.start_draft(ui, access, draft, Some(review));
             }
         });
+        if let Some(control) = &self.publish_control {
+            if control.abort_requested() {
+                ui.label("Stopping publish…");
+            } else if ui
+                .add_enabled(control.can_abort(), egui::Button::new("Abort publish"))
+                .on_disabled_hover_text("Publisher is finalizing the current release.")
+                .clicked()
+            {
+                control.request_abort();
+            }
+        }
         if let Some(progress) = self
             .progress
             .as_ref()
@@ -589,6 +604,8 @@ impl PackReleases {
             "Checking local files and the current Proton release…".into()
         };
         self.task = Some(receive);
+        let control = review.as_ref().map(|_| Arc::new(PublishControl::default()));
+        self.publish_control.clone_from(&control);
         let state = Arc::new(Mutex::new(None));
         self.progress = Some(Arc::clone(&state));
         std::thread::spawn(move || {
@@ -611,6 +628,7 @@ impl PackReleases {
                             &root,
                             &access,
                             &mut progress,
+                            control.as_deref().context("missing publish control")?,
                         ))
                         .map(TaskReport::Published),
                     None => runtime

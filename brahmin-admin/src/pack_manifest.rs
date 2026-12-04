@@ -55,7 +55,7 @@ pub(crate) fn draft_contents(path: &Path) -> Result<(String, Vec<String>)> {
 }
 
 pub fn print(path: &Path) -> Result<()> {
-    let (manifest, _) = build(path, |_, _, _| {})?;
+    let (manifest, _) = build(path, |_, _, _| Ok(()))?;
     serde_json::to_writer_pretty(io::stdout().lock(), &manifest)?;
     println!();
     Ok(())
@@ -63,7 +63,7 @@ pub fn print(path: &Path) -> Result<()> {
 
 pub(crate) fn build(
     path: &Path,
-    mut checking: impl FnMut(usize, usize, &str),
+    mut checking: impl FnMut(usize, usize, &str) -> Result<()>,
 ) -> Result<(PackManifest, Draft)> {
     let mut draft: Draft = serde_json::from_reader(BufReader::new(File::open(path)?))?;
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -72,7 +72,7 @@ pub(crate) fn build(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            checking(index + 1, draft.files.len(), &entry.destination);
+            checking(index + 1, draft.files.len(), &entry.destination)?;
             let source = parent.join(&entry.source);
             let mut options = OpenOptions::new();
             options.read(true);
