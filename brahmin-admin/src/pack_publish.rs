@@ -41,6 +41,7 @@ pub(crate) struct ReviewChanges {
     pub(crate) no_changes: bool,
 }
 
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(crate) struct PublishProgress {
     pub message: String,
     pub payloads: Option<PayloadProgress>,
@@ -70,6 +71,7 @@ pub(crate) struct PayloadProgress {
     pub uploaded: usize,
     pub total_files: usize,
     pub bytes_uploaded: u64,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub total_bytes: u64,
     pub last_bytes_per_second: Option<u64>,
 }
