@@ -2,7 +2,7 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.37.1**.
+Current workspace version **0.37.2**.
 
 **Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, publish to Proton Drive, then choose **Save Windows installer…**. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
 

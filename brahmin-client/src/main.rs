@@ -74,7 +74,10 @@ async fn main() -> Result<()> {
     #[cfg(all(windows, feature = "gui"))]
     let desktop = args.is_empty()
         || args.first().is_some_and(|command| {
-            command == "gui" || command == "catalog-gui" || command == "pack-gui"
+            command == "gui"
+                || command == "catalog-gui"
+                || command == "pack-gui"
+                || command == "--qa-root"
         });
     #[cfg(all(windows, feature = "gui"))]
     if desktop {
@@ -250,6 +253,7 @@ async fn run(mut args: Vec<OsString>) -> Result<()> {
                 },
                 running_game: pack_install::RunningGameCheck::RequireClosed,
                 activity: None,
+                qa_sample: false,
             }),
             None,
             None,
@@ -284,6 +288,19 @@ async fn run(mut args: Vec<OsString>) -> Result<()> {
             key.to_str().context("public key must be Unicode")?.into(),
             PathBuf::from(state),
         );
+    }
+    #[cfg(feature = "gui")]
+    if let [flag, directory] = args.as_slice()
+        && flag == "--qa-root"
+    {
+        let (Some(pack), Some(key), Some(_)) = (
+            option_env!("BRAHMIN_INSTALLER_PACK_ID"),
+            option_env!("BRAHMIN_INSTALLER_PUBLIC_KEY"),
+            option_env!("BRAHMIN_INSTALLER_VIEWER_LINK"),
+        ) else {
+            bail!("Use the installer built for your pack with --qa-root.");
+        };
+        return pack_gui::run_qa(pack.into(), key.into(), Path::new(directory));
     }
     #[cfg(feature = "gui")]
     if matches!(args.as_slice(), [command] if command == "gui") || args.is_empty() {

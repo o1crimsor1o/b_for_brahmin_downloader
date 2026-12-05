@@ -22,7 +22,46 @@ use crate::{
 };
 
 pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
-    launch(pack, key, pack_check::share_access(), app_data, None)
+    launch(pack, key, pack_check::share_access(), app_data, None, None)
+}
+
+pub fn run_qa(pack: String, key: String, root: &Path) -> Result<()> {
+    let folders = qa_folders(root)?;
+    launch(
+        pack,
+        key,
+        pack_check::share_access(),
+        root.join(".brahmin-qa"),
+        None,
+        Some(folders),
+    )
+}
+
+fn qa_folders(root: &Path) -> Result<InstallFolders> {
+    let root = std::path::absolute(root)?;
+    let game = root.join("Game");
+    let documents = root.join("Config");
+    let marker = std::fs::symlink_metadata(game.join("Fallout76.exe"))
+        .context("extract the QA ZIP so it contains Game/Fallout76.exe")?;
+    anyhow::ensure!(
+        marker.is_file() && marker.len() == 0 && game.join("Data").is_dir() && documents.is_dir(),
+        "Choose the extracted QA folder with an empty Game/Fallout76.exe and Game/Data and Config directories."
+    );
+    for path in [&game, &documents, &root.join(".brahmin-qa")] {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => anyhow::ensure!(
+                metadata.is_dir() && !metadata.file_type().is_symlink(),
+                "QA paths must be ordinary folders: {}",
+                path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(InstallFolders {
+        game: game.to_string_lossy().into_owned(),
+        documents: documents.to_string_lossy().into_owned(),
+    })
 }
 
 pub fn run_saved_pack(directory: PathBuf) -> Result<bool> {
@@ -45,6 +84,7 @@ pub fn run_saved_pack(directory: PathBuf) -> Result<bool> {
         access,
         app_data,
         Some(saved),
+        None,
     )?;
     Ok(true)
 }
@@ -85,6 +125,7 @@ fn launch(
     access: ShareAccess,
     app_data: PathBuf,
     connection_file: Option<PathBuf>,
+    initial_folders: Option<InstallFolders>,
 ) -> Result<()> {
     std::fs::create_dir_all(&app_data)?;
     let icon = egui::IconData {
@@ -109,21 +150,24 @@ fn launch(
                 ),
                 egui::TextureOptions::LINEAR,
             );
-            let detection = if pack.is_empty() {
+            let detection = if pack.is_empty() || initial_folders.is_some() {
                 None
             } else {
                 Some(detect_install_folders(&folders_file, context)?)
             };
-            let installer = Installer {
+            let qa = initial_folders.is_some();
+            let folders = initial_folders.unwrap_or_default();
+            let mut installer = Installer {
                 pack,
                 key,
                 app_data,
                 access,
                 folders_file,
-                game: String::new(),
+                game: folders.game,
                 games: Vec::new(),
-                documents: String::new(),
+                documents: folders.documents,
                 detection,
+                qa_sample: qa,
                 logo,
                 herd: presentation::Herd::new(),
                 status: "Choose your Fallout 76 folders, then click Start.".into(),
@@ -138,6 +182,9 @@ fn launch(
                 configure_game: true,
                 ignore_running_game: false,
             };
+            if qa {
+                installer.install(None);
+            }
             Ok(installer)
         },
     )
@@ -204,6 +251,7 @@ struct Installer {
     game: String,
     games: Vec<Game>,
     detection: Option<Receiver<(Vec<Game>, InstallFolders)>>,
+    qa_sample: bool,
     documents: String,
     logo: egui::TextureHandle,
     herd: presentation::Herd,
@@ -415,6 +463,7 @@ impl Installer {
         let choices = self.choices.clone();
         let access = self.access.clone();
         let configure_game = self.configure_game;
+        let qa_sample = self.qa_sample;
         let running_game = self.running_game_check();
         let approved = self
             .install_offer
@@ -476,6 +525,7 @@ impl Installer {
                         mode: operation,
                         running_game,
                         activity: Some(&activity),
+                        qa_sample,
                     }),
                     Some(&choices),
                     None,
@@ -516,6 +566,49 @@ impl crate::window::App for Installer {
 }
 
 impl Installer {
+    fn show_download_action(&mut self, ui: &mut egui::Ui) {
+        let ready = self.has_install_folders();
+        let reviewed = self.install_offer.as_ref();
+        let start = reviewed
+            .is_some_and(|offer| !offer.review.up_to_date && offer.review.conflicts.is_empty());
+        if start {
+            if let Some(offer) = reviewed {
+                ui.label(format!(
+                    "Download {}",
+                    brahmin_core::size::format_bytes(offer.download_bytes)
+                ));
+                if offer.review.backup_bytes != 0 {
+                    ui.label(format!(
+                        "Replacing edited settings may need {} for backups.",
+                        brahmin_core::size::format_bytes(offer.review.backup_bytes)
+                    ));
+                }
+            }
+            ui.checkbox(
+                &mut self.configure_game,
+                "Configure Fallout 76 automatically",
+            );
+        }
+        let enabled = ready && (start || reviewed.is_none());
+        let label = if ready && reviewed.is_none() {
+            "Review pack"
+        } else {
+            "Start download"
+        };
+        if ui
+            .add_enabled(
+                enabled,
+                egui::Button::new(label).min_size(egui::vec2(140.0, 34.0)),
+            )
+            .clicked()
+        {
+            self.install(start.then_some(ConfigPolicy::Review));
+        }
+        if !ready {
+            ui.label("Select the folder containing Fallout76.exe and a config folder.");
+        }
+    }
+
     fn show(&mut self, ui: &mut egui::Ui) {
         if let Some(task) = &self.task {
             match task.try_recv() {
@@ -598,6 +691,9 @@ impl Installer {
             return;
         }
         ui.strong(&self.pack);
+        if self.qa_sample {
+            ui.label("QA mode downloads one real file from the pack to the scratch folders.");
+        }
         if let Some(detection) = &self.detection {
             match detection.try_recv() {
                 Ok((games, folders)) => {
@@ -676,6 +772,7 @@ impl Installer {
             });
             return;
         }
+        self.show_download_action(ui);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.collapsing("Help with this pack", |ui| {
                 for (title, text) in crate::help::PACK {
@@ -713,8 +810,7 @@ impl Installer {
                             }
                         });
                 }
-                let ready = self.has_install_folders();
-                if !self.optional.is_empty() {
+                if !self.qa_sample && !self.optional.is_empty() {
                     let mut include = self.optional.iter().any(|name| self.choices.contains(name));
                     if ui
                         .checkbox(&mut include, "Include optional NSFW mods")
@@ -760,35 +856,6 @@ impl Installer {
                                 }
                             });
                     }
-                    if !review.up_to_date && review.conflicts.is_empty() {
-                        ui.label(format!(
-                            "Download {}",
-                            brahmin_core::size::format_bytes(offer.download_bytes)
-                        ));
-                        if review.backup_bytes != 0 {
-                            ui.label(format!(
-                                "Replacing edited settings may need {} for backups.",
-                                brahmin_core::size::format_bytes(review.backup_bytes)
-                            ));
-                        }
-                        ui.checkbox(
-                            &mut self.configure_game,
-                            "Configure Fallout 76 automatically",
-                        );
-                        if ui
-                            .add_sized([140.0, 34.0], egui::Button::new("Start"))
-                            .clicked()
-                        {
-                            self.install(Some(ConfigPolicy::Review));
-                        }
-                    }
-                }
-                if self.install_offer.is_none()
-                    && self.task.is_none()
-                    && ready
-                    && ui.button("Start").clicked()
-                {
-                    self.install(None);
                 }
                 ui.collapsing("Advanced", |ui| {
                     let config_name = storefront::identify(Path::new(&self.game))
@@ -1026,6 +1093,24 @@ mod tests {
     use brahmin_core::release::SignedRelease;
 
     #[test]
+    fn qa_folders_require_a_scratch_game_marker() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let game = fixture.path().join("Game");
+        let config = fixture.path().join("Config");
+        std::fs::create_dir_all(game.join("Data"))?;
+        std::fs::create_dir(&config)?;
+        let marker = game.join("Fallout76.exe");
+        std::fs::write(&marker, b"real executable")?;
+        assert!(qa_folders(fixture.path()).is_err());
+
+        std::fs::write(&marker, [])?;
+        let folders = qa_folders(fixture.path())?;
+        assert_eq!(Path::new(&folders.game), game);
+        assert_eq!(Path::new(&folders.documents), config);
+        Ok(())
+    }
+
+    #[test]
     fn missing_saved_pack_leaves_startup_free_to_open_the_catalog() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let pack_dir = temporary.path().join("pack");
@@ -1066,6 +1151,7 @@ mod tests {
             game: String::new(),
             games: Vec::new(),
             detection: None,
+            qa_sample: false,
             documents: String::new(),
             logo,
             herd: presentation::Herd::new(),

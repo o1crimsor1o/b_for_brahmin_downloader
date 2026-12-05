@@ -1,3 +1,9 @@
+b-for-brahmin-downloader (0.37.2+local1) unstable; urgency=medium
+
+  * Keep the download action visible and support isolated Windows QA folders.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 22:52:36 -0500
+
 b-for-brahmin-downloader (0.37.1+local1) unstable; urgency=medium
 
   * Render the Windows Downloader and pack installer without a GPU.

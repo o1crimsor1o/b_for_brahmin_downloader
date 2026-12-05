@@ -9,6 +9,10 @@ Use this checklist when you're trying a release before sending it to friends. Us
 - Open the Downloader and Mod Pack desktop windows. Check that three Brahmins walk along the footer while the window is idle and during download activity. Check that the download status and progress stay readable.
 - Asset sync and 45 downloader workspace tests passed locally. Interactive colour, resize, and native Windows checks remain pending.
 
+## Windows download QA without Fallout 76
+
+Use the extracted QA bundle and run `Start-QA.cmd`. It passes `--qa-root` to the pack-specific installer and selects the scratch `Game` and `Config` folders. The empty `Game/Fallout76.exe` is a folder-detection marker. After the preview, click **Start download**. QA installs one verified file of at most 64 MiB from the live signed pack and prefers a configured archive so you can check its INI entry. Use the ordinary launcher for a full-pack install.
+
 ## Local pack installation prototype
 
 The fixture-directory test covers installation, updating, rollback of an interrupted file operation, undo, and preservation of a locally edited file. It passed on Linux. The prototype accepts explicit game and Documents paths. A fixture verifies a Steam library outside its default root and an Xbox/Game Pass installation on another drive. The GUI offers a folder picker and keeps both storefronts selectable when detected. Native QA should confirm Steam writes Fallout76Custom.ini and Xbox/Game Pass writes Project76Custom.ini without changing the other file. Native Windows verification remains pending. The Linux config fixture confirms an INI edit made after preview is rejected and a successful apply saves a backup.

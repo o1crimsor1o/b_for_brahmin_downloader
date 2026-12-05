@@ -43,6 +43,7 @@ pub struct InstallTarget<'a> {
     pub mode: InstallMode<'a>,
     pub running_game: RunningGameCheck,
     pub activity: Option<&'a PackActivity>,
+    pub qa_sample: bool,
 }
 
 const CHECKING_OR_DOWNLOADING: u8 = 0;
@@ -254,9 +255,15 @@ async fn check_release(
                 documents,
                 mode,
                 running_game,
+                qa_sample,
                 ..
             }) = install
             {
+                let manifest = if qa_sample {
+                    select_qa_sample(manifest)?
+                } else {
+                    manifest
+                };
                 describe(progress, "Reviewing your Fallout 76 files…");
                 let (send, receive) = std::sync::mpsc::channel();
                 pack_install::run_with_game_check(
@@ -384,6 +391,42 @@ impl Write for MetadataBuffer {
     }
 }
 
+fn select_qa_sample(mut manifest: PackManifest) -> Result<PackManifest> {
+    const MAX_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
+    let archive_name = |file: &brahmin_core::pack::PackFile| {
+        manifest
+            .archives
+            .archive2
+            .iter()
+            .chain(&manifest.archives.index)
+            .any(|name| {
+                file.root == brahmin_core::pack::InstallRoot::Game
+                    && file
+                        .destination
+                        .eq_ignore_ascii_case(&format!("Data/{name}"))
+            })
+    };
+    let sample = manifest
+        .files
+        .iter()
+        .filter(|file| file.size_bytes > 0 && file.size_bytes <= MAX_SAMPLE_BYTES)
+        .min_by_key(|file| (!archive_name(file), file.size_bytes))
+        .cloned()
+        .context("This pack has no file of 64 MiB or smaller for a QA download.")?;
+    let keep_archive = |name: &String| {
+        sample.root == brahmin_core::pack::InstallRoot::Game
+            && sample
+                .destination
+                .eq_ignore_ascii_case(&format!("Data/{name}"))
+    };
+    manifest.archives.archive2.retain(keep_archive);
+    manifest.archives.index.retain(keep_archive);
+    manifest.files = vec![sample];
+    manifest.mod_files.clear();
+    manifest.validate()?;
+    Ok(manifest)
+}
+
 fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
     use std::fs::File;
     fs::create_dir_all(cache).context("Creating the download cache")?;
@@ -479,6 +522,41 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn qa_uses_one_small_archive_and_its_config_entry() -> Result<()> {
+        let file = |destination: &str, size_bytes| PackFile {
+            root: InstallRoot::Game,
+            destination: destination.into(),
+            sha256: format!("{size_bytes:064x}"),
+            size_bytes,
+        };
+        let mut manifest = PackManifest {
+            schema_version: 1,
+            pack_id: "fixture".into(),
+            version: "1".into(),
+            files: vec![
+                file("Data/large.ba2", 128 * 1024 * 1024),
+                file("Data/sample.ba2", 1024),
+                file("Data/settings.ini", 1),
+            ],
+            archives: brahmin_core::pack::ArchiveLists {
+                archive2: vec!["large.ba2".into(), "sample.ba2".into()],
+                index: Vec::new(),
+            },
+            nsfw_mods: BTreeMap::new(),
+            mod_files: BTreeMap::from([("fixture".into(), vec!["Data/sample.ba2".into()])]),
+            legacy_xscal: (),
+        };
+        let sampled = select_qa_sample(manifest.clone())?;
+        assert_eq!(sampled.files, [file("Data/sample.ba2", 1024)]);
+        assert_eq!(sampled.archives.archive2, ["sample.ba2"]);
+        manifest
+            .files
+            .retain(|file| file.size_bytes > 64 * 1024 * 1024);
+        assert!(select_qa_sample(manifest).is_err());
+        Ok(())
+    }
 
     #[derive(Default)]
     struct Fixture(BTreeMap<String, Vec<u8>>);
@@ -683,6 +761,7 @@ mod tests {
                 mode: InstallMode::Preview(send),
                 running_game: RunningGameCheck::RequireClosed,
                 activity: None,
+                qa_sample: false,
             }),
             None,
             None,
@@ -707,6 +786,7 @@ mod tests {
                 mode: apply(Some(&offer.review)),
                 running_game: RunningGameCheck::Ignore,
                 activity: None,
+                qa_sample: false,
             }),
             None,
             None,
@@ -742,6 +822,7 @@ mod tests {
                 mode: apply(None),
                 running_game: RunningGameCheck::RequireClosed,
                 activity: None,
+                qa_sample: false,
             }),
             Some(&chosen),
             None,
