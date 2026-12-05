@@ -30,5 +30,4 @@ Description: Download and share Fallout 76 mods and mod packs
  B for Brahmin Downloader installs mods and mod packs that a friend shared
  through a Proton Drive Viewer link, checking every file before it replaces
  anything. B for Brahmin Publisher, for the person sharing, publishes mods and
- packs and needs the proton-drive command-line tool. Both come as a desktop
- and a terminal program.
+ packs and needs the proton-drive command-line tool. Both provide a desktop interface and command-line subcommands.

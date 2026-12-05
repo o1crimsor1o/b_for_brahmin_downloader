@@ -2,10 +2,8 @@
 
 Making a mod pack for friends? Start with the [pack maker guide](mod-packs.md#make-a-pack-on-linux). This page covers the Publisher's shared mod list and Linux setup.
 
-Run `make linux-gui` for the graphical publisher or `make linux-tui` for the
-terminal publisher. Each target also builds the matching downloader.
-`make install` installs the separate `brahmin-admin-gui` and
-`brahmin-admin-tui` binaries in `/usr/local/bin` by default.
+Run `make linux` to build Publisher and Downloader.
+`make install` installs `brahmin-admin-gui` in `/usr/local/bin` by default.
 
 ## If this is your first time
 
@@ -18,12 +16,9 @@ Run `man brahmin-admin` to read the installed Linux manual.
 ## Status and About
 
 The full-width bottom bar shows the current publisher task, its result,
-or any error beneath two walking Brahmins. Open **About** in the GUI or
-press **V** from the TUI upload list to see the version, build target, profile,
+or any error beneath two walking Brahmins. Open **About** to see the version, build target, profile,
 Rust compiler, Git revision and date, resident memory, private catalog path,
-mods directory, public Drive folder, and upload-list count. Use the arrow
-keys to scroll in the TUI. Return with **Upload list** in the GUI or **V** or
-**Esc** in the TUI.
+mods directory, public Drive folder, and upload-list count. Return with **Upload list**.
 
 ## Proton Drive folders
 
@@ -54,31 +49,26 @@ and private folder pair for [live QA](qa.md).
 
 ## Configure publishing
 
-Open **Help** in the GUI or press **H** from the TUI upload list for a
+Open **Help** for a
 walkthrough from sharing the Proton Drive folder through the first upload.
 
 1. In Proton Drive, share the destination folder as **Viewer** and copy the
    complete link, including the part after `#`.
    [Proton Drive sharing guide](https://proton.me/support/drive-shareable-link)
-2. Open **Settings** in the GUI or press **S** in the TUI. Paste the link into
+2. Open **Settings**. Paste the link into
    **Proton Drive Viewer link**. Enter **Share password** only if you set a
    separate password when creating the link.
 3. Set **Public Drive folder** to the authenticated path to the same folder,
    such as `/my-files/Fallout76_Public`. Run `proton-drive auth login` in a
    terminal before publishing.
-4. Choose **Apply**. In the TUI, use **Tab** or the arrow keys to select a
-   field, **Ctrl+U** to clear it, **Enter** to apply, or **Esc** to cancel.
+4. Choose **Apply**.
 
 Desktop Settings and editor fields use larger type and taller boxes. Link
-and path fields expand with the window. Both interfaces open Settings if no
-Viewer link is configured. The TUI
-highlights **Viewer link**. Use your terminal's Paste command as soon as you see
-**Editing → Viewer link**. The link is visible so you can verify what was pasted.
+and path fields expand with the window. Publisher opens Settings when it needs a Viewer link. The link is visible so you can verify what was pasted.
 
 Applying settings runs three read-only checks. The upload list shows whether
 the CLI can launch, whether it can access **My files**, and whether the Viewer
-link resolves to the configured folder. Choose **Check Proton Drive** or press
-**C** in the TUI to rerun the checks after signing in or changing the folder
+link resolves to the configured folder. Choose **Check Proton Drive** to rerun the checks after signing in or changing the folder
 share. The publisher checks the destination again when you publish.
 
 Settings changes are held in memory for the current session. To prefill
@@ -93,24 +83,22 @@ complete link, including the `#` fragment. Keep the file readable only by
 your account and set `BRAHMIN_SHARE_PASSWORD` there only if the link uses a
 separate password. Start the publisher from that environment.
 
-The error log stays above the status bar. Scroll it with **PgUp** and **PgDn**
-in the TUI. To expand the log, choose **Error log** in the GUI or press **L**
-from the TUI upload list or mod editor. The log keeps up to 30 recent
+The error log stays above the status bar. Choose **Error log** to expand it. The log keeps up to 30 recent
 errors in memory, with the configured Viewer link,
 token, fragment, and separate password redacted.
 
 ## Find a Nexus Mods URL
 
 In **Add mod** or **Edit mod**, enter a mod name and choose **Search Nexus
-Mods** or press **S** in the TUI. The publisher searches Nexus Mods directly
+Mods**. The publisher searches Nexus Mods directly
 and shows up to six Fallout 76 results without a key. Each result shows
 the version listed on the Nexus page when available. Choose **Use link only**
 to fill the URL, or **Use Nexus details** to also fill the name and version.
-In the TUI, press **M** to switch modes and **1–6** to select. Verify the
+Verify the
 version against the local files before choosing **Save mod**. A result
 without a version leaves the existing version in the editor.
 
-**Search in browser** (**W** in the TUI) opens a filtered DuckDuckGo search
+**Search in browser** opens a filtered DuckDuckGo search
 using `xdg-open`. Copy the page URL into the editor and save the mod.
 
 ### Optional personal Nexus Mods key
@@ -125,7 +113,7 @@ export NEXUS_MODS_API_KEY='your-personal-nexus-mods-key'
 brahmin-admin-gui
 ```
 
-The TUI accepts the same environment variable. Restart the publisher after
+Restart the publisher after
 changing the key. The downloader uses the published Nexus Mods URLs and
 needs no key.
 
@@ -133,7 +121,7 @@ needs no key.
 
 In B for Brahmin, open Profiles and choose **Export profile for publisher…**
 or press **X** on the saved profile in its TUI. In the publisher, choose
-**Import profile…** or press **X** from the upload list. Enter the path to
+**Import profile…** from the upload list. Enter the path to
 `b_for_brahmin_export.json`, preview the preset order and catalog changes, then
 choose **Apply import**. The publisher reads files from its configured mod
 directory. Use the same library layout as the exporting app.
@@ -170,22 +158,16 @@ dependencies, load order, and sharing. Each file in the mod has a
 
 ### Edit presets in the publisher
 
-Open **Presets…** or press **P** from the TUI upload list. Add a named preset
+Open **Presets…**. Add a named preset
 or select one to rename, delete, or change its mods. A mod can belong to
-several presets. Mods appear in the order selected. In the TUI, use
-**A** to add, **N** to rename, **D** to delete, **Tab** to switch panes,
-and **Space** to toggle a mod. Use **Q** to review the queue and **U** to
-undo the selected preset's changes. The GUI offers **Review pending changes**
-and **Undo**. The draft stays in the running publisher until uploaded or
+several presets. Mods appear in the order selected. Use **Review pending changes** and **Undo** to manage the draft. The draft stays in the running publisher until uploaded or
 discarded.
 
 Back on the upload list, **Save local JSON** writes
 `fallout76_mods_versions.json` beside the private catalog. Choose
-**Upload & publish**, then **Preview presets only** (**U**, then **Y** in the TUI)
+**Upload & publish**, then **Preview presets only**
 to review a JSON-only update to an existing share. To include selected files,
-including on the first publication, choose **Preview files and presets**
-(**U**, then **A**). If there are no presets, choose **Preview files and catalog**
-(**U**, then **Y**). Confirm from the preview with **Publish these changes**.
+including on the first publication, choose **Preview files and presets**. If there are no presets, choose **Preview files and catalog**. Confirm from the preview with **Publish these changes**.
 The publisher saves the private preset lists after a successful upload and
 keeps the pending draft on failure. Deleting a preset leaves the master mod
 records and their files on disk and on Drive.
@@ -225,30 +207,29 @@ catalog by default. A list with ID `all` supplies its label and membership.
 To rename a preset, update the list name and keep its ID. To change or remove
 a preset, edit or delete the list and publish again. The publisher stamps
 `last_updated` on the manifest so clients can detect the new publication.
-Downloaders can then choose **Refresh catalog** (**R** in the TUI) to fetch
+Downloaders can then choose **Refresh catalog** to fetch
 the new names, membership, and ordering.
 
 ## View remote files
 
-From the upload list choose **View remote files** or press **R** in the TUI. The
+From the upload list choose **View remote files**. The
 view combines the actual public file paths with the published
 catalog. It shows mod or app name and version, Nexus Mods link or app URL,
 preset names, and the expected size, SHA-256, and update policy from the JSON.
 It flags files on Drive without a catalog entry and catalog files missing
 from Drive. Standalone files under `extra/` may legitimately have no catalog
 entry. The view reads metadata and does not download the files to verify their
-contents. Choose **Refresh remote files** or press **R** to recheck.
+contents. Choose **Refresh remote files** to recheck.
 
-To remove a file from the share, click **Move to Trash…** on its row or select it
-and press **Delete** or **D** in the TUI. Review the file path and confirm
-**Move to Trash** (**Y** in the TUI). The publisher uses the signed-in
+To remove a file from the share, click **Move to Trash…** on its row. Review the file path and confirm
+**Move to Trash**. The publisher uses the signed-in
 Proton Drive CLI and verifies the file belongs to the configured Viewer
 share. The view refreshes after the file is moved to Proton Drive Trash.
 Catalog references stay in the JSON. If a download needs a deleted file,
 it will fail until the file is restored or the catalog is updated.
 
 Replaced and removed mod files stay on Drive after a publish. To clear them,
-choose **Move unreferenced files to Trash…** or press **T** in the TUI. The
+choose **Move unreferenced files to Trash…**. The
 confirmation lists every file under `mods/` that the published catalog no
 longer uses. Files under `extra/` are never included. A saved catalog that
 uses a trashed file cannot be rolled back to until the file is restored from
@@ -256,7 +237,7 @@ Proton Drive Trash.
 
 ## Select, generate, and publish
 
-Run `brahmin-admin-gui` or `brahmin-admin-tui` to open the publisher. It uses
+Run `brahmin-admin-gui` to open the publisher. It uses
 `admin_catalog.json` in the working directory and the detected B for Brahmin
 library. If library detection finds no configured library, it uses the working
 directory. Pass both paths to override the defaults. The catalog is created when
@@ -264,33 +245,29 @@ a selection or mod is first saved.
 
 ```sh
 brahmin-admin-gui admin_catalog.json /path/to/mods
-brahmin-admin-tui admin_catalog.json /path/to/mods
 ```
 
-1. Use **Add mod…** (**A** from the TUI upload list) to create a master
+1. Use **Add mod…** to create a master
    record with a name, version, optional Nexus Mods URL, and attached files.
-2. Use **Select upload files…** (**E**) to expand mod rows and review their
+2. Use **Select upload files…** to expand mod rows and review their
    files. Use the parent checkbox to turn all the files in that mod on or off.
    Expand **Standalone files** to select files that will publish under
-   `extra/`. In the TUI, use **Right** to expand, **Left** to collapse,
-   **Space** to toggle, and **A** to save the upload selection.
-3. From the upload list, choose **Edit mod** next to a mod. In the TUI,
-   highlight the mod with **Up** or **Down**, then press **I** or **Enter**.
+   `extra/`.
+3. From the upload list, choose **Edit mod** next to a mod.
    You can also edit from **Select upload files**. Change its name, version,
    URL, or selected attachments, then choose **Save mod**. The mod ID stays stable
    for presets. New INI and JSON attachments use `install_if_missing` so
    the downloader preserves existing configs. Other new files use
-   `overwrite`. **Save local JSON** (**G**) saves the catalog JSON for the selected mod files.
+   `overwrite`. **Save local JSON** saves the catalog JSON for the selected mod files.
 4. Review the selection offline through **Save local JSON** or the `plan`
    command. Complete [publishing settings](#configure-publishing) before
    uploading.
-5. Choose **Upload & publish** (**U** in the TUI) and pick what to publish.
+5. Choose **Upload & publish** and pick what to publish.
    The publisher reads the share and shows a **Publish preview** without
    writing anything. It lists the catalog timestamp change, new and updated
    mods, each file to upload with its size, files already on Drive that will
    be re-verified, extra files, and preset changes. Choose **Publish these
-   changes** (**Y** in the TUI) to run exactly that plan, or **Cancel**
-   (**N** or **Esc**).
+   changes** to run exactly that plan, or **Cancel**.
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
 
@@ -302,8 +279,7 @@ brahmin-admin-tui admin_catalog.json /path/to/mods
 
 Each mod row shows the number of files selected for upload. In the GUI,
 expand the row to see those paths or choose **Edit mod** to reopen the
-editor. In the TUI, use **Up** and **Down** to highlight the mod, then press
-**I** or **Enter**. Standalone files appear under `extra/`. Use
+editor. Standalone files appear under `extra/`. Use
 **Select upload files** to change their selection.
 
 Choose **Save mod** to update the private catalog and return to the list.
@@ -352,13 +328,13 @@ until you run `app-set` again.
 `brahmin-admin app-unshare admin_catalog.json <app-id>` removes the app from
 the public catalog at the next publish. Its builds stay on Drive until
 **View remote files** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
-apps from their **Apps** tab. Editing apps in the publisher GUI and TUI is
+apps from their **Apps** tab. Editing apps in the publisher GUI is
 planned; use `app-set` for now.
 
 ```sh
-brahmin-admin-tui generate-json admin_catalog.json /path/to/mods
-brahmin-admin-tui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public --dry-run
-brahmin-admin-tui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public
+brahmin-admin-gui generate-json admin_catalog.json /path/to/mods
+brahmin-admin-gui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public --dry-run
+brahmin-admin-gui publish admin_catalog.json /path/to/mods /my-files/Fallout76_Public
 ```
 
 `publish` and `publish-initial` print the same preview before writing.
@@ -384,7 +360,7 @@ cargo run --locked -p brahmin-admin -- plan admin_catalog.json /path/to/mods \
 Shared mods with selected files need a version. Re-import files changed since
 the catalog scan and rerun the plan. This preview uses local inputs only.
 To compare against the live share, use `publish --dry-run` or the
-**Publish preview** in the GUI and TUI.
+**Publish preview** in the GUI.
 
 ## Publish to a fresh share
 
@@ -420,7 +396,7 @@ private archive as `fallout76_mods_versions-<timestamp>.json`. It checks the
 folder and its ancestors for shared access first, as the backup command does.
 If the save fails, nothing is published.
 
-Choose **Roll back public catalog…** in the GUI or press **B** in the TUI. Pick a saved
+Choose **Roll back public catalog…**. Pick a saved
 catalog, newest first, to see its **Publish preview**. The preview lists the
 changes compared with the live catalog. Choose **Publish these changes** to
 republish it with a new timestamp. The rollback is refused if any file it
@@ -429,8 +405,8 @@ Rolling back changes only the public catalog. The next regular publish uses
 the private catalog again.
 
 ```sh
-brahmin-admin-tui catalog-history
-brahmin-admin-tui rollback admin_catalog.json /my-files/Fallout76_Public \
+brahmin-admin-gui catalog-history
+brahmin-admin-gui rollback admin_catalog.json /my-files/Fallout76_Public \
   fallout76_mods_versions-2026-12-01T19-52-00Z.json --dry-run
 ```
 
@@ -440,7 +416,7 @@ Install and authenticate the Proton Drive CLI as described in the
 [QA runbook](qa.md).
 
 In the GUI, choose **Back up catalog** or **Download catalog backup** on the upload
-list. In the TUI, press **K** or **O**. Both use the configured public folder
+list. Both use the configured public folder
 and the private archive (`BRAHMIN_PRIVATE_DIR`, default
 `/my-files/Fallout76_Private_Archive`). Back up uploads the saved catalog, so
 publish or discard pending preset changes first. Download catalog backup saves the backup

@@ -97,7 +97,7 @@ impl CliBackend {
         Ok(verified)
     }
 
-    #[cfg(any(feature = "gui", feature = "tui"))]
+    #[cfg(feature = "gui")]
     pub async fn check_cli() -> Result<()> {
         let status = Self::command()
             .arg("--help")
@@ -110,7 +110,7 @@ impl CliBackend {
         Ok(())
     }
 
-    #[cfg(any(feature = "gui", feature = "tui"))]
+    #[cfg(feature = "gui")]
     pub async fn check_account() -> Result<()> {
         Self::filesystem("list", &["/my-files".as_ref()]).await?;
         Ok(())

@@ -99,11 +99,11 @@ impl eframe::App for Application {
                 self.browser.errors.gui(ui);
                 return;
             }
-            Screen::Help(_) => {
+            Screen::Help => {
                 presentation::gui_help(ui, HELP);
                 return;
             }
-            Screen::About(_) => {
+            Screen::About => {
                 presentation::gui_about(ui, &self.browser.about_details());
                 return;
             }

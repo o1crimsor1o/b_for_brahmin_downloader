@@ -85,7 +85,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    #[cfg(any(feature = "gui", feature = "tui", test))]
+    #[cfg(any(feature = "gui", test))]
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -99,7 +99,7 @@ impl Progress {
     }
 
     /// Names the current item of a longer job, such as "Mod 2 of 5", ahead of the detail.
-    #[cfg(any(feature = "gui", feature = "tui", test))]
+    #[cfg(any(feature = "gui", test))]
     pub fn set_step(&self, step: String) {
         *self.step.lock().unwrap_or_else(PoisonError::into_inner) = step;
     }
@@ -256,7 +256,7 @@ impl fmt::Display for InstallResult {
 }
 
 /// Names the mods whose install was interrupted before every file was placed.
-#[cfg(any(feature = "gui", feature = "tui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn interrupted_install(root: &Path) -> Result<Option<String>> {
     let journal = root.join(".staging").join(DOWNLOAD_QUEUE_FILENAME);
     let Some(queue) = read_journal(&journal)? else {
@@ -290,7 +290,7 @@ impl fmt::Display for KeptDownloads {
 }
 
 /// Counts the verified copies kept for later downloads without changing them.
-#[cfg(any(feature = "gui", feature = "tui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn kept_downloads(root: &Path) -> Result<KeptDownloads> {
     let mut kept = KeptDownloads::default();
     for (_, size) in verified_files(&root.join(".staging").join("verified"))? {
@@ -322,7 +322,7 @@ pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
 }
 
 /// The mods queued for download in `root`, in order. Empty when nothing is queued.
-#[cfg(any(feature = "gui", feature = "tui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".staging").join(QUEUED_MODS_FILENAME);
     let file = match File::open(&path) {
@@ -341,7 +341,7 @@ pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
 }
 
 /// Saves the download queue for `root`, or removes the file when the queue is empty.
-#[cfg(any(feature = "gui", feature = "tui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn save_queued_mods(root: &Path, ids: &[String]) -> Result<()> {
     let base = root.join(".staging");
     let path = base.join(QUEUED_MODS_FILENAME);

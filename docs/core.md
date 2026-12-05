@@ -119,11 +119,10 @@ the reference. `brahmin_core::palette` holds its colors, and `themes.css`
 uses them as the default `brahmin` theme. The rules:
 
 - Every group is a titled box: a header strip with an accent edge and an
-  uppercase title. Use `presentation::gui_heading` in the GUI and
-  `presentation::tui_box` in the TUI.
+  uppercase title. Use `presentation::gui_heading`.
 - Box and field outlines use `palette::BOX`, at least 3:1 against every
   surface they sit on. `palette::LINE` is only for thin rules inside a box.
-- Selection is the accent bar with ink text (`presentation::tui_selected`).
+- Selection is the accent bar with ink text.
 - Body text is at least 7:1 and secondary text at least 4.5:1. Desktop body
   text is 17 px. `presentation::gui_style` applies the palette, outlines, and
   text sizes, and `gui_brand` draws the title band.
@@ -134,15 +133,13 @@ the palette there first.
 
 ## Native status bar and About
 
-The optional `gui` and `tui` features expose the shared `presentation`
+The optional `gui` feature exposes the shared `presentation`
 module. It renders the full-width status bar with the eight-frame walking
 sprite reused from the B for Brahmin mod manager. Each app supplies its
 current status and catalog details. The shared About view supplies build
 identity, resident memory from Linux or Windows, and project credits.
 The core build script captures the target triple, Cargo build profile, Rust
 compiler, and Git revision and commit date when Git metadata is available.
-Terminal rendering removes control characters from external values before
-display.
 
 `share_settings::ShareAccess` validates full Viewer links and redacts the
 configured link, token, fragment, and separate password from diagnostics.

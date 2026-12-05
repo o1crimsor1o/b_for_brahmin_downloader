@@ -3,7 +3,7 @@ mod backup;
 mod drive;
 mod extra;
 mod history;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 mod nexus_search;
 mod pack_artifacts;
 mod pack_manifest;
@@ -12,22 +12,22 @@ mod pack_recovery;
 #[cfg(feature = "gui")]
 mod pack_release_gui;
 mod plan;
-#[cfg(any(feature = "tui", feature = "gui"))]
+#[cfg(feature = "gui")]
 mod presets;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 mod profile_import;
 mod publish;
-#[cfg(any(feature = "tui", feature = "gui"))]
+#[cfg(feature = "gui")]
 mod remote;
 mod selection;
-#[cfg(any(feature = "tui", feature = "gui"))]
+#[cfg(feature = "gui")]
 mod setup;
-#[cfg(any(feature = "tui", feature = "gui"))]
+#[cfg(feature = "gui")]
 mod sharing;
 mod snapshot;
 mod store;
 
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 use std::path::PathBuf;
 use std::{env, ffi::OsString, path::Path};
 
@@ -36,9 +36,7 @@ use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
 const HELP: &str = "Usage:
   brahmin-admin-gui [<catalog.json> <mod-directory>]
-  brahmin-admin-tui [<catalog.json> <mod-directory>]
   brahmin-admin --version
-  brahmin-admin tui [<catalog.json> <mod-directory>]
   brahmin-admin gui [<catalog.json> <mod-directory>]
   brahmin-admin extra-set <catalog.json> <mod-directory> [<relative-file> ...]
   brahmin-admin publish-extra <catalog.json> <mod-directory> <shared-drive-root>
@@ -66,7 +64,7 @@ const HELP: &str = "Usage:
                 [--url <https-url>] [--linux <build>] [--windows <build>]
   brahmin-admin app-unshare <catalog.json> <app-id>
 
-GUI and TUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
+GUI publishing uses Settings. For CLI publishing, set BRAHMIN_SHARE_URL
 to the full Proton Drive folder Viewer link, including the # fragment.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate password.
 Publishing prints every planned write first. Add --dry-run to stop there.
@@ -76,14 +74,13 @@ Before each publish, the outgoing public catalog is saved to the private
 archive. catalog-history lists saved catalogs and rollback republishes one.
 Set BRAHMIN_PRIVATE_DIR to change the private archive folder.
 
-In the GUI, choose Edit mod from the upload list. In the TUI, highlight
-a mod and press I or Enter. Save mod updates the private catalog.
+In the GUI, choose Edit mod from the upload list. Save mod updates the private catalog.
 
 Search Nexus Mods works without a key. To use a personal Nexus Mods key,
 export NEXUS_MODS_API_KEY before launching the publisher.
 Search in browser opens DuckDuckGo.
 
-Use Import profile (X in the TUI) to preview and apply a saved profile.
+Use Import profile to preview and apply a saved profile.
 On the CLI, --preset adds or updates a preset in saved load order.
 Import previews changes by default. Add --apply to save.
 Backup and restore use the authenticated Proton Drive CLI.
@@ -104,13 +101,15 @@ async fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
-    if (args.is_empty()
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "gui")]
+    let mut args = args;
+    #[cfg(feature = "gui")]
+    if args.is_empty()
         || (args.len() == 2
-            && !matches!(args[0].to_str(), Some("pack-manifest" | "pack-create-seed"))))
-        && let Some(interface) = default_interface()
+            && !matches!(args[0].to_str(), Some("pack-manifest" | "pack-create-seed")))
     {
-        args.insert(0, interface.into());
+        args.insert(0, "gui".into());
     }
     let Some((command, args)) = args.split_first() else {
         println!("{HELP}");
@@ -233,8 +232,8 @@ async fn run() -> Result<()> {
         }
         Some("--help" | "-h") => println!("{HELP}"),
         Some("--version" | "-V") => println!("brahmin-admin {}", env!("CARGO_PKG_VERSION")),
-        #[cfg(any(feature = "tui", feature = "gui"))]
-        Some(interface @ ("tui" | "gui")) => {
+        #[cfg(feature = "gui")]
+        Some("gui") => {
             let (catalog, mods): (PathBuf, PathBuf) = match args {
                 [] => (
                     "admin_catalog.json".into(),
@@ -243,13 +242,7 @@ async fn run() -> Result<()> {
                 [catalog, mods] => (catalog.into(), mods.into()),
                 _ => bail!("{HELP}"),
             };
-            match interface {
-                #[cfg(feature = "tui")]
-                "tui" => sharing::tui(&catalog, &mods)?,
-                #[cfg(feature = "gui")]
-                "gui" => sharing::gui(&catalog, &mods)?,
-                _ => bail!("this build does not include the {interface}"),
-            }
+            sharing::gui(&catalog, &mods)?;
         }
         Some("extra-set") => {
             let [catalog, mods, names @ ..] = args else {
@@ -499,25 +492,6 @@ fn drive_path(path: &str) -> Result<String> {
         "invalid Proton Drive path {path:?}"
     );
     Ok(path.to_lowercase())
-}
-
-fn default_interface() -> Option<&'static str> {
-    match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
-        (true, false) => Some("gui"),
-        (false, true) => Some("tui"),
-        (true, true) => match env::args_os()
-            .next()
-            .as_deref()
-            .map(Path::new)
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-        {
-            Some("brahmin-admin-gui") => Some("gui"),
-            Some("brahmin-admin-tui") => Some("tui"),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 fn app_change(options: &[OsString]) -> Result<apps::AppChange> {

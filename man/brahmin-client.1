@@ -1,17 +1,18 @@
-.TH BRAHMIN-CLIENT 1 "" "B for Brahmin 0.31.0" "User Commands"
+.TH BRAHMIN-CLIENT 1 "" "B for Brahmin 0.35.0" "User Commands"
 .SH NAME
-brahmin-client, brahmin-client-gui, brahmin-client-tui \- download Fallout 76 mods
+brahmin-client, brahmin-client-gui \- download Fallout 76 mods
 .SH SYNOPSIS
 .B brahmin-client-gui
-.RI [ OPTIONS ]
 .br
-.B brahmin-client-tui
+.B brahmin-client-gui catalog-gui
 .RI [ OPTIONS ]
 .br
 .B brahmin-client
 .I pack-help
 .SH START HERE
-Use Downloader when someone gives you a Proton Drive Viewer link and you want to pick individual mods.
+Run
+.B "brahmin-client-gui catalog-gui"
+to pick individual mods from a Proton Drive Viewer link.
 If someone sends you
 .BR brahmin-pack-installer.exe ,
 open that file on Windows and choose
@@ -25,28 +26,26 @@ You can view the list without a Proton account.
 Open
 .B Settings
 and paste the link.
-In the terminal, press S.
 Enter a separate password only if the publisher gave you one.
 .IP 3.
 Use the mod folder the app found or choose where it should save the mods.
 You can leave the folder blank while browsing.
 .IP 4.
 Choose a mod and select
-.BR "Download selected mod" .
-In the terminal, press Enter.
+.BR "Install or update selected mod" .
 Choose
 .B "Refresh catalog"
 to check for new versions.
 .SH HELP AND TROUBLESHOOTING
 Open
 .B Help
-in the desktop app or press H in the terminal.
+for a walkthrough.
 Open
 .B Error log
-or press L in the terminal if something fails.
+if something fails.
 If you only want to read the pack install steps, run
 .BR "brahmin-client pack-help" .
-The same command works with the installed desktop and terminal program names.
+The installed brahmin-client-gui also accepts pack-help.
 .SH OPTIONS
 .TP
 .BI "\-\-mods-dir " FOLDER

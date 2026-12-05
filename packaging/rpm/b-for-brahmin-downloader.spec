@@ -1,5 +1,5 @@
 Name:           b-for-brahmin-downloader
-Version:        0.31.0
+Version:        0.35.0
 Release:        1%{?dist}
 Summary:        Download and share Fallout 76 mods and mod packs
 License:        MIT
@@ -30,8 +30,7 @@ Recommends:     libXrandr
 B for Brahmin Downloader installs mods and mod packs that a friend shared
 through a Proton Drive Viewer link, checking every file before it replaces
 anything. B for Brahmin Publisher, for the person sharing, publishes mods and
-packs and needs the proton-drive command-line tool. Both come as a desktop
-and a terminal program.
+packs and needs the proton-drive command-line tool. Both provide a desktop interface and command-line subcommands.
 
 %prep
 %autosetup
@@ -49,9 +48,7 @@ cargo test --workspace --frozen
 %license LICENSE
 %doc README.md
 %{_bindir}/brahmin-admin-gui
-%{_bindir}/brahmin-admin-tui
 %{_bindir}/brahmin-client-gui
-%{_bindir}/brahmin-client-tui
 %{_datadir}/applications/brahmin-admin-gui.desktop
 %{_datadir}/applications/brahmin-client-gui.desktop
 %{_datadir}/icons/hicolor/*/apps/brahmin-admin-gui.png

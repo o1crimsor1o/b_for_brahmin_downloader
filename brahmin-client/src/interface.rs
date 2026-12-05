@@ -25,10 +25,6 @@ use crate::{
 mod gui;
 #[cfg(feature = "gui")]
 pub use gui::run as gui;
-#[cfg(feature = "tui")]
-mod tui;
-#[cfg(feature = "tui")]
-pub use tui::run as tui;
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -37,7 +33,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Open a shared list",
-        "Downloader opens the default catalog automatically. To browse another share, open Settings (S in the terminal), paste its full Proton Drive Viewer link including the part after #, and choose Apply. Enter a password only if the publisher gave you one separately.",
+        "Downloader opens the default catalog automatically. To browse another share, open Settings, paste its full Proton Drive Viewer link including the part after #, and choose Apply. Enter a password only if the publisher gave you one separately.",
     ),
     (
         "Choose where mods are saved",
@@ -45,27 +41,27 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Find and download a mod",
-        "Choose a preset, which is a list the publisher put together. Use Left or Right in the terminal to change presets. Pick a mod, check what it needs to work, then choose Install or update selected mod (Enter). The Downloader checks the files before saving them.",
+        "Choose a preset, which is a list the publisher put together. Pick a mod, check what it needs to work, then choose Install or update selected mod. The Downloader checks the files before saving them.",
     ),
     (
         "Download several mods",
-        "Use Add to queue (Space) to pick one mod, or Queue missing and outdated (A) for the whole preset. Choose Download queue (D) to start. A failed mod stays in the queue and the next one starts. The queue is remembered after you close the app. Empty queue (E) clears it.",
+        "Use Add to queue to pick one mod, or Queue missing and outdated for the whole preset. Choose Download queue to start. A failed mod stays in the queue and the next one starts. The queue is remembered after you close the app. Empty queue clears it.",
     ),
     (
         "Save another Brahmin app",
-        "Open Apps (Tab in the terminal), pick an app and choose Download selected app (Enter). The app is saved in the folder shown above the list. On Windows, close that app before saving its update.",
+        "Open Apps, pick an app and choose Download selected app. The app is saved in the folder shown above the list. On Windows, close that app before saving its update.",
     ),
     (
         "Update or remove a mod",
-        "Refresh catalog (R) checks for changes. Download a mod marked Update available to replace the old version. Uninstall selected mod (U) removes a mod. Remove unpublished mods (X) removes mods that the publisher took off the list. Files you edited and files another installed mod still needs are kept.",
+        "Refresh catalog checks for changes. Download a mod marked Update available to replace the old version. Uninstall selected mod removes a mod. Remove unpublished mods removes mods that the publisher took off the list. Files you edited and files another installed mod still needs are kept.",
     ),
     (
         "Cancel or free up space",
-        "Cancel download (C) stops the current download or queue. Files that finished and passed the check can be reused next time. Clear kept downloads (K) frees space when those files are no longer needed to finish an interrupted install.",
+        "Cancel download stops the current download or queue. Files that finished and passed the check can be reused next time. Clear kept downloads frees space when those files are no longer needed to finish an interrupted install.",
     ),
     (
         "If something goes wrong",
-        "Open Error log (L) to see what failed. If the list won't load, check the link and any separate password. The Downloader can show the last list it loaded if Proton Drive is temporarily unavailable.",
+        "Open Error log to see what failed. If the list won't load, check the link and any separate password. The Downloader can show the last list it loaded if Proton Drive is temporarily unavailable.",
     ),
 ];
 
@@ -546,14 +542,6 @@ impl Browser {
         if self.busy() {
             self.progress = Some(progress);
         }
-    }
-
-    #[cfg(feature = "tui")]
-    fn switch_tab(&mut self) {
-        self.tab = match self.tab {
-            Tab::Mods => Tab::Apps,
-            Tab::Apps => Tab::Mods,
-        };
     }
 
     fn install_state(&self, entry: &Mod) -> InstallState {

@@ -1,4 +1,4 @@
-# make                build the Linux GUI and TUI variants (make linux)
+# make                build the Linux GUI apps (make linux)
 # make install        install them, with their desktop entries, icons and man pages, under PREFIX
 # make windows        cross-compile the Windows client
 # make deb / rpm / aur  build a Debian, Fedora or Arch package of the committed HEAD into dist/
@@ -24,14 +24,11 @@ WINDOWS_CARGO ?= $(CARGO) xwin
 
 LINUX_PACKAGES = -p brahmin-admin -p brahmin-client
 
-.PHONY: all linux linux-tui linux-gui linux-admin linux-client install deb rpm aur windows windows-client windows-gui windows-tui windows-pack-installer
+.PHONY: all linux linux-gui linux-admin linux-client install deb rpm aur windows windows-client windows-gui windows-pack-installer
 
 all: linux windows
 
-linux: linux-tui linux-gui
-
-linux-tui:
-	$(CARGO) build --locked --release $(LINUX_PACKAGES) --no-default-features --features tui --target-dir "$(TARGET_DIR)/linux-tui" $(CARGO_ARGS)
+linux: linux-gui
 
 linux-gui:
 	$(CARGO) build --locked --release $(LINUX_PACKAGES) --no-default-features --features gui --target-dir "$(TARGET_DIR)/linux-gui" $(CARGO_ARGS)
@@ -49,16 +46,12 @@ linux-client:
 install: linux
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)"
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-gui"
-	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-tui"
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-gui"
-	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-tui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-tui"
 	$(INSTALL) -d "$(DESTDIR)$(MANDIR)/man1"
 	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin.1"
 	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin-gui.1"
-	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin-tui.1"
 	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client.1"
 	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client-gui.1"
-	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client-tui.1"
 	for app in $(GUI_APPS); do \
 		$(INSTALL) -D -m 0644 "share/applications/$$app.desktop" "$(DESTDIR)$(APPDIR)/$$app.desktop" || exit 1; \
 		for size in $(ICON_SIZES); do \
@@ -68,15 +61,11 @@ install: linux
 
 windows: windows-client
 
-windows-client: windows-gui windows-tui
+windows-client: windows-gui
 
 windows-gui:
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)"
 	cp "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client-gui.exe"
-
-windows-tui:
-	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features tui --target-dir "$(TARGET_DIR)/windows-tui"
-	cp "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-tui/$(WINDOWS_TARGET)/release/brahmin-client-tui.exe"
 
 windows-pack-installer:
 	@if [ -n "$${BRAHMIN_INSTALLER_PACK_ID}$${BRAHMIN_INSTALLER_PUBLIC_KEY}$${BRAHMIN_INSTALLER_VIEWER_LINK}" ]; then \

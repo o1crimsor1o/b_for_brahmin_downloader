@@ -2,7 +2,7 @@ mod apps;
 mod cache;
 mod download;
 mod help;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 mod interface;
 mod pack_check;
 mod pack_config;
@@ -30,9 +30,8 @@ use brahmin_core::{
 const HELP: &str = "Usage:
   brahmin-client-gui
   brahmin-pack-installer
-  brahmin-client-tui [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client gui
-  brahmin-client tui [--mods-dir <directory>] [--apps-dir <directory>]
+  brahmin-client catalog-gui [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client list [--mods-dir <directory>] [--apps-dir <directory>]
   brahmin-client download <mod-id> [--mods-dir <directory>]
   brahmin-client app <app-id> [--apps-dir <directory>]
@@ -228,32 +227,19 @@ async fn run() -> Result<()> {
         );
     }
     #[cfg(feature = "gui")]
-    if matches!(args.as_slice(), [command] if command == "gui")
-        || (args.is_empty() && default_interface() == Some("gui"))
-    {
+    if matches!(args.as_slice(), [command] if command == "gui") || args.is_empty() {
         return open_desktop_pack();
     }
     let apps_dir = take_flag(&mut args, "--apps-dir")?;
-    if (args.is_empty() || args.first().is_some_and(|flag| flag == "--mods-dir"))
-        && default_interface() == Some("tui")
-    {
-        args.insert(0, "tui".into());
-    }
-    #[cfg(any(feature = "gui", feature = "tui"))]
-    if let Some(command @ ("catalog-gui" | "tui")) = args.first().and_then(|arg| arg.to_str()) {
+    #[cfg(feature = "gui")]
+    if args.first().is_some_and(|command| command == "catalog-gui") {
         let root = match &args[1..] {
             [] => detect_mod_directory()?,
             [flag, directory] if flag == "--mods-dir" => Some(PathBuf::from(directory)),
             _ => bail!("{HELP}"),
         };
         let apps_dir = apps_dir.or_else(default_apps_directory);
-        return match command {
-            #[cfg(feature = "gui")]
-            "catalog-gui" => interface::gui(root, apps_dir),
-            #[cfg(feature = "tui")]
-            "tui" => interface::tui(root, apps_dir),
-            _ => bail!("this build does not include the {command}"),
-        };
+        return interface::gui(root, apps_dir);
     }
     if args.first().is_some_and(|command| command == "clear-kept") {
         let root = match &args[1..] {
@@ -482,24 +468,5 @@ fn open_desktop_pack() -> Result<()> {
         }
         (None, None, None) => pack_gui::run_desktop(pack_desktop_data()?),
         _ => bail!("The installer build must include all three pack setup values."),
-    }
-}
-
-fn default_interface() -> Option<&'static str> {
-    match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
-        (true, false) => Some("gui"),
-        (false, true) => Some("tui"),
-        (true, true) => match env::args_os()
-            .next()
-            .as_deref()
-            .map(Path::new)
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-        {
-            Some("brahmin-client-gui") => Some("gui"),
-            Some("brahmin-client-tui") => Some("tui"),
-            _ => Some("gui"),
-        },
-        _ => None,
     }
 }

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(feature = "tui", feature = "gui", all(test, unix)))]
+#[cfg(any(feature = "gui", all(test, unix)))]
 use std::fs;
 
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,7 @@ pub fn selected_sources(catalog: &AdminCatalog) -> BTreeSet<String> {
         .collect()
 }
 
-#[cfg(any(feature = "tui", feature = "gui", all(test, unix)))]
+#[cfg(any(feature = "gui", all(test, unix)))]
 pub fn browse(root: &Path) -> Result<Vec<String>> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];

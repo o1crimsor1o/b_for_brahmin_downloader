@@ -5,7 +5,7 @@ use brahmin_core::manifest::MANIFEST_FILENAME;
 
 use crate::{plan, store};
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 use {
     crate::extra,
     brahmin_core::{
@@ -15,7 +15,7 @@ use {
     std::collections::{BTreeMap, BTreeSet},
 };
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn validation(catalog: &AdminCatalog) -> Result<()> {
     validate_destinations(
         catalog
@@ -32,14 +32,14 @@ pub fn validation(catalog: &AdminCatalog) -> Result<()> {
     )
 }
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 #[derive(Clone)]
 pub struct UploadMod {
     pub shared: bool,
     pub files: BTreeMap<String, bool>,
 }
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 impl From<&CatalogMod> for UploadMod {
     fn from(entry: &CatalogMod) -> Self {
         Self {
@@ -53,7 +53,7 @@ impl From<&CatalogMod> for UploadMod {
     }
 }
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn save(
     catalog_path: &Path,
     root: &Path,
@@ -81,7 +81,7 @@ pub fn save(
     Ok(catalog)
 }
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 pub struct ModEdit<'a> {
     pub existing_id: Option<&'a str>,
     pub name: &'a str,
@@ -90,7 +90,7 @@ pub struct ModEdit<'a> {
     pub files: &'a BTreeSet<String>,
 }
 
-#[cfg(any(feature = "tui", feature = "gui", test))]
+#[cfg(any(feature = "gui", test))]
 pub fn save_mod(catalog_path: &Path, root: &Path, edit: ModEdit<'_>) -> Result<AdminCatalog> {
     let name = edit.name.trim();
     let version = edit.version.trim();

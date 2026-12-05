@@ -19,7 +19,7 @@ use crate::{drive::CliBackend, drive_path, extra, history, plan, snapshot::Verif
 
 /// Every public write a publish will make, computed without writing anything.
 pub struct PublishPlan {
-    #[cfg(any(feature = "gui", feature = "tui"))]
+    #[cfg(feature = "gui")]
     catalog: AdminCatalog,
     destination: String,
     share_url: String,
@@ -47,7 +47,7 @@ struct PlannedUpload {
     file: ManifestFile,
 }
 
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 impl PublishPlan {
     pub fn catalog(&self) -> &AdminCatalog {
         &self.catalog
@@ -223,7 +223,7 @@ async fn plan_presets(
         &[],
     );
     Ok(PublishPlan {
-        #[cfg(any(feature = "gui", feature = "tui"))]
+        #[cfg(feature = "gui")]
         catalog,
         destination: destination.to_owned(),
         share_url: link.to_owned(),
@@ -342,7 +342,7 @@ async fn plan_files(
     }
     let lines = summarize(destination, previous, &manifest, &uploads, &verify, &extras);
     Ok(PublishPlan {
-        #[cfg(any(feature = "gui", feature = "tui"))]
+        #[cfg(feature = "gui")]
         catalog,
         destination: destination.to_owned(),
         share_url: share_url.to_owned(),
@@ -367,8 +367,7 @@ fn app_files(manifest: &Manifest) -> impl Iterator<Item = (&str, &ManifestFile)>
 
 async fn plan_rollback(
     backend: &impl ProtonBackend,
-    #[cfg_attr(not(any(feature = "gui", feature = "tui")), allow(unused_variables))]
-    catalog: AdminCatalog,
+    #[cfg_attr(not(feature = "gui"), allow(unused_variables))] catalog: AdminCatalog,
     destination: &str,
     share_url: &str,
     saved_name: &str,
@@ -416,7 +415,7 @@ async fn plan_rollback(
         &[],
     ));
     Ok(PublishPlan {
-        #[cfg(any(feature = "gui", feature = "tui"))]
+        #[cfg(feature = "gui")]
         catalog,
         destination: destination.to_owned(),
         share_url: share_url.to_owned(),
@@ -728,7 +727,7 @@ async fn write_public_manifest(
     Ok(())
 }
 
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 pub(crate) async fn read_public_manifest(
     backend: &impl ProtonBackend,
     url: &str,
@@ -859,7 +858,7 @@ async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) 
 
 pub fn cli_share_access() -> Result<ShareAccess> {
     let access = ShareAccess::from_env();
-    access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI or TUI.")?;
+    access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI.")?;
     Ok(access)
 }
 
@@ -1457,7 +1456,7 @@ mod tests {
         assert_eq!(restored.mods, first.mods);
         assert_eq!(restored.last_updated, "2026-12-01T03:00:00Z");
 
-        #[cfg(any(feature = "gui", feature = "tui"))]
+        #[cfg(feature = "gui")]
         {
             let access = ShareAccess {
                 link: "viewer".into(),

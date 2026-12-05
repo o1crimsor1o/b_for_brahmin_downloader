@@ -1,5 +1,3 @@
-#[cfg(feature = "tui")]
-use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -14,17 +12,8 @@ use brahmin_core::{
     presentation::{self, ErrorLog, Herd, Screen, SettingsForm},
     share_settings::ShareAccess,
 };
-#[cfg(feature = "tui")]
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 #[cfg(feature = "gui")]
 use eframe::egui;
-#[cfg(feature = "tui")]
-use ratatui::{
-    Frame,
-    layout::{Constraint, Layout},
-    style::Style,
-    widgets::{List, ListState, Paragraph, Wrap},
-};
 
 use crate::{
     backup, extra, history, nexus_search, presets, profile_import, publish, remote, selection,
@@ -41,40 +30,40 @@ const HELP: &[(&str, &str)] = &[
         "In Proton Drive, open sharing for the folder that will hold your downloads. Give anyone with the link Viewer access and copy the whole link, including the part after #.",
     ),
     (
-        "Fill in Settings (S in the terminal)",
-        "Paste that link into the Proton Drive Viewer link field. Leave Share password blank unless you added a separate password in Proton Drive. Public Drive folder is the path to the same folder in your account, for example /my-files/Fallout76_Public. Choose Apply (Enter). Changes stay in this session.",
+        "Fill in Settings",
+        "Paste that link into the Proton Drive Viewer link field. Leave Share password blank unless you added a separate password in Proton Drive. Public Drive folder is the path to the same folder in your account, for example /my-files/Fallout76_Public. Choose Apply. Changes stay in this session.",
     ),
     (
         "Sign in to upload",
-        "In a separate terminal, run proton-drive auth login. Then choose Check Proton Drive (C) from the upload list to verify account access and the Viewer link.",
+        "In a separate terminal, run proton-drive auth login. Then choose Check Proton Drive from the upload list to verify account access and the Viewer link.",
     ),
     (
         "Decide what to publish",
-        "Use Add mod (A) to enter the name, version, Nexus Mods URL, and files. In Select upload files (E), expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Standalone files are shared separately.",
+        "Use Add mod to enter the name, version, Nexus Mods URL, and files. In Select upload files, expand a mod to select individual files, or turn the parent on or off to apply that choice to every file. Standalone files are shared separately.",
     ),
     (
         "Edit a mod from the upload list",
-        "Choose Edit mod next to the mod. In the terminal, highlight it with Up or Down and press I or Enter. Change its name, version, Nexus Mods URL, or files, then choose Save mod. The mod keeps its ID and preset memberships. Use Upload & publish to send the changes live.",
+        "Choose Edit mod next to the mod. Change its name, version, Nexus Mods URL, or files, then choose Save mod. The mod keeps its ID and preset memberships. Use Upload & publish to send the changes live.",
     ),
     (
         "Find a Nexus Mods link",
-        "Enter a mod name, then choose Search Nexus Mods (S in the terminal). Choose Use link only or Use Nexus details to fill the name, listed version and URL. In the TUI, press M to switch modes and 1–6 to select. Confirm the version matches your local files before saving.",
+        "Enter a mod name, then choose Search Nexus Mods. Choose Use link only or Use Nexus details to fill the name, listed version and URL. Confirm the version matches your local files before saving.",
     ),
     (
         "Search options",
-        "The app searches Nexus Mods directly and shows up to six results without a key. To use a personal Nexus Mods key, set NEXUS_MODS_API_KEY in your private launch environment. Search in browser (W in the terminal) opens DuckDuckGo.",
+        "The app searches Nexus Mods directly and shows up to six results without a key. To use a personal Nexus Mods key, set NEXUS_MODS_API_KEY in your private launch environment. Search in browser opens DuckDuckGo.",
     ),
     (
         "Import a saved profile",
-        "In Manager, export the saved profile for Publisher. In Publisher, choose Mod catalog → Import saved profile (X in the terminal), enter the path to the JSON file Manager saved, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
+        "In Manager, export the saved profile for Publisher. In Publisher, choose Mod catalog → Import saved profile, enter the path to the JSON file Manager saved, and preview. Check the preset order and resolve any missing files or matches. Apply import saves the private catalog. Upload & publish updates the public catalog.",
     ),
     (
         "Manage downloader presets",
-        "Open Presets (P) to add a preset, rename it, select its mods, or queue deletion. Mods appear in the order you select them. Review pending changes to undo a preset edit. Deleting a preset removes the group and keeps its mods and files.",
+        "Open Presets to add a preset, rename it, select its mods, or queue deletion. Mods appear in the order you select them. Review pending changes to undo a preset edit. Deleting a preset removes the group and keeps its mods and files.",
     ),
     (
         "Preview or publish",
-        "Save local JSON (G) writes fallout76_mods_versions.json beside the private catalog. Use Upload & publish (U), then Preview presets only (Y) to change the JSON on an existing share. To publish mod files as well, choose Preview files and presets (A). Review the Publish preview and choose Publish these changes (Y). Downloaders can refresh to see the update.",
+        "Save local JSON writes fallout76_mods_versions.json beside the private catalog. Use Upload & publish, then Preview presets only to change the JSON on an existing share. To publish mod files as well, choose Preview files and presets. Review the Publish preview and choose Publish these changes. Downloaders can refresh to see the update.",
     ),
     (
         "Update or remove a mod",
@@ -82,7 +71,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Roll back",
-        "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back (B) to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
+        "Before each publish, the outgoing public catalog is saved to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). Choose Roll back to list saved catalogs, preview one, and publish it again. Rolling back needs every file that catalog uses to still be on Drive. The private catalog is not changed.",
     ),
     (
         "Publish B for Brahmin apps",
@@ -90,11 +79,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Back up and restore the private catalog",
-        "Back up catalog (K in the TUI) uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Download catalog backup (O) saves a separate admin_catalog.restored-<time>.json file beside the open catalog. Open the publisher with that file to use it.",
+        "Back up catalog uploads the saved private catalog to the private archive (BRAHMIN_PRIVATE_DIR, default /my-files/Fallout76_Private_Archive). It checks that the folder is not shared first. Pending preset changes are not saved yet, so publish or discard them first. Download catalog backup saves a separate admin_catalog.restored-<time>.json file beside the open catalog. Open the publisher with that file to use it.",
     ),
     (
         "Inspect the public share",
-        "View remote files (R) pairs files on Drive with the published JSON and flags files missing from either side. Use Move to Trash (Del or D in the TUI) to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash (T) clears mod and app files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote files (R) to recheck the share.",
+        "View remote files pairs files on Drive with the published JSON and flags files missing from either side. Use Move to Trash to move the selected remote file to Proton Drive Trash. Move unreferenced files to Trash clears mod and app files the catalog no longer uses. The confirmation explains any effect on the catalog. Use Refresh remote files to recheck the share.",
     ),
 ];
 
@@ -108,21 +97,11 @@ struct Sharing {
     presets: presets::Editor,
     profile_path: String,
     profile_preview: Option<profile_import::Proposal>,
-    #[cfg(feature = "tui")]
-    profile_scroll: u16,
     publish_preview: Option<publish::PublishPlan>,
-    #[cfg(feature = "tui")]
-    publish_scroll: u16,
     remote: Option<remote::Inventory>,
     trash_target: Option<remote::TrashTarget>,
     bulk_trash: Option<Vec<remote::TrashTarget>>,
     saved_catalogs: Vec<String>,
-    #[cfg(feature = "tui")]
-    saved_selection: ListState,
-    #[cfg(feature = "tui")]
-    remote_selection: ListState,
-    #[cfg(feature = "tui")]
-    upload_selection: ListState,
     drive: String,
     access: ShareAccess,
     errors: ErrorLog,
@@ -179,21 +158,7 @@ struct Picker {
     version: String,
     nexus_url: String,
     nexus_hits: Vec<nexus_search::Hit>,
-    #[cfg(feature = "tui")]
-    use_nexus_details: bool,
-    #[cfg(feature = "tui")]
-    field: Option<ModField>,
     status: String,
-    #[cfg(feature = "tui")]
-    terminal_list: ListState,
-}
-
-#[cfg(feature = "tui")]
-#[derive(Clone, Copy)]
-enum ModField {
-    Name,
-    Version,
-    NexusUrl,
 }
 
 impl Choice {
@@ -202,14 +167,6 @@ impl Choice {
             Self::Mod { name, .. } => name,
             Self::ModFile { path, .. } | Self::File(path) => path,
             Self::Standalone => "Standalone files",
-        }
-    }
-
-    #[cfg(feature = "tui")]
-    fn mod_id(&self) -> Option<&str> {
-        match self {
-            Self::Mod { id, .. } | Self::ModFile { id, .. } => Some(id),
-            _ => None,
         }
     }
 }
@@ -307,37 +264,6 @@ impl Picker {
         self.rebuild(catalog);
     }
 
-    #[cfg(feature = "tui")]
-    fn navigate_tree(&mut self, open: bool, catalog: &AdminCatalog) {
-        match self.rows.get(self.cursor) {
-            Some(Choice::Mod { id, .. }) if self.expanded.contains(id) != open => {
-                self.expand(self.cursor, catalog);
-            }
-            Some(Choice::Standalone) if self.standalone_open != open => {
-                self.expand(self.cursor, catalog);
-            }
-            Some(Choice::ModFile { id, .. }) if !open => {
-                if let Some(parent) = self
-                    .rows
-                    .iter()
-                    .position(|row| matches!(row, Choice::Mod { id: parent, .. } if parent == id))
-                {
-                    self.expand(parent, catalog);
-                }
-            }
-            Some(Choice::File(_)) if !open => {
-                if let Some(parent) = self
-                    .rows
-                    .iter()
-                    .position(|row| matches!(row, Choice::Standalone))
-                {
-                    self.expand(parent, catalog);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn toggle(&mut self, index: usize, catalog: &AdminCatalog) {
         if let Some(choice) = self.rows.get(index) {
             self.cursor = index;
@@ -390,21 +316,11 @@ impl Sharing {
             presets: presets::Editor::default(),
             profile_path: String::new(),
             profile_preview: None,
-            #[cfg(feature = "tui")]
-            profile_scroll: 0,
             publish_preview: None,
-            #[cfg(feature = "tui")]
-            publish_scroll: 0,
             remote: None,
             trash_target: None,
             bulk_trash: None,
             saved_catalogs: Vec::new(),
-            #[cfg(feature = "tui")]
-            saved_selection: ListState::default(),
-            #[cfg(feature = "tui")]
-            remote_selection: ListState::default(),
-            #[cfg(feature = "tui")]
-            upload_selection: ListState::default(),
             access: ShareAccess::for_interactive_settings(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
@@ -491,13 +407,7 @@ impl Sharing {
             version,
             nexus_url,
             nexus_hits: Vec::new(),
-            #[cfg(feature = "tui")]
-            use_nexus_details: false,
-            #[cfg(feature = "tui")]
-            field: None,
             status,
-            #[cfg(feature = "tui")]
-            terminal_list: ListState::default(),
         };
         if picker.is_mod() {
             picker.rows = picker.local.iter().cloned().map(Choice::File).collect();
@@ -597,10 +507,6 @@ impl Sharing {
         }
         let name = name.to_owned();
         picker.nexus_hits.clear();
-        #[cfg(feature = "tui")]
-        {
-            picker.use_nexus_details = false;
-        }
         picker.status = "Searching for Fallout 76 mods…".into();
         self.start(
             "Search Nexus Mods",
@@ -700,10 +606,6 @@ impl Sharing {
     fn open_profile_import(&mut self) {
         self.profile_preview = None;
         self.status.clear();
-        #[cfg(feature = "tui")]
-        {
-            self.profile_scroll = 0;
-        }
         self.view = View::ProfileImport;
     }
 
@@ -711,10 +613,6 @@ impl Sharing {
         if self.profile_path.trim().is_empty() {
             self.status = "Enter the path to the profile JSON file saved by Manager.".into();
             return;
-        }
-        #[cfg(feature = "tui")]
-        {
-            self.profile_scroll = 0;
         }
         self.profile_preview = match profile_import::Proposal::read(
             &self.catalog,
@@ -896,10 +794,6 @@ impl Sharing {
             self.errors
                 .record("Read remote catalog", &error, &self.access);
         }
-        #[cfg(feature = "tui")]
-        self.remote_selection
-            .select((!inventory.rows.is_empty()).then_some(0));
-        self.remote = Some(inventory);
     }
 
     fn can_publish_presets(&self) -> bool {
@@ -1121,19 +1015,11 @@ impl Sharing {
                 } else {
                     format!("{} saved catalogs. Choose one to preview.", names.len())
                 };
-                #[cfg(feature = "tui")]
-                self.saved_selection
-                    .select((!names.is_empty()).then_some(0));
-                self.saved_catalogs = names;
                 self.view = View::Rollback;
                 status
             }
             Ok(Ok(TaskOutput::PublishPreview(plan))) => {
                 self.publish_preview = Some(*plan);
-                #[cfg(feature = "tui")]
-                {
-                    self.publish_scroll = 0;
-                }
                 self.view = View::PublishPreview;
                 "Review the publish preview. Nothing has been written yet.".into()
             }
@@ -1207,774 +1093,12 @@ fn publisher_runtime() -> Result<tokio::runtime::Runtime> {
         .context("starting publisher runtime")
 }
 
-#[cfg(feature = "tui")]
-pub fn tui(catalog: &Path, mods_root: &Path) -> Result<()> {
-    let mut app = Sharing::open(catalog, mods_root)?;
-    let mut upload_confirmed = false;
-    let mut screen = if app.access.link.is_empty() {
-        app.settings()
-    } else {
-        Screen::Main
-    };
-    let herd = Herd::new();
-    ratatui::run(|terminal| -> Result<()> {
-        let _paste = presentation::BracketedPaste::enable()?;
-        loop {
-            app.poll();
-            terminal.draw(|frame| draw(frame, &mut app, upload_confirmed, &mut screen, &herd))?;
-            if !event::poll(Duration::from_millis(100))? {
-                continue;
-            }
-            let event = event::read()?;
-            if matches!(screen, Screen::Main) && app.view == View::PublishPreview {
-                if let Event::Key(key) = &event
-                    && key.kind == KeyEventKind::Press
-                {
-                    if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-                        if app.task.is_none() {
-                            app.publish_previewed();
-                        }
-                    } else if presentation::document_key(&mut app.publish_scroll, key.code, 'n') {
-                        app.cancel_publish_preview();
-                    }
-                }
-                continue;
-            }
-            if matches!(screen, Screen::Main) && app.view == View::ProfileImport {
-                match (&app.profile_preview, &event) {
-                    (None, Event::Key(key))
-                        if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc =>
-                    {
-                        app.view = View::Upload;
-                    }
-                    (None, Event::Key(key))
-                        if key.kind == KeyEventKind::Press && key.code == KeyCode::Enter =>
-                    {
-                        app.preview_profile();
-                    }
-                    (None, _) => presentation::edit_text(&mut app.profile_path, event),
-                    (Some(preview), Event::Key(key)) if key.kind == KeyEventKind::Press => {
-                        if key.code == KeyCode::Enter && preview.can_apply() {
-                            app.apply_profile();
-                        } else if presentation::document_key(&mut app.profile_scroll, key.code, 'e')
-                        {
-                            app.profile_preview = None;
-                            app.profile_scroll = 0;
-                            app.status.clear();
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            if let Event::Key(key) = &event
-                && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
-            {
-                app.errors.scroll(key.code == KeyCode::PageDown);
-                continue;
-            }
-            if let Screen::Settings(form) = &mut screen {
-                if matches!(&event, Event::Key(key) if key.code == KeyCode::Esc)
-                    || (form.input(event) && app.apply_settings(form))
-                {
-                    screen = Screen::Main;
-                }
-                continue;
-            }
-            if matches!(screen, Screen::Main) && app.view == View::Presets {
-                match app.presets.input(event, &app.state) {
-                    Ok(true) => app.view = View::Upload,
-                    Ok(false) => {}
-                    Err(error) => {
-                        app.status = app.errors.record("Edit preset", &error, &app.access)
-                    }
-                }
-                continue;
-            }
-            if let Some(picker) = &mut app.picker
-                && let Some(field) = picker.field
-            {
-                if matches!(&event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Enter))
-                {
-                    picker.field = None;
-                } else {
-                    let target = match field {
-                        ModField::Name => &mut picker.name,
-                        ModField::Version => &mut picker.version,
-                        ModField::NexusUrl => &mut picker.nexus_url,
-                    };
-                    presentation::edit_text(target, event);
-                }
-                continue;
-            }
-            let Event::Key(key) = event else {
-                continue;
-            };
-            if key.kind != KeyEventKind::Press || app.task.is_some() {
-                continue;
-            }
-            if let Screen::Help(scroll) = &mut screen {
-                if presentation::document_key(scroll, key.code, 'h') {
-                    screen = Screen::Main;
-                }
-            } else if matches!(screen, Screen::Errors) {
-                match key.code {
-                    KeyCode::Up => app.errors.scroll(false),
-                    KeyCode::Down => app.errors.scroll(true),
-                    KeyCode::Esc | KeyCode::Char('l' | 'L') => screen = Screen::Main,
-                    _ => {}
-                }
-            } else if let Screen::About(scroll) = &mut screen {
-                if presentation::document_key(scroll, key.code, 'v') {
-                    screen = Screen::Main;
-                }
-            } else if app.view == View::Rollback {
-                let count = app.saved_catalogs.len();
-                let index = app.saved_selection.selected().unwrap_or(0);
-                match key.code {
-                    KeyCode::Esc => app.view = View::Upload,
-                    KeyCode::Up if count > 0 => {
-                        app.saved_selection.select(Some(index.saturating_sub(1)))
-                    }
-                    KeyCode::Down if count > 0 => {
-                        app.saved_selection.select(Some((index + 1).min(count - 1)))
-                    }
-                    KeyCode::Enter => {
-                        if let Some(name) = app.saved_catalogs.get(index).cloned() {
-                            app.preview_rollback(name);
-                        }
-                    }
-                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
-                    _ => {}
-                }
-            } else if app.view == View::Remote {
-                if app.bulk_trash.is_some() {
-                    match key.code {
-                        KeyCode::Char('y' | 'Y') => app.trash_unreferenced(),
-                        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.bulk_trash = None,
-                        _ => {}
-                    }
-                    continue;
-                }
-                if app.trash_target.is_some() {
-                    match key.code {
-                        KeyCode::Char('y' | 'Y') => app.trash_remote(),
-                        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.trash_target = None,
-                        _ => {}
-                    }
-                    continue;
-                }
-                let count = app
-                    .remote
-                    .as_ref()
-                    .map_or(0, |inventory| inventory.rows.len());
-                let index = app.remote_selection.selected().unwrap_or(0);
-                match key.code {
-                    KeyCode::Esc => app.view = View::Upload,
-                    KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
-                    KeyCode::Up if count > 0 => {
-                        app.remote_selection.select(Some(index.saturating_sub(1)))
-                    }
-                    KeyCode::Down if count > 0 => app
-                        .remote_selection
-                        .select(Some((index + 1).min(count - 1))),
-                    KeyCode::Char('t' | 'T') => app.request_bulk_trash(),
-                    KeyCode::Delete | KeyCode::Char('d' | 'D') => {
-                        app.trash_target = app
-                            .remote
-                            .as_ref()
-                            .and_then(|inventory| inventory.rows.get(index))
-                            .and_then(|row| row.target.clone());
-                    }
-                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
-                    _ => {}
-                }
-            } else if let Some(picker) = &mut app.picker {
-                if !picker.nexus_hits.is_empty() {
-                    match key.code {
-                        KeyCode::Esc => picker.nexus_hits.clear(),
-                        KeyCode::Char('m' | 'M') => {
-                            picker.use_nexus_details = !picker.use_nexus_details
-                        }
-                        KeyCode::Char(number @ '1'..='6') => {
-                            picker.use_nexus_result(
-                                (number as u8 - b'1') as usize,
-                                picker.use_nexus_details,
-                            );
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-                match key.code {
-                    KeyCode::Esc => app.cancel_picker(),
-                    KeyCode::Char('a' | 'A') => app.save(),
-                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
-                    KeyCode::Char('t' | 'T') if picker.is_mod() => picker.select_all_files(),
-                    KeyCode::Char('d' | 'D') if picker.is_mod() => picker.files.clear(),
-                    KeyCode::Char('n' | 'N') if picker.is_mod() => {
-                        picker.field = Some(ModField::Name)
-                    }
-                    KeyCode::Char('m' | 'M') if picker.is_mod() => {
-                        picker.field = Some(ModField::Version)
-                    }
-                    KeyCode::Char('s' | 'S') if picker.is_mod() => app.search_nexus(false),
-                    KeyCode::Char('w' | 'W') if picker.is_mod() => app.search_nexus(true),
-                    KeyCode::Char('k' | 'K') if picker.is_mod() => {
-                        picker.field = Some(ModField::NexusUrl)
-                    }
-                    KeyCode::Char('i' | 'I') if !picker.is_mod() => {
-                        if let Some(id) = picker
-                            .rows
-                            .get(picker.cursor)
-                            .and_then(Choice::mod_id)
-                            .map(str::to_owned)
-                        {
-                            app.show_picker(PickerMode::Edit(id));
-                        }
-                    }
-                    KeyCode::Left | KeyCode::Right if !picker.is_mod() => {
-                        picker.navigate_tree(key.code == KeyCode::Right, &app.state)
-                    }
-                    KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-                    KeyCode::Down => {
-                        picker.cursor = (picker.cursor + 1).min(picker.rows.len().saturating_sub(1))
-                    }
-                    KeyCode::Enter | KeyCode::Char(' ' | 's' | 'S') => {
-                        picker.toggle(picker.cursor, &app.state)
-                    }
-                    _ => {}
-                }
-            } else if upload_confirmed {
-                upload_confirmed = false;
-                let can_publish_presets = app.can_publish_presets();
-                match key.code {
-                    KeyCode::Char('y' | 'Y') => app.preview_upload(!can_publish_presets),
-                    KeyCode::Char('a' | 'A') if can_publish_presets && app.has_upload_files() => {
-                        app.preview_upload(true)
-                    }
-                    _ => {}
-                }
-            } else {
-                match key.code {
-                    KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('v' | 'V') => screen = Screen::About(0),
-                    KeyCode::Char('s' | 'S') => screen = app.settings(),
-                    KeyCode::Char('l' | 'L') => screen = Screen::Errors,
-                    KeyCode::Char('h' | 'H') => screen = Screen::Help(0),
-                    KeyCode::Up | KeyCode::Down => {
-                        let count = app.upload_mods().count()
-                            + app.state.extra_files.len()
-                            + app.upload_apps().count();
-                        if count > 0 {
-                            let current = app.upload_selection.selected().unwrap_or(0);
-                            let next = if key.code == KeyCode::Up {
-                                current.saturating_sub(1)
-                            } else {
-                                (current + 1).min(count - 1)
-                            };
-                            app.upload_selection.select(Some(next));
-                        }
-                    }
-                    KeyCode::Enter | KeyCode::Char('i' | 'I') => {
-                        let id = app
-                            .upload_selection
-                            .selected()
-                            .and_then(|index| app.upload_mods().nth(index))
-                            .map(|(id, _)| id.to_owned());
-                        if let Some(id) = id {
-                            app.show_picker(PickerMode::Edit(id));
-                        }
-                    }
-                    KeyCode::Char('e' | 'E') => app.show_picker(PickerMode::Upload),
-                    KeyCode::Char('a' | 'A') => app.show_picker(PickerMode::Add),
-                    KeyCode::Char('g' | 'G') => app.generate(),
-                    KeyCode::Char('c' | 'C') => app.check_setup(),
-                    KeyCode::Char('p' | 'P') => app.open_presets(),
-                    KeyCode::Char('x' | 'X') => app.open_profile_import(),
-                    KeyCode::Char('r' | 'R') => app.show_remote(&mut screen),
-                    KeyCode::Char('b' | 'B') => app.open_rollback(&mut screen),
-                    KeyCode::Char('k' | 'K') => app.backup_catalog(),
-                    KeyCode::Char('o' | 'O') => app.restore_catalog(),
-                    KeyCode::Char('u' | 'U') if app.can_publish() => {
-                        upload_confirmed = app.prepare_upload(&mut screen);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    })
-}
-
 fn moved_files(count: usize) -> String {
     if count == 1 {
         "File".into()
     } else {
         format!("{count} files")
     }
-}
-
-#[cfg(feature = "tui")]
-fn draw(frame: &mut Frame<'_>, app: &mut Sharing, confirm: bool, screen: &mut Screen, herd: &Herd) {
-    presentation::tui_background(frame);
-    let accent = brahmin_core::presentation::tui_color(brahmin_core::palette::ACCENT);
-    let expanded_errors = matches!(screen, Screen::Errors);
-    let [banner, list, footer, errors, status_bar] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(1),
-        Constraint::Length(5),
-        Constraint::Length(if expanded_errors {
-            0
-        } else if matches!(screen, Screen::Settings(_)) {
-            4
-        } else {
-            (frame.area().height / 5).clamp(4, 8)
-        }),
-        Constraint::Length(presentation::tui_status_height(
-            frame.area().width,
-            frame.area().height,
-        )),
-    ])
-    .areas(frame.area());
-    frame.render_widget(
-        Paragraph::new(presentation::tui_brand(
-            "B for Brahmin • Publisher",
-            banner.width,
-        ))
-        .style(Style::new().fg(accent)),
-        banner,
-    );
-    let status = app
-        .picker
-        .as_ref()
-        .map_or(app.status.as_str(), |picker| &picker.status);
-    let status = if status.is_empty() { "Ready" } else { status };
-    frame.render_widget(
-        presentation::tui_status(herd, status, status_bar.width, status_bar.height),
-        status_bar,
-    );
-    if !expanded_errors {
-        frame.render_widget(
-            app.errors.tui_panel(errors, "Error log · PgUp/PgDn"),
-            errors,
-        );
-    }
-    let back = match screen {
-        Screen::Settings(form) => {
-            frame.render_widget(form.tui(), list);
-            presentation::SETTINGS_KEYS
-        }
-        Screen::Errors => {
-            frame.render_widget(app.errors.tui(list), list);
-            "↑↓ Scroll    L / Esc Back"
-        }
-        Screen::Help(scroll) => {
-            frame.render_widget(presentation::tui_help(HELP, list, scroll), list);
-            "↑↓ Scroll    H / Esc Back"
-        }
-        Screen::About(scroll) => {
-            frame.render_widget(
-                presentation::tui_about(&app.about_details(), list, scroll),
-                list,
-            );
-            "↑↓ Scroll    V / Esc Back"
-        }
-        Screen::Main => "",
-    };
-    if !back.is_empty() {
-        frame.render_widget(Paragraph::new(back).wrap(Wrap { trim: true }), footer);
-        return;
-    }
-    let controls = match app.view {
-        View::ProfileImport => {
-            let (text, controls) = if let Some(preview) = &app.profile_preview {
-                (
-                    preview
-                        .lines
-                        .iter()
-                        .map(|line| presentation::terminal_text(line))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    if preview.can_apply() {
-                        "↑↓ / PgUp PgDn Scroll    Enter Apply import    Esc Edit path"
-                    } else {
-                        "↑↓ / PgUp PgDn Scroll    Esc Edit path"
-                    },
-                )
-            } else {
-                (
-                    format!(
-                        "Enter the path to the JSON file saved by Manager (b_for_brahmin_export.json).\nMods directory: {}\n\nFile path: {}",
-                        presentation::terminal_text(&app.root.display().to_string()),
-                        presentation::terminal_text(&app.profile_path)
-                    ),
-                    "Enter Preview import    Ctrl+U Clear path    Esc Back",
-                )
-            };
-            frame.render_widget(
-                Paragraph::new(text)
-                    .block(brahmin_core::presentation::tui_box().title("Import profile"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((app.profile_scroll, 0)),
-                list,
-            );
-            Some(controls)
-        }
-        View::PublishPreview => {
-            let text = app
-                .publish_preview
-                .as_ref()
-                .map_or_else(String::new, |plan| {
-                    plan.lines
-                        .iter()
-                        .map(|line| presentation::terminal_text(line))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-            frame.render_widget(
-                Paragraph::new(text)
-                    .block(brahmin_core::presentation::tui_box().title("Publish preview"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((app.publish_scroll, 0)),
-                list,
-            );
-            Some("↑↓ / PgUp PgDn Scroll    Y Publish these changes    N / Esc Cancel")
-        }
-        View::Presets => Some(app.presets.draw(frame, list, &app.state, accent)),
-        View::Rollback => {
-            if app.saved_catalogs.is_empty() {
-                frame.render_widget(
-                    Paragraph::new("No saved catalogs. One is saved to the private archive before each publish.")
-                        .block(brahmin_core::presentation::tui_box().title("Roll back the public catalog"))
-                        .wrap(Wrap { trim: true }),
-                    list,
-                );
-            } else {
-                let items = app
-                    .saved_catalogs
-                    .iter()
-                    .map(|name| presentation::terminal_text(name));
-                frame.render_stateful_widget(
-                    List::new(items)
-                        .block(
-                            brahmin_core::presentation::tui_box()
-                                .title("Saved public catalogs · newest first"),
-                        )
-                        .highlight_style(brahmin_core::presentation::tui_selected()),
-                    list,
-                    &mut app.saved_selection,
-                );
-            }
-            Some("↑↓ Select    Enter Preview rollback    L Error log    Esc Back")
-        }
-        View::Remote => {
-            if let Some(targets) = &app.bulk_trash {
-                let mut text = format!(
-                    "Move {} files that the published catalog no longer uses to Proton Drive Trash?\nSaved catalogs that use them can no longer be rolled back to until you restore them from Trash.\n",
-                    targets.len()
-                );
-                for target in targets {
-                    text.push('\n');
-                    text.push_str(&presentation::terminal_text(&target.label));
-                }
-                frame.render_widget(
-                    Paragraph::new(text)
-                        .block(
-                            brahmin_core::presentation::tui_box()
-                                .title("Confirm moving unreferenced files"),
-                        )
-                        .wrap(Wrap { trim: false }),
-                    list,
-                );
-                Some("Y Move all to Trash    N / Esc Cancel")
-            } else if let Some(target) = &app.trash_target {
-                let text = format!(
-                    "Move this remote file to Proton Drive Trash?\n{}\n{}",
-                    presentation::terminal_text(&target.label),
-                    target.impact
-                );
-                frame.render_widget(
-                    Paragraph::new(text)
-                        .block(
-                            brahmin_core::presentation::tui_box()
-                                .title("Confirm moving file to Trash"),
-                        )
-                        .wrap(Wrap { trim: false }),
-                    list,
-                );
-                Some("Y Move to Trash    N / Esc Cancel")
-            } else {
-                if let Some(inventory) = &app.remote {
-                    inventory.tui(frame, list, &mut app.remote_selection);
-                } else {
-                    frame.render_widget(
-                        Paragraph::new("Remote inventory has not loaded.").block(
-                            brahmin_core::presentation::tui_box().title("View remote files"),
-                        ),
-                        list,
-                    );
-                }
-                Some(
-                    "↑↓ Select file    Del / D Trash file    T Trash unreferenced    R Refresh remote files    L Error log    Esc Back",
-                )
-            }
-        }
-        View::Upload => None,
-    };
-    if let Some(controls) = controls {
-        frame.render_widget(Paragraph::new(controls).wrap(Wrap { trim: true }), footer);
-        return;
-    }
-    if let Some(picker) = &mut app.picker {
-        if !picker.nexus_hits.is_empty() {
-            let hits = picker.nexus_hits.iter().enumerate().map(|(index, hit)| {
-                let id = hit.url.rsplit('/').next().unwrap_or_default();
-                format!(
-                    "{}  {}  ·  {}  ·  #{id}",
-                    index + 1,
-                    presentation::terminal_text(&hit.title),
-                    presentation::terminal_text(
-                        hit.version.as_deref().unwrap_or("Version unavailable")
-                    )
-                )
-            });
-            frame.render_widget(
-                List::new(hits).block(
-                    brahmin_core::presentation::tui_box().title("Fallout 76 Nexus Mods results"),
-                ),
-                list,
-            );
-            frame.render_widget(
-                Paragraph::new(if picker.use_nexus_details {
-                    "1–6 Use name, version and link    M Link only    Esc Back"
-                } else {
-                    "1–6 Use link only    M Include name and version    Esc Back"
-                }),
-                footer,
-            );
-            return;
-        }
-        let list = if picker.is_mod() {
-            let [fields, list] =
-                Layout::vertical([Constraint::Length(6), Constraint::Min(1)]).areas(list);
-            let [top, nexus] =
-                Layout::vertical([Constraint::Length(3), Constraint::Length(3)]).areas(fields);
-            let [name, version] =
-                Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
-                    .areas(top);
-            let name_value = if matches!(picker.mode, PickerMode::Add)
-                && picker.name.is_empty()
-                && !matches!(picker.field, Some(ModField::Name))
-            {
-                "(uses first selected filename)"
-            } else {
-                &picker.name
-            };
-            for (area, title, value, active) in [
-                (
-                    name,
-                    "Mod name · N",
-                    name_value,
-                    matches!(picker.field, Some(ModField::Name)),
-                ),
-                (
-                    version,
-                    "Version · M",
-                    &picker.version,
-                    matches!(picker.field, Some(ModField::Version)),
-                ),
-                (
-                    nexus,
-                    "Nexus Mods URL · K",
-                    &picker.nexus_url,
-                    matches!(picker.field, Some(ModField::NexusUrl)),
-                ),
-            ] {
-                let value = presentation::terminal_text(value);
-                let block = brahmin_core::presentation::tui_box().title(title);
-                let style = if active {
-                    Style::new().fg(accent)
-                } else {
-                    Style::default()
-                };
-                let inner = block.inner(area);
-                let width = ratatui::text::Line::raw(value.as_str()).width();
-                let width = u16::try_from(width).unwrap_or(u16::MAX);
-                let scroll = if active {
-                    width.saturating_sub(inner.width.saturating_sub(1))
-                } else {
-                    0
-                };
-                frame.render_widget(
-                    Paragraph::new(value)
-                        .block(block.border_style(style))
-                        .scroll((0, scroll)),
-                    area,
-                );
-                if active && inner.width > 0 && inner.height > 0 {
-                    frame.set_cursor_position((
-                        inner.x + width.saturating_sub(scroll).min(inner.width - 1),
-                        inner.y,
-                    ));
-                }
-            }
-            list
-        } else {
-            list
-        };
-        picker
-            .terminal_list
-            .select((!picker.rows.is_empty()).then_some(picker.cursor));
-        let rows: Vec<_> = picker
-            .rows
-            .iter()
-            .map(|row| {
-                let mark = if picker.mixed(row) {
-                    "-"
-                } else if picker.checked(row) {
-                    "x"
-                } else {
-                    " "
-                };
-                let label = presentation::terminal_text(row.label());
-                match row {
-                    Choice::Mod { id, .. } => {
-                        let arrow = if picker.expanded.contains(id) {
-                            "▾"
-                        } else {
-                            "▸"
-                        };
-                        let files = &picker.mods[id];
-                        let selected = if files.shared {
-                            files.files.values().filter(|enabled| **enabled).count()
-                        } else {
-                            0
-                        };
-                        format!(
-                            "{arrow} [{mark}] {label} · {selected}/{} files",
-                            files.files.len()
-                        )
-                    }
-                    Choice::Standalone => {
-                        format!("{} {label}", if picker.standalone_open { "▾" } else { "▸" })
-                    }
-                    Choice::ModFile { .. } => format!("    [{mark}] {label}"),
-                    Choice::File(_) => format!("  [{mark}] {label}"),
-                }
-            })
-            .collect();
-        frame.render_stateful_widget(
-            List::new(rows)
-                .highlight_style(brahmin_core::presentation::tui_selected())
-                .block(
-                    brahmin_core::presentation::tui_box().title(if picker.is_mod() {
-                        format!(
-                            "Mod files · {} of {} selected",
-                            picker.files.len(),
-                            picker.rows.len()
-                        )
-                    } else {
-                        "Select mods and files".to_owned()
-                    }),
-                ),
-            list,
-            &mut picker.terminal_list,
-        );
-        let controls = if picker.field.is_some() {
-            "Type or paste    Ctrl+U Clear    Enter / Esc Finish editing".to_owned()
-        } else if picker.is_mod() {
-            "N Name    M Version    K Nexus Mods URL    S Search Nexus Mods\nW Search in browser    T Select all    D Deselect all\nSpace Toggle file    A Save mod    Esc Cancel".to_owned()
-        } else {
-            format!(
-                "{}\n← Collapse / → Expand    Enter / Space Toggle    I Edit mod\nA Save selection    Esc Cancel",
-                presentation::terminal_text(&app.root.display().to_string())
-            )
-        };
-        frame.render_widget(Paragraph::new(controls).wrap(Wrap { trim: true }), footer);
-        return;
-    }
-    let list = if let Some(results) = &app.setup_results {
-        let [checks, list] =
-            Layout::vertical([Constraint::Length(5), Constraint::Min(1)]).areas(list);
-        frame.render_widget(
-            Paragraph::new(results.join("\n"))
-                .block(brahmin_core::presentation::tui_box().title("Proton Drive setup")),
-            checks,
-        );
-        list
-    } else {
-        list
-    };
-    let pending = app
-        .presets
-        .pending()
-        .map_or(0, |draft| draft.changes().len());
-    let block = brahmin_core::presentation::tui_box()
-        .title(format!("Upload list · {pending} pending preset changes"));
-    if !app.has_upload_files() {
-        frame.render_widget(
-            Paragraph::new("Press E to select upload files or A to add a mod.")
-                .block(block)
-                .wrap(Wrap { trim: true }),
-            list,
-        );
-    } else {
-        let mut rows: Vec<_> = app
-            .upload_mods()
-            .map(|(_, entry)| {
-                let count = entry.files.values().filter(|file| file.upload).count();
-                format!(
-                    "{} · {count} selected files",
-                    presentation::terminal_text(&entry.name)
-                )
-            })
-            .collect();
-        rows.extend(
-            app.state
-                .extra_files
-                .keys()
-                .map(|name| format!("extra/{}", presentation::terminal_text(name))),
-        );
-        rows.extend(app.upload_apps().map(|entry| {
-            format!(
-                "{} · {} app builds",
-                presentation::terminal_text(&entry.name),
-                entry.files.len()
-            )
-        }));
-        let index = app
-            .upload_selection
-            .selected()
-            .unwrap_or(0)
-            .min(rows.len() - 1);
-        app.upload_selection.select(Some(index));
-        frame.render_stateful_widget(
-            List::new(rows)
-                .block(block)
-                .highlight_style(brahmin_core::presentation::tui_selected()),
-            list,
-            &mut app.upload_selection,
-        );
-    }
-    let keys = if confirm && app.can_publish_presets() {
-        if app.has_upload_files() {
-            "Y Preview presets only    A Preview files and presets    Esc Cancel"
-        } else {
-            "Y Preview presets only    Esc Cancel"
-        }
-    } else if confirm {
-        "Y Preview files and catalog    Any other key Cancel"
-    } else {
-        "X Import profile    P Presets    A Add mod    E Select files    I / Enter Edit mod\nU Upload & publish    G Save local JSON    R View remote files    B Roll back\nC Check Drive    K Back up catalog    O Download catalog backup\nS Settings    H Help    L Error log    V About    Q Quit"
-    };
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{}\n{keys}",
-            presentation::terminal_text(&app.drive)
-        ))
-        .wrap(Wrap { trim: true }),
-        footer,
-    );
 }
 
 #[cfg(feature = "gui")]
@@ -2100,9 +1224,9 @@ impl eframe::App for Desktop {
                 }
                 ui.menu_button("Help", |ui| {
                     for (label, destination) in [
-                        ("Publisher help", Screen::Help(0)),
+                        ("Publisher help", Screen::Help),
                         ("Error log", Screen::Errors),
-                        ("About", Screen::About(0)),
+                        ("About", Screen::About),
                     ] {
                         if ui.button(label).clicked() {
                             *screen = destination;
@@ -2130,11 +1254,11 @@ impl eframe::App for Desktop {
                 app.errors.gui(ui);
                 return;
             }
-            Screen::Help(_) => {
+            Screen::Help => {
                 presentation::gui_help(ui, HELP);
                 return;
             }
-            Screen::About(_) => {
+            Screen::About => {
                 presentation::gui_about(ui, &app.about_details());
                 return;
             }
@@ -2773,32 +1897,6 @@ mod tests {
             ["example"]
         );
         assert_eq!(std::fs::read(&profile)?, contents);
-        Ok(())
-    }
-
-    #[cfg(feature = "tui")]
-    #[test]
-    fn renders_upload_list_with_only_an_app_build() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let catalog = temp.path().join("admin_catalog.json");
-        let build = temp.path().join("example-app");
-        std::fs::write(&build, b"example build")?;
-        crate::apps::set(
-            &catalog,
-            "example",
-            crate::apps::AppChange {
-                name: Some("Example App".into()),
-                version: Some("1.0".into()),
-                files: vec![(brahmin_core::manifest::Platform::Linux, build)],
-                ..Default::default()
-            },
-        )?;
-        let mut app = Sharing::open(&catalog, temp.path())?;
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))?;
-
-        terminal.draw(|frame| draw(frame, &mut app, false, &mut Screen::Main, &Herd::new()))?;
-
-        assert_eq!(app.upload_selection.selected(), Some(0));
         Ok(())
     }
 
