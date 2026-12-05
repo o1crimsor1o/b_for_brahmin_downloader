@@ -18,7 +18,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --locked -p brahmin-core --bin proton-spike -- --help
 ```
 
-`make linux` builds the Publisher and Downloader GUIs under `target/linux-gui/`. `make windows` cross-compiles only the client via `cargo xwin`. `make deb`/`rpm`/`aur` run `packaging/build-package.sh`, which builds the committed HEAD in a clean copy under `dist/build/` and refuses a `debian/changelog` or spec version that differs from the workspace version; bump those with the workspace version. Check both the default build and `--no-default-features` after touching feature-gated code.
+`make linux` builds the Publisher GUI under `target/linux-gui/`. `make windows` cross-compiles only the client via `cargo xwin`. `make deb`/`rpm`/`aur` run `packaging/build-package.sh`, which builds the committed HEAD in a clean copy under `dist/build/` and refuses a `debian/changelog` or spec version that differs from the workspace version; bump those with the workspace version. Check both the default build and `--no-default-features` after touching feature-gated code.
 
 ## Versioning
 
@@ -37,7 +37,7 @@ Three crates share one version:
   - `palette`: the Brahmin family colors shared with the bot, mod manager, and Item Search (rules in `docs/core.md`).
   - `presentation` (only with `gui`): the shared look (`gui_style`, `gui_brand`, `gui_heading`), the walking-Brahmin status bar, About info, and the Settings form used by both apps. `build.rs` injects `BRAHMIN_BUILD_*` env vars (target, profile, compiler, git revision) for the About screens.
 - **brahmin-admin** (Linux only) – the publisher. `main.rs` is a CLI dispatcher; with no args or exactly two path args it launches the GUI when enabled. `drive::CliBackend` implements `ProtonBackend` uploads/moves by shelling out to the authenticated `proton-drive` CLI (must be on `PATH` and logged in) and verifies node ownership/sharing before writes; reads still go through the public link. `publish` → `plan` (diff against the published manifest) → `snapshot` (verified local file snapshot) form the publish pipeline. `apps` fills the private catalog's B-for-Brahmin app builds (`app-set`/`app-unshare`), which `plan` publishes under `apps/<sha256>/`. `sharing.rs` holds the GUI publisher app; `presets`, `remote`, `profile_import`, `nexus_search`, and `setup` are interface-only modules.
-- **brahmin-client** (Linux + Windows) – the downloader. `download.rs` runs the verified download pipeline and keeps `.staging/installed_mods.json` (updates remove files a new version dropped; `uninstall` removes a mod, keeping changed or shared files); `apps.rs` saves app builds into the apps folder; `cache.rs` keeps the last catalog per link; `interface.rs` holds the shared `Browser` model (mods and apps tabs, saved download queue) with `interface/gui.rs` as its eframe front end.
+- **brahmin-client** (Windows distribution) – the downloader. `download.rs` runs the verified download pipeline and keeps `.staging/installed_mods.json` (updates remove files a new version dropped; `uninstall` removes a mod, keeping changed or shared files); `apps.rs` saves app builds into the apps folder; `cache.rs` keeps the last catalog per link; `interface.rs` holds the shared `Browser` model (mods and apps tabs, saved download queue) with `interface/gui.rs` as its eframe front end.
 
 Key constraints from `plan.md`:
 

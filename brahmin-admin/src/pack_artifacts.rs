@@ -7,7 +7,10 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::share_settings::ShareAccess;
 
 const TARGET_DIR: &str = "target/pack-installers";
+#[cfg(feature = "gui")]
 const SHARE_DIR: &str = "ready-to-share";
+const WINDOWS_SHARE_DIR: &str = "ready-to-share/windows";
+const INSTALLER_EXE: &str = "brahmin-pack-installer.exe";
 
 const SIGNING_VARIABLES: [&str; 3] = [
     "BRAHMIN_AUTHENTICODE_P12",
@@ -56,7 +59,8 @@ fn installer_identity(pack: &str, key: &str, link: &str) -> Result<String> {
 
 #[cfg(feature = "gui")]
 pub fn find_ready(source: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
-    find_ready_in(&source.join(SHARE_DIR), pack, key, link)
+    find_ready_in(&source.join(WINDOWS_SHARE_DIR), pack, key, link)
+        .or_else(|_| find_ready_in(&source.join(SHARE_DIR), pack, key, link))
         .or_else(|_| find_ready_in(&source.join(TARGET_DIR).join(SHARE_DIR), pack, key, link))
 }
 
@@ -66,7 +70,7 @@ fn find_ready_in(directory: &Path, pack: &str, key: Option<&str>, link: &str) ->
         installer_identity(pack, key, link)?
     } else {
         crate::store::read_json(&share_index(directory, link)?)
-            .context("no installers have been built for this Viewer link")?
+            .context("no Windows installer has been built for this Viewer link")?
     };
     ensure!(
         brahmin_core::integrity::is_sha256(&identity),
@@ -74,8 +78,7 @@ fn find_ready_in(directory: &Path, pack: &str, key: Option<&str>, link: &str) ->
     );
     let folder = directory.join(identity);
     ensure!(
-        folder.join("brahmin-pack-installer").is_file()
-            || folder.join("brahmin-pack-installer.exe").is_file(),
+        folder.join(INSTALLER_EXE).is_file(),
         "no ready-to-share files were found for this pack"
     );
     Ok(folder)
@@ -92,7 +95,7 @@ pub fn build(
         Ok(build) => build,
         Err(error) => InstallerBuild {
             message: access.redact(&format!(
-                "Installers could not be built: {error:#}. Set the Downloader source folder in Publisher or BRAHMIN_INSTALLER_SOURCE, then use Build Ready-to-Share Installers."
+                "The Windows installer could not be built: {error:#}. Set the Downloader source folder in Publisher or BRAHMIN_INSTALLER_SOURCE, then use Build Ready-to-Share Installer."
             )),
             folder: None,
         },
@@ -129,7 +132,7 @@ fn build_impl(
     std::fs::create_dir_all(&folder)?;
     let _lock = crate::store::lock_catalog(&folder.join("build"))?;
     let identity = installer_identity(pack, public_key, &access.link)?;
-    let share_directory = source.join(SHARE_DIR);
+    let share_directory = source.join(WINDOWS_SHARE_DIR);
     let share_folder = share_directory.join(&identity);
     std::fs::create_dir_all(&share_folder)?;
     let signed = SIGNING_VARIABLES
@@ -145,45 +148,24 @@ fn build_impl(
     } else {
         "windows-pack"
     };
-    let linux =
-        run_make(&source, "linux-pack-installer", pack, public_key, access).and_then(|()| {
-            copy_for_sharing(
-                &folder,
-                "linux-gui/release/brahmin-pack-installer",
-                &share_folder,
-            )
-        });
-    let windows = run_make(&source, windows_task, pack, public_key, access).and_then(|()| {
-        copy_for_sharing(
-            &folder,
-            &format!("{windows_folder}/brahmin-pack-installer.exe"),
-            &share_folder,
-        )
-    });
-
-    let describe = |label: &str, result: &Result<PathBuf>| match result {
-        Ok(path) => format!("{label}: {}", path.display()),
-        Err(error) => access.redact(&format!("{label} build failed: {error:#}")),
-    };
+    run_make(&source, windows_task, pack, public_key, access)
+        .context("Windows installer build failed")?;
+    let executable = copy_for_sharing(
+        &folder,
+        &format!("{windows_folder}/{INSTALLER_EXE}"),
+        &share_folder,
+    )?;
     let windows_label = if signed {
         "Signed Windows installer"
     } else {
         "Unsigned Windows installer"
     };
-    let mut message = format!(
-        "{}\n{}",
-        describe("Linux installer", &linux),
-        describe(windows_label, &windows)
-    );
+    let mut message = format!("{windows_label}: {}", executable.display());
     if !signed {
-        message.push_str("\nTo sign Windows builds, configure all Authenticode settings and use Build Ready-to-Share Installers.");
+        message.push_str("\nTo sign Windows builds, configure all Authenticode settings and use Build Ready-to-Share Installer.");
     }
-    if linux.is_err() || windows.is_err() {
-        message.push_str("\nUse Build Ready-to-Share Installers to retry.");
-    }
-    if (linux.is_ok() || windows.is_ok())
-        && let Err(error) = share_index(&share_directory, &access.link)
-            .and_then(|path| crate::store::write_json(&path, &identity, true))
+    if let Err(error) = share_index(&share_directory, &access.link)
+        .and_then(|path| crate::store::write_json(&path, &identity, true))
     {
         message.push_str(&format!(
             "\nCould not save the installer folder for reopening: {error:#}"
@@ -191,7 +173,7 @@ fn build_impl(
     }
     Ok(InstallerBuild {
         message,
-        folder: (linux.is_ok() || windows.is_ok()).then_some(share_folder),
+        folder: Some(share_folder),
     })
 }
 
@@ -245,17 +227,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_both_outputs_and_keeps_linux_result_if_windows_fails() -> Result<()> {
+    fn shares_only_the_windows_installer_and_reports_build_failures() -> Result<()> {
         let source = tempfile::tempdir()?;
         for folder in ["scripts", "brahmin-client"] {
             fs::create_dir(source.path().join(folder))?;
         }
         fs::write(source.path().join("scripts/sign-pack-installer.sh"), "")?;
         fs::write(source.path().join("brahmin-client/Cargo.toml"), "")?;
-        let makefile = r#"linux-pack-installer:
-	@mkdir -p $(TARGET_DIR)/linux-gui/release
-	@touch $(TARGET_DIR)/linux-gui/release/brahmin-pack-installer
-windows-pack-installer:
+        let makefile = r#"windows-pack-installer:
 	@mkdir -p $(TARGET_DIR)/windows-pack
 	@touch $(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe
 windows-pack-installer-signed:
@@ -269,16 +248,15 @@ windows-pack-installer-signed:
             password: String::new(),
         };
         let key = brahmin_core::release::SignedRelease::public_key_for_seed(&[1; 32]);
-        let both = build(Some(source.path()), "pack", &key, &access);
-        assert!(both.message.contains("Linux installer:"));
-        assert!(both.message.contains("Windows installer:"));
-        assert!(!both.message.contains("build failed"));
-        let folder = both.folder.context("missing share folder")?;
+        let built = build(Some(source.path()), "pack", &key, &access);
+        assert!(built.message.contains("Windows installer:"));
+        assert!(!built.message.contains("build failed"));
+        let folder = built.folder.context("missing share folder")?;
         assert_eq!(
             folder.parent(),
-            Some(source.path().join(SHARE_DIR).as_path())
+            Some(source.path().join(WINDOWS_SHARE_DIR).as_path())
         );
-        assert!(folder.join("brahmin-pack-installer").is_file());
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
         assert!(folder.join("brahmin-pack-installer.exe").is_file());
         #[cfg(feature = "gui")]
         {
@@ -295,22 +273,11 @@ windows-pack-installer-signed:
 
         fs::write(
             &path,
-            format!(
-                "{}windows-pack-installer windows-pack-installer-signed:
-	@false
-",
-                makefile.split("windows-pack-installer:").next().unwrap()
-            ),
+            "windows-pack-installer windows-pack-installer-signed:\n\t@false\n",
         )?;
-        let partial = build(Some(source.path()), "pack", &key, &access);
-        assert!(partial.message.contains("Linux installer:"));
-        assert!(partial.message.contains("Windows installer build failed"));
-        assert!(
-            partial
-                .message
-                .contains("Build Ready-to-Share Installers to retry")
-        );
-        assert!(partial.folder.is_some());
+        let failed = build(Some(source.path()), "pack", &key, &access);
+        assert!(failed.message.contains("Windows installer build failed"));
+        assert!(failed.folder.is_none());
         let protected = ShareAccess {
             password: "test-72V4z1Lm".into(),
             ..access.clone()
@@ -327,7 +294,7 @@ windows-pack-installer-signed:
             );
             let legacy = source.path().join(TARGET_DIR).join(SHARE_DIR);
             fs::create_dir_all(legacy.parent().context("missing legacy parent")?)?;
-            fs::rename(source.path().join(SHARE_DIR), &legacy)?;
+            fs::rename(source.path().join(WINDOWS_SHARE_DIR), &legacy)?;
             assert_eq!(
                 find_ready(source.path(), "pack", None, &access.link)?.parent(),
                 Some(legacy.as_path())

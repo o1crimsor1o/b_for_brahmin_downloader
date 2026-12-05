@@ -703,7 +703,7 @@ async fn publish(
     );
     let installer_folder = if previous.is_none() {
         progress(PublishProgress::stage(
-            "Pack is live. Building Linux and Windows installers…",
+            "Pack is live. Building the Windows installer…",
         ));
         let build =
             crate::pack_artifacts::build(installer_source, &manifest.pack_id, &public_key, access);
@@ -738,7 +738,7 @@ pub(crate) async fn verify_live_pack(pack: &str, key: &str, access: &ShareAccess
             ..
         } = release.state
         else {
-            anyhow::bail!("Publish the pack before building its installers");
+            anyhow::bail!("Publish the pack before building its Windows installer");
         };
         let bytes = download_metadata(&backend, &access.link, &manifest_path, 16 * 1024 * 1024)
             .await

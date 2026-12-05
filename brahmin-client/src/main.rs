@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
+
 mod apps;
 mod cache;
 mod download;
@@ -10,6 +12,8 @@ mod pack_config;
 mod pack_gui;
 mod pack_install;
 mod storefront;
+#[cfg(feature = "gui")]
+mod window;
 
 use std::{
     env,
@@ -66,14 +70,34 @@ When the share can't be reached, list shows the last catalog it loaded.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    run().await.map_err(|error| {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(windows, feature = "gui"))]
+    let desktop = args.is_empty()
+        || args.first().is_some_and(|command| {
+            command == "gui" || command == "catalog-gui" || command == "pack-gui"
+        });
+    #[cfg(all(windows, feature = "gui"))]
+    if !desktop {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // GUI launches stay console-free. Command-line calls can write to the caller's terminal.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    run(args).await.map_err(|error| {
         let message = ShareAccess::for_interactive_settings().redact(&format!("{error:#}"));
-        anyhow::anyhow!("{}", pack_check::share_access().redact(&message))
+        let message = pack_check::share_access().redact(&message);
+        #[cfg(all(windows, feature = "gui"))]
+        if desktop {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("B for Brahmin Downloader")
+                .set_description(&message)
+                .show();
+        }
+        anyhow::anyhow!("{message}")
     })
 }
 
-async fn run() -> Result<()> {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
+async fn run(mut args: Vec<OsString>) -> Result<()> {
     if args.len() == 1 && args[0] == "pack-help" {
         help::print_pack()?;
         return Ok(());
@@ -466,7 +490,17 @@ fn open_desktop_pack() -> Result<()> {
             };
             pack_gui::run(pack.into(), key.into(), state)
         }
-        (None, None, None) => pack_gui::run_desktop(pack_desktop_data()?),
+        (None, None, None) => {
+            if let Some(directory) = brahmin_core::detection::pack_data_directory()
+                && pack_gui::run_saved_pack(directory)?
+            {
+                return Ok(());
+            }
+            interface::gui(
+                detect_mod_directory().unwrap_or_default(),
+                default_apps_directory(),
+            )
+        }
         _ => bail!("The installer build must include all three pack setup values."),
     }
 }

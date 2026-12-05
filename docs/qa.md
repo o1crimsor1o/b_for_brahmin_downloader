@@ -5,7 +5,7 @@ Use this checklist when you're trying a release before sending it to friends. Us
 ## Shared branding QA
 
 - With the branding and app repositories checked out side by side, run `python3 ../b_for_brahmin_branding/tools/build_assets.py --workspace .. --check` from the downloader root.
-- Open Publisher and Downloader GUIs and check the shared pink badge in each title bar and window icon. On Windows, check that Explorer and the taskbar show the badge with the download glyph for the GUI and pack installer EXEs. Once the pack installer progress screen is implemented, check that it uses the approved rider illustration.
+- Open Publisher on Linux and Downloader on Windows and check the shared pink badge in each title bar and window icon. On Windows, check that Explorer and the taskbar show the badge with the download glyph for the GUI and pack installer EXEs. Once the pack installer progress screen is implemented, check that it uses the approved rider illustration.
 - Open the Downloader and Mod Pack desktop windows. Check that three Brahmins walk along the footer while the window is idle and during download activity. Check that the download status and progress stay readable.
 - Asset sync and 45 downloader workspace tests passed locally. Interactive colour, resize, and native Windows checks remain pending.
 

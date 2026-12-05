@@ -6,18 +6,18 @@
 
 pkgname=b-for-brahmin-downloader-git
 _repo=b_for_brahmin_downloader
-pkgver=0.31.0
+pkgver=0.36.0
 pkgrel=1
-pkgdesc='B for Brahmin Downloader and Publisher: download and share Fallout 76 mods and mod packs'
+pkgdesc='B for Brahmin Publisher: share Fallout 76 mods and mod packs'
 arch=('x86_64')
 url='https://github.com/o1crimsor1o/b_for_brahmin_downloader'
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libxkbcommon')
-optdepends=('wayland: the desktop programs on Wayland'
-            'libxcursor: the desktop programs on X11'
-            'libxi: the desktop programs on X11'
-            'libxrandr: the desktop programs on X11'
-            'libxkbcommon-x11: the desktop programs on X11')
+optdepends=('wayland: Publisher on Wayland'
+            'libxcursor: Publisher on X11'
+            'libxi: Publisher on X11'
+            'libxrandr: Publisher on X11'
+            'libxkbcommon-x11: Publisher on X11')
 makedepends=('git' 'rustup')
 # makepkg's LTO turns aws-lc-sys's C code into bitcode that Rust's linker can't use.
 options=('!lto')

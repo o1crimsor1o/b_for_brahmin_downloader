@@ -1,10 +1,10 @@
 # Send a Fallout 76 mod pack to friends
 
-If someone sent you **B for Brahmin Pack Installer**, start with [Install or update a pack](#install-or-update-a-pack). Use the desktop Downloader on Linux or Windows, or the Windows installer your publisher built for the pack. Open **Help with this pack** for the steps inside the installer, or run `brahmin-client pack-help` to read them in a terminal.
+If someone sent you **B for Brahmin Pack Installer**, start with [Install or update a pack](#install-or-update-a-pack). Use the Windows installer your publisher built for the pack. Open **Help with this pack** for the steps inside the installer, or run `brahmin-client pack-help` to read them in a terminal.
 
 ## Install or update a pack
 
-1. Close Fallout 76 and open the installer Publisher built for your pack. Keep its filename. On Linux it is `brahmin-pack-installer`. On Windows it is `brahmin-pack-installer.exe`.
+1. Close Fallout 76 and open the installer Publisher built for your pack. Keep its filename. The filename is `brahmin-pack-installer.exe`.
 2. If more than one installation is detected, choose the one you play. The installer asks for folders if it cannot find them.
 3. Choose any optional content you want, then click **Start**. The installer downloads the pack and updates the archive settings, backing up the existing INI. If your own files need attention, it will tell you what to do.
 
@@ -12,9 +12,9 @@ During downloads, the installer shows the current file, total bytes, and transfe
 
 Reopen the same installer to get future updates. **Advanced** contains folder overrides, manual config tools, and **Undo Last Install**.
 
-## Test the pack installer on Linux
+## Test the pack installer on Windows
 
-In Publisher, choose **Build Ready-to-Share Installers**, then **Open Ready-to-Share Installer Folder**. Open `brahmin-pack-installer` on Linux to test the same flow as Windows. Publisher remembers where it built the installers for the Viewer link.
+In Publisher, choose **Build Ready-to-Share Installer**, then **Open Ready-to-Share Installer Folder**. Open the EXE on a Windows test machine. Publisher remembers the installer folder for the Viewer link.
 
 ## Make a pack on Linux
 
@@ -25,7 +25,7 @@ In Publisher, choose **Build Ready-to-Share Installers**, then **Open Ready-to-S
    To continue with a saved draft, open **Publisher → Mod packs → Open Manager pack draft** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
-6. After the first publish, the Publisher report lists the Linux and Windows installer paths. Windows is signed when Authenticode is configured. Give players the two platform-specific files from **Open Ready-to-Share Installer Folder**. The same installer finds future updates.
+6. After the first publish, the Publisher report lists the Windows installer path. Authenticode settings enable signing. Give players the EXE from **Open Ready-to-Share Installer Folder**. The same installer finds future updates.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 
@@ -56,9 +56,9 @@ The Publisher desktop app uses its **Settings** screen for the Viewer link. Mana
 
 ## Make the Windows EXE
 
-Use **Publisher → Mod packs → Build the Windows installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build signed installer**, then choose **Open installer folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
+Use **Publisher → Mod packs → Windows Installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build Ready-to-Share Installer**, then choose **Open installer folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
-Publisher saves ready-to-share installers under `ready-to-share/` in the Downloader source folder. Point desktop shortcuts to the installer there so they keep working after a Cargo clean.
+Publisher saves ready-to-share Windows installers under `ready-to-share/windows/` in the Downloader source folder. Point desktop shortcuts to the installer there so they keep working after a Cargo clean.
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 

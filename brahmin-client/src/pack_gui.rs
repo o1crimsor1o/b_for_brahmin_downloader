@@ -26,8 +26,7 @@ pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
     launch(pack, key, pack_check::share_access(), app_data, None)
 }
 
-pub fn run_desktop(directory: PathBuf) -> Result<()> {
-    std::fs::create_dir_all(&directory)?;
+pub fn run_saved_pack(directory: PathBuf) -> Result<bool> {
     let saved = directory.join("live-pack.json");
     let connection = match std::fs::read(&saved) {
         Ok(bytes) => serde_json::from_slice::<PackConnection>(&bytes)
@@ -36,25 +35,19 @@ pub fn run_desktop(directory: PathBuf) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error).context("reading the saved live pack setup"),
     };
-    if let Some(connection) = connection {
-        let app_data = connection_state(&directory, &connection)?;
-        let access = connection.access();
-        launch(
-            connection.pack_id,
-            connection.public_key,
-            access,
-            app_data,
-            Some(saved),
-        )
-    } else {
-        launch(
-            String::new(),
-            String::new(),
-            ShareAccess::default(),
-            directory,
-            Some(saved),
-        )
-    }
+    let Some(connection) = connection else {
+        return Ok(false);
+    };
+    let app_data = connection_state(&directory, &connection)?;
+    let access = connection.access();
+    launch(
+        connection.pack_id,
+        connection.public_key,
+        access,
+        app_data,
+        Some(saved),
+    )?;
+    Ok(true)
 }
 
 fn connection_state(directory: &Path, connection: &PackConnection) -> Result<PathBuf> {
@@ -95,52 +88,20 @@ fn launch(
     connection_file: Option<PathBuf>,
 ) -> Result<()> {
     std::fs::create_dir_all(&app_data)?;
-    let games = detected_games();
     let icon = egui::IconData {
         rgba: startup::GUI_LOGO_RGBA.to_vec(),
         width: startup::GUI_LOGO_SIZE as u32,
         height: startup::GUI_LOGO_SIZE as u32,
     };
     let choices = saved_choices(&app_data)?;
-    let folders = std::fs::read(folders_path(connection_file.as_deref(), &app_data))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<InstallFolders>(&bytes).ok());
-    let folders = folders
-        .filter(|saved| storefront::identify(Path::new(&saved.game)).is_some())
-        .unwrap_or_else(|| {
-            let selected = if games.len() == 1 {
-                games.first()
-            } else if !cfg!(windows) {
-                let configured = brahmin_core::detection::manager_game_location()
-                    .game_dir
-                    .and_then(|path| storefront::identify(&path));
-                games
-                    .iter()
-                    .find(|candidate| configured.as_ref() == Some(*candidate))
-            } else {
-                None
-            };
-            InstallFolders {
-                game: selected
-                    .map_or_else(String::new, |game| game.root.to_string_lossy().into_owned()),
-                documents: if cfg!(windows) {
-                    detected_documents(&games).unwrap_or_default()
-                } else {
-                    selected
-                        .and_then(|game| linux_documents(&game.root))
-                        .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
-                },
-            }
-        });
-    let status = "Choose your Fallout 76 folders, then click Start.";
+    let folders_file = folders_path(connection_file.as_deref(), &app_data);
     eframe::run_native(
         "B for Brahmin · Mod Pack",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
+        crate::window::options(
+            egui::ViewportBuilder::default()
                 .with_inner_size([660.0, 510.0])
                 .with_icon(icon),
-            ..Default::default()
-        },
+        ),
         Box::new(move |context| {
             installer_style(&context.egui_ctx);
             let logo = context.egui_ctx.load_texture(
@@ -151,19 +112,20 @@ fn launch(
                 ),
                 egui::TextureOptions::LINEAR,
             );
-            let folders_file = folders_path(connection_file.as_deref(), &app_data);
-            let mut installer = Installer {
+            let detection = detect_install_folders(&folders_file, &context.egui_ctx)?;
+            let installer = Installer {
                 pack,
                 key,
                 app_data,
                 access,
                 folders_file,
-                game: folders.game,
-                games,
-                documents: folders.documents,
+                game: String::new(),
+                games: Vec::new(),
+                documents: String::new(),
+                detection: Some(detection),
                 logo,
                 herd: presentation::Herd::new(),
-                status: status.into(),
+                status: "Choose your Fallout 76 folders, then click Start.".into(),
                 task: None,
                 activity: None,
                 checking_options: false,
@@ -175,17 +137,61 @@ fn launch(
                 configure_game: true,
                 ignore_running_game: false,
             };
-            if !installer.pack.is_empty() {
-                if installer.has_install_folders() {
-                    installer.install(None);
-                } else {
-                    installer.check_options();
-                }
-            }
             Ok(Box::new(installer))
         }),
     )
     .map_err(|error| anyhow::anyhow!("opening the pack installer: {error}"))
+}
+
+fn detect_install_folders(
+    folders_file: &Path,
+    context: &egui::Context,
+) -> Result<Receiver<(Vec<Game>, InstallFolders)>> {
+    let folders_file = folders_file.to_path_buf();
+    let context = context.clone();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("fallout-folder-detection".into())
+        .spawn(move || {
+            let games = detected_games();
+            let folders = std::fs::read(folders_file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<InstallFolders>(&bytes).ok());
+            let folders = folders
+                .filter(|saved| storefront::identify(Path::new(&saved.game)).is_some())
+                .unwrap_or_else(|| {
+                    let selected = if games.len() == 1 {
+                        games.first()
+                    } else if !cfg!(windows) {
+                        let configured = brahmin_core::detection::manager_game_location()
+                            .game_dir
+                            .and_then(|path| storefront::identify(&path));
+                        games
+                            .iter()
+                            .find(|candidate| configured.as_ref() == Some(*candidate))
+                    } else {
+                        None
+                    };
+                    InstallFolders {
+                        game: selected.map_or_else(String::new, |game| {
+                            game.root.to_string_lossy().into_owned()
+                        }),
+                        documents: if cfg!(windows) {
+                            detected_documents(&games).unwrap_or_default()
+                        } else {
+                            selected
+                                .and_then(|game| linux_documents(&game.root))
+                                .map_or_else(String::new, |path| {
+                                    path.to_string_lossy().into_owned()
+                                })
+                        },
+                    }
+                });
+            let _ = sender.send((games, folders));
+            context.request_repaint();
+        })
+        .context("starting Fallout 76 folder detection")?;
+    Ok(receiver)
 }
 
 struct Installer {
@@ -196,6 +202,7 @@ struct Installer {
     folders_file: PathBuf,
     game: String,
     games: Vec<Game>,
+    detection: Option<Receiver<(Vec<Game>, InstallFolders)>>,
     documents: String,
     logo: egui::TextureHandle,
     herd: presentation::Herd,
@@ -590,10 +597,34 @@ impl Installer {
         presentation::gui_brand(ui, &self.logo, "Mod Pack");
         if self.pack.is_empty() {
             ui.heading("Open the installer from your pack publisher");
-            ui.label("Use the ready-to-share brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows.");
+            ui.label("Use the ready-to-share brahmin-pack-installer.exe on Windows.");
             return;
         }
         ui.strong(&self.pack);
+        if let Some(detection) = &self.detection {
+            match detection.try_recv() {
+                Ok((games, folders)) => {
+                    self.games = games;
+                    self.game = folders.game;
+                    self.documents = folders.documents;
+                    self.detection = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.label("Looking for Fallout 76 folders…");
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.detection = None;
+                    self.status = "Choose your Fallout 76 folders manually.".into();
+                }
+            }
+            if self.has_install_folders() {
+                self.install(None);
+            } else {
+                self.check_options();
+            }
+        }
         let previous_selection = (
             self.game.clone(),
             self.documents.clone(),
@@ -953,7 +984,13 @@ fn prefix_documents(prefix: PathBuf) -> Option<PathBuf> {
 
 fn powershell(script: &str) -> Result<String> {
     anyhow::ensure!(cfg!(windows), "this action requires Windows");
-    let result = std::process::Command::new("powershell.exe")
+    let mut command = std::process::Command::new("powershell.exe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let result = command
         .args([
             "-NoProfile",
             "-STA",
@@ -992,6 +1029,15 @@ mod tests {
     use brahmin_core::release::SignedRelease;
 
     #[test]
+    fn missing_saved_pack_leaves_startup_free_to_open_the_catalog() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let pack_dir = temporary.path().join("pack");
+        assert!(!run_saved_pack(pack_dir.clone())?);
+        assert!(!pack_dir.exists());
+        Ok(())
+    }
+
+    #[test]
     fn folder_buttons_are_visible_while_the_live_pack_is_loading() -> Result<()> {
         fn collect_text(shape: &egui::Shape, labels: &mut Vec<String>) {
             match shape {
@@ -1022,6 +1068,7 @@ mod tests {
             folders_file: directory.path().join("folders.json"),
             game: String::new(),
             games: Vec::new(),
+            detection: None,
             documents: String::new(),
             logo,
             herd: presentation::Herd::new(),

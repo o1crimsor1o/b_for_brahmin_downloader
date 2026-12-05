@@ -26,8 +26,7 @@ Recommends:
  libxi6,
  libxkbcommon-x11-0,
  libxrandr2,
-Description: Download and share Fallout 76 mods and mod packs
- B for Brahmin Downloader installs mods and mod packs that a friend shared
- through a Proton Drive Viewer link, checking every file before it replaces
- anything. B for Brahmin Publisher, for the person sharing, publishes mods and
- packs and needs the proton-drive command-line tool. Both provide a desktop interface and command-line subcommands.
+Description: Share Fallout 76 mods and mod packs
+ B for Brahmin Publisher is a desktop app that shares Fallout 76 mods and
+ builds Windows pack installers. Publishing needs the proton-drive
+ command-line tool.

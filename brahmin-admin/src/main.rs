@@ -184,7 +184,10 @@ async fn run() -> Result<()> {
             pack_publish::verify_live_pack(pack, &key, &access).await?;
             let outcome = pack_artifacts::build(source, pack, &key, &access);
             println!("{}", outcome.message);
-            ensure!(outcome.folder.is_some(), "Neither installer was built");
+            ensure!(
+                outcome.folder.is_some(),
+                "The Windows installer was not built"
+            );
         }
         Some("pack-review") => {
             let [draft, seed, root] = args else {

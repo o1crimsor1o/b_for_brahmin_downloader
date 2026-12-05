@@ -42,7 +42,7 @@ pub struct PackReleases {
 
 enum TaskReport {
     Release { preview: bool, text: String },
-    Installers(InstallerBuild),
+    Installer(InstallerBuild),
     Backup(String),
     DraftReview(PublishReview),
     Published(PublishResult),
@@ -112,7 +112,7 @@ impl PackReleases {
                     self.report = text;
                     self.task = None;
                 }
-                Ok(Ok(TaskReport::Installers(build))) => {
+                Ok(Ok(TaskReport::Installer(build))) => {
                     self.report = build.message;
                     self.installer_folder = build.folder;
                     self.task = None;
@@ -198,7 +198,7 @@ impl PackReleases {
                             key
                         });
                         pack_artifacts::find_ready(Path::new(self.source.trim()), self.pack.trim(), key.as_deref(), &access.link)
-                            .context("Open Pack Installers and choose Build Ready-to-Share Installers")?
+                            .context("Open Windows Installer and choose Build Ready-to-Share Installer")?
                     };
                     Command::new("xdg-open").arg(folder).spawn().context("opening the installer folder")?;
                     Ok(())
@@ -208,7 +208,7 @@ impl PackReleases {
                 }
             }
 
-            ui.collapsing("Pack Installers", |ui| {
+            ui.collapsing("Windows Installer", |ui| {
                 ui.label("Give players brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows. These builds open your pack automatically and keep working for future updates.");
                 let label = ui.label("Downloader source folder");
                 if ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id).changed() {
@@ -233,7 +233,7 @@ impl PackReleases {
                     ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(ready, egui::Button::new("Build Ready-to-Share Installers")).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new("Build Ready-to-Share Installer")).clicked() {
                         self.build_installer(ui, access);
                     }
 
@@ -757,7 +757,7 @@ impl PackReleases {
         let (send, receive) = mpsc::channel();
         self.installer_folder = None;
         self.report =
-            "Checking the live pack on Proton Drive, then building both installers…".into();
+            "Checking the live pack on Proton Drive, then building the Windows installer…".into();
         self.task = Some(receive);
         std::thread::spawn(move || {
             let result = (|| -> Result<TaskReport> {
@@ -768,7 +768,7 @@ impl PackReleases {
                     .enable_all()
                     .build()?
                     .block_on(pack_publish::verify_live_pack(&pack, &public_key, &access))?;
-                Ok(TaskReport::Installers(pack_artifacts::build(
+                Ok(TaskReport::Installer(pack_artifacts::build(
                     Some(&source),
                     &pack,
                     &public_key,

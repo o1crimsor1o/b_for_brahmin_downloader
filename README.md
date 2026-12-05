@@ -2,13 +2,13 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.31.0**.
+Current workspace version **0.36.0**.
 
-**Installing the live pack?** Open the Linux or Windows installer your publisher sent you, choose any optional content, and click **Start**. Reuse the same installer for future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
+**Installing the live pack?** Open the Windows installer your publisher sent you, choose any optional content, and click **Start**. Reuse the same installer for future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
 **Making a pack on Linux?** Choose the mods in B for Brahmin Manager. Publisher sends the reviewed pack to Proton Drive and can build the Windows installer you send to friends. [Pack maker guide](docs/mod-packs.md#make-a-pack-on-linux)
 
-**Browsing an older individual-mod catalogue?** Open the catalog with `brahmin-client-gui catalog-gui` and use the Viewer link from the person who shared it. Individual mods can be downloaded and removed from that catalog. [Downloader guide](docs/downloader.md)
+**Browsing an older individual-mod catalogue?** Open Downloader and use the Viewer link from the person who shared it. If Downloader opens a saved pack, start it with `catalog-gui` to open the catalog. [Downloader guide](docs/downloader.md)
 
 ## Quick help
 
@@ -16,7 +16,7 @@ Current workspace version **0.31.0**.
 - **Someone sent you the pack installer.** Open it to install the pack or get the latest update.
 - **You're sharing a pack.** Start in Manager to choose the files. Use Publisher to send the changes to Proton Drive, make a recovery backup, and build the EXE.
 
-Open **Help** in Publisher or in the Downloader catalog. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-client` or `man brahmin-admin`.
+Open **Help** in Publisher or in the Downloader catalog. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-admin`.
 
 ## Curated mod packs and shared artwork
 
@@ -32,7 +32,7 @@ Open **Mod packs** in Publisher. Use Settings for the pack's Viewer link, then e
 
 Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-The first successful pack publish builds `brahmin-pack-installer` for Linux and `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Pack Installers → Build Ready-to-Share Installers**.
+The first successful pack publish builds `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Windows Installer → Build Ready-to-Share Installer**.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 
@@ -120,12 +120,12 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 
 | Command | Build | Output |
 | --- | --- | --- |
-| `make linux` | Linux Publisher and Downloader | `target/linux-gui/release/` |
-| `make linux-gui` | Admin and client with desktop GUI and CLI | `target/linux-gui/release/` |
+| `make linux` | Linux Publisher GUI | `target/linux-gui/release/` |
+| `make linux-gui` | Linux Publisher GUI | `target/linux-gui/release/` |
 | `make windows` | Windows Downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
 | `make windows-gui` | Windows graphical downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
-| `make all` | Linux apps and the Windows Downloader | The platform output directories above |
-| `make install` | Install both Linux apps | `/usr/local/bin/` |
+| `make all` | Linux Publisher and Windows Downloader | The platform output directories above |
+| `make install` | Install Linux Publisher | `/usr/local/bin/` |
 | `make deb` / `make rpm` / `make aur` | A Debian, Fedora or Arch package of the committed HEAD | `dist/` |
 
 The Windows target uses `cargo xwin` from Linux and defaults to
@@ -136,8 +136,8 @@ artifact directory.
 
 ## Install on Linux
 
-`make install` installs `brahmin-admin-gui` and `brahmin-client-gui` to `/usr/local/bin` by default.
-Run any of these binaries without arguments to open its interface. Override
+`make install` installs `brahmin-admin-gui` to `/usr/local/bin` by default.
+Open Publisher from your desktop menu or run `brahmin-admin-gui`. Override
 `PREFIX` for a user-local install, or use `DESTDIR` to stage a package.
 
 ```sh
@@ -148,7 +148,7 @@ make install DESTDIR=/path/to/package-root
 `BINDIR` overrides the complete binary directory. For a system-wide install,
 run the install target with permissions to write to `/usr/local/bin` and with
 Cargo available in the command's environment. The install adds app-menu
-entries and icons for the two desktop programs.
+entry and icons for Publisher.
 
 To install a system package instead, build one from the committed checkout.
 Each target needs that distro's packaging tools (`devscripts` and `debhelper`,
@@ -185,5 +185,5 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 
 Use the `development` branch and commit each completed milestone there. Bump
 the shared workspace version for each milestone or patch. Run
-`brahmin-client-gui --version`, `brahmin-admin-gui --version`, or `proton-spike --version`
+`brahmin-client-gui.exe --version`, `brahmin-admin-gui --version`, or `proton-spike --version`
 to check a built binary.

@@ -2,7 +2,7 @@
 
 Making a mod pack for friends? Start with the [pack maker guide](mod-packs.md#make-a-pack-on-linux). This page covers the Publisher's shared mod list and Linux setup.
 
-Run `make linux` to build Publisher and Downloader.
+Run `make linux` to build Publisher.
 `make install` installs `brahmin-admin-gui` in `/usr/local/bin` by default.
 
 ## If this is your first time

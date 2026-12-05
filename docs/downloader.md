@@ -1,15 +1,15 @@
-# Windows and Linux downloader
+# Windows Downloader
 
-The desktop Downloader opens the live pack on Linux and Windows. Follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). The rest of this page covers older individual-mod catalogues in the catalog GUI.
+On Windows, Downloader opens the individual-mod catalog unless it has a saved pack connection. Run it with `catalog-gui` to open the catalog when a pack is configured. For a publisher-provided installer, follow the [pack installer guide](mod-packs.md#install-or-update-a-pack).
 
 ## Pick and download a mod
 
-1. Open the catalog with `brahmin-client-gui catalog-gui`. It loads the built-in catalog automatically.
+1. Open `brahmin-client-gui.exe` to load the built-in catalog. If Downloader has a saved pack, use the `catalog-gui` command to open the catalog.
 2. To use a different catalog, open **Settings**, replace the prefilled Viewer link with the full link including the part after `#`, and choose **Apply**. Enter a password only if you were given one separately.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
 4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
 
-You can run `brahmin-client pack-help` for the Windows pack steps, or `man brahmin-client` if you installed the Linux manual pages.
+Open the [pack installer guide](mod-packs.md#install-or-update-a-pack) for pack installation steps.
 
 ## Presets and catalog refresh
 
@@ -27,6 +27,7 @@ last loaded catalog if a refresh fails.
 From the repository root on Linux, run `make windows` with stable Rust,
 `cargo-xwin`, LLVM (its `llvm-rc` embeds the app icon), and the
 `x86_64-pc-windows-msvc` Rust target installed.
+The Windows GUI uses Direct3D 12 and prefers Windows’ WARP software renderer when available.
 The desktop Downloader is at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`. On a Windows development host, build it with `cargo build --locked --release -p brahmin-client` using the MSVC toolchain.
 
 From PowerShell in the directory containing the executable:
@@ -43,15 +44,6 @@ complete ID printed by `list` and install any prerequisites shown by the client.
 For Proton Drive QA, use the dummy share and a scratch directory. Its fixture
 is transfer test data and should stay out of a game installation.
 
-## Build and run on Linux
-
-Run `make linux` to build the Linux apps under `target/linux-gui/release/`. Run
-`make install` to install `brahmin-client-gui` in `/usr/local/bin`.
-
-```sh
-brahmin-client-gui
-brahmin-client-gui catalog-gui
-```
 
 ## Settings and Error log
 

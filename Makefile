@@ -1,5 +1,5 @@
-# make                build the Linux GUI apps (make linux)
-# make install        install them, with their desktop entries, icons and man pages, under PREFIX
+# make                build the Linux Publisher GUI (make linux)
+# make install        install Publisher, with its desktop entry, icons and man pages, under PREFIX
 # make windows        cross-compile the Windows client
 # make deb / rpm / aur  build a Debian, Fedora or Arch package of the committed HEAD into dist/
 .DEFAULT_GOAL := linux
@@ -18,45 +18,33 @@ INSTALL ?= install
 CARGO_ARGS ?=
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 ICON_SIZES := 32 48 64 128 256 512
-GUI_APPS := brahmin-client-gui brahmin-admin-gui
+LINUX_APP := brahmin-admin-gui
 WINDOWS_TARGET ?= x86_64-pc-windows-msvc
 WINDOWS_CARGO ?= $(CARGO) xwin
 
-LINUX_PACKAGES = -p brahmin-admin -p brahmin-client
+LINUX_PACKAGE = -p brahmin-admin
 
-.PHONY: all linux linux-gui linux-admin linux-client install deb rpm aur windows windows-client windows-gui windows-pack-installer
+.PHONY: all linux linux-gui linux-admin install deb rpm aur windows windows-client windows-gui windows-pack-installer
 
 all: linux windows
 
 linux: linux-gui
 
 linux-gui:
-	$(CARGO) build --locked --release $(LINUX_PACKAGES) --no-default-features --features gui --target-dir "$(TARGET_DIR)/linux-gui" $(CARGO_ARGS)
-
-.PHONY: linux-pack-installer
-linux-pack-installer: linux-gui
-	cp "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(TARGET_DIR)/linux-gui/release/brahmin-pack-installer"
+	$(CARGO) build --locked --release $(LINUX_PACKAGE) --no-default-features --features gui --target-dir "$(TARGET_DIR)/linux-gui" $(CARGO_ARGS)
 
 linux-admin:
 	$(CARGO) build --locked --release -p brahmin-admin --target-dir "$(TARGET_DIR)"
 
-linux-client:
-	$(CARGO) build --locked --release -p brahmin-client --target-dir "$(TARGET_DIR)"
-
 install: linux
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)"
 	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-admin" "$(DESTDIR)$(BINDIR)/brahmin-admin-gui"
-	$(INSTALL) -m 0755 "$(TARGET_DIR)/linux-gui/release/brahmin-client" "$(DESTDIR)$(BINDIR)/brahmin-client-gui"
 	$(INSTALL) -d "$(DESTDIR)$(MANDIR)/man1"
 	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin.1"
 	$(INSTALL) -m 0644 man/brahmin-admin.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-admin-gui.1"
-	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client.1"
-	$(INSTALL) -m 0644 man/brahmin-client.1 "$(DESTDIR)$(MANDIR)/man1/brahmin-client-gui.1"
-	for app in $(GUI_APPS); do \
-		$(INSTALL) -D -m 0644 "share/applications/$$app.desktop" "$(DESTDIR)$(APPDIR)/$$app.desktop" || exit 1; \
-		for size in $(ICON_SIZES); do \
-			$(INSTALL) -D -m 0644 "share/icons/$$app-$$size.png" "$(DESTDIR)$(ICONDIR)/$${size}x$${size}/apps/$$app.png" || exit 1; \
-		done; \
+	$(INSTALL) -D -m 0644 "share/applications/$(LINUX_APP).desktop" "$(DESTDIR)$(APPDIR)/$(LINUX_APP).desktop"
+	for size in $(ICON_SIZES); do \
+		$(INSTALL) -D -m 0644 "share/icons/$(LINUX_APP)-$$size.png" "$(DESTDIR)$(ICONDIR)/$${size}x$${size}/apps/$(LINUX_APP).png" || exit 1; \
 	done
 
 windows: windows-client

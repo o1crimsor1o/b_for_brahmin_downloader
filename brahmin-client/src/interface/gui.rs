@@ -20,13 +20,12 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
     };
     eframe::run_native(
         "B for Brahmin Downloader",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
+        crate::window::options(
+            egui::ViewportBuilder::default()
                 .with_inner_size([780.0, 560.0])
                 .with_app_id("brahmin-client-gui")
                 .with_icon(icon),
-            ..Default::default()
-        },
+        ),
         Box::new(move |context| {
             presentation::gui_style(&context.egui_ctx);
             let logo = context.egui_ctx.load_texture(
