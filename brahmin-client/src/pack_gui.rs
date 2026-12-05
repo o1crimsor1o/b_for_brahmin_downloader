@@ -13,7 +13,6 @@ use brahmin_core::{
     integrity::hash_reader, presentation, release::PackConnection, share_settings::ShareAccess,
     startup,
 };
-use eframe::egui;
 
 use crate::{
     pack_check::{self, InstallMode, InstallOffer, InstallTarget, PackActivity},
@@ -95,16 +94,14 @@ fn launch(
     };
     let choices = saved_choices(&app_data)?;
     let folders_file = folders_path(connection_file.as_deref(), &app_data);
-    eframe::run_native(
+    crate::window::run(
         "B for Brahmin · Mod Pack",
-        crate::window::options(
-            egui::ViewportBuilder::default()
-                .with_inner_size([660.0, 510.0])
-                .with_icon(icon),
-        ),
-        Box::new(move |context| {
-            installer_style(&context.egui_ctx);
-            let logo = context.egui_ctx.load_texture(
+        egui::ViewportBuilder::default()
+            .with_inner_size([660.0, 510.0])
+            .with_icon(icon),
+        move |context| {
+            installer_style(context);
+            let logo = context.load_texture(
                 "brahmin",
                 egui::ColorImage::from_rgba_unmultiplied(
                     [startup::GUI_LOGO_SIZE; 2],
@@ -112,7 +109,11 @@ fn launch(
                 ),
                 egui::TextureOptions::LINEAR,
             );
-            let detection = detect_install_folders(&folders_file, &context.egui_ctx)?;
+            let detection = if pack.is_empty() {
+                None
+            } else {
+                Some(detect_install_folders(&folders_file, context)?)
+            };
             let installer = Installer {
                 pack,
                 key,
@@ -122,7 +123,7 @@ fn launch(
                 game: String::new(),
                 games: Vec::new(),
                 documents: String::new(),
-                detection: Some(detection),
+                detection,
                 logo,
                 herd: presentation::Herd::new(),
                 status: "Choose your Fallout 76 folders, then click Start.".into(),
@@ -137,8 +138,8 @@ fn launch(
                 configure_game: true,
                 ignore_running_game: false,
             };
-            Ok(Box::new(installer))
-        }),
+            Ok(installer)
+        },
     )
     .map_err(|error| anyhow::anyhow!("opening the pack installer: {error}"))
 }
@@ -508,12 +509,8 @@ fn installer_style(ctx: &egui::Context) {
     });
 }
 
-impl eframe::App for Installer {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        presentation::gui_clear_color()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+impl crate::window::App for Installer {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.show(ui);
     }
 }

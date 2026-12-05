@@ -1,5 +1,5 @@
 Name:           b-for-brahmin-downloader
-Version:        0.37.0
+Version:        0.37.1
 Release:        1%{?dist}
 Summary:        Share Fallout 76 mods and mod packs
 License:        MIT

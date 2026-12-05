@@ -8,7 +8,6 @@ use brahmin_core::{
     size::format_bytes,
     startup,
 };
-use eframe::egui;
 
 use super::{Browser, HELP, Tab};
 
@@ -18,17 +17,15 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
         width: startup::GUI_LOGO_SIZE as u32,
         height: startup::GUI_LOGO_SIZE as u32,
     };
-    eframe::run_native(
+    crate::window::run(
         "B for Brahmin Downloader",
-        crate::window::options(
-            egui::ViewportBuilder::default()
-                .with_inner_size([780.0, 560.0])
-                .with_app_id("brahmin-client-gui")
-                .with_icon(icon),
-        ),
-        Box::new(move |context| {
-            presentation::gui_style(&context.egui_ctx);
-            let logo = context.egui_ctx.load_texture(
+        egui::ViewportBuilder::default()
+            .with_inner_size([780.0, 560.0])
+            .with_app_id("brahmin-client-gui")
+            .with_icon(icon),
+        move |context| {
+            presentation::gui_style(context);
+            let logo = context.load_texture(
                 "brahmin-logo",
                 egui::ColorImage::from_rgba_unmultiplied(
                     [startup::GUI_LOGO_SIZE; 2],
@@ -42,8 +39,8 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
                 screen: Screen::Main,
                 herd: Herd::new(),
             };
-            Ok(Box::new(application))
-        }),
+            Ok(application)
+        },
     )
     .map_err(|error| anyhow::anyhow!("opening the downloader window: {error}"))
 }
@@ -55,12 +52,8 @@ struct Application {
     herd: Herd,
 }
 
-impl eframe::App for Application {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        presentation::gui_clear_color()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+impl crate::window::App for Application {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.browser.poll();
         let split_y = ui.available_rect_before_wrap().center().y;
         let status = &self.browser.status;

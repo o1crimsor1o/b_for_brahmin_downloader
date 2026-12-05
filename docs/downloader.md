@@ -1,10 +1,10 @@
 # Windows Downloader
 
-On Windows, Downloader opens the individual-mod catalog unless it has a saved pack connection. Run it with `catalog-gui` to open the catalog when a pack is configured. For a publisher-provided installer, follow the [pack installer guide](mod-packs.md#install-or-update-a-pack).
+For the normal Windows pack workflow, open the EXE saved by Publisher and follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). The older individual-mod catalog opens with the explicit `catalog-gui` command.
 
 ## Pick and download a mod
 
-1. Open `brahmin-client-gui.exe` to load the built-in catalog. If Downloader has a saved pack, use the `catalog-gui` command to open the catalog.
+1. Run `brahmin-client-gui.exe catalog-gui` to open the individual-mod catalog.
 2. To use a different catalog, open **Settings**, replace the prefilled Viewer link with the full link including the part after `#`, and choose **Apply**. Enter a password only if you were given one separately.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
 4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
@@ -27,7 +27,7 @@ last loaded catalog if a refresh fails.
 From the repository root on Linux, run `make windows` with stable Rust,
 `cargo-xwin`, LLVM (its `llvm-rc` embeds the app icon), and the
 `x86_64-pc-windows-msvc` Rust target installed.
-The Windows GUI uses Direct3D 12 and prefers Windows’ WARP software renderer when available.
+The Windows GUI draws through the Windows desktop using CPU rendering, without requiring OpenGL, Direct3D, or a GPU.
 The desktop Downloader is at `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe`. On a Windows development host, build it with `cargo build --locked --release -p brahmin-client` using the MSVC toolchain.
 
 From PowerShell in the directory containing the executable:

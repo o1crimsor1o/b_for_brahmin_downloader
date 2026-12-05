@@ -2,21 +2,11 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.37.0**.
+Current workspace version **0.37.1**.
 
-**Installing the live pack?** Open the Windows installer your publisher sent you, choose any optional content, and click **Start**. Reuse the same installer for future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
+**Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, publish to Proton Drive, then choose **Save Windows installer…**. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
 
-**Making a pack on Linux?** Choose the mods in B for Brahmin Manager. Publisher sends the reviewed pack to Proton Drive and can build the Windows installer you send to friends. [Pack maker guide](docs/mod-packs.md#make-a-pack-on-linux)
-
-**Browsing an older individual-mod catalogue?** Open Downloader and use the Viewer link from the person who shared it. If Downloader opens a saved pack, start it with `catalog-gui` to open the catalog. [Downloader guide](docs/downloader.md)
-
-## Quick help
-
-- **Someone sent you a pack installer.** Open it and choose **Help with this pack**. You can also run `brahmin-client pack-help`.
-- **Someone sent you the pack installer.** Open it to install the pack or get the latest update.
-- **You're sharing a pack.** Start in Manager to choose the files. Use Publisher to send the changes to Proton Drive, make a recovery backup, and build the EXE.
-
-Open **Help** in Publisher or in the Downloader catalog. See the [security check](docs/security-audit.md) for the latest findings and fixes. On Linux, `make install` includes the manual pages. Read them with `man brahmin-admin`.
+**Windows Downloader.** Open the EXE from the publisher to download the pack, install files at the recorded paths, and apply the Fallout 76 config or view it for manual setup. Keep the same EXE for updates. [Player workflow](docs/mod-packs.md#install-or-update-a-pack)
 
 ## Curated mod packs and shared artwork
 

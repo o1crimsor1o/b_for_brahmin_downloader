@@ -56,9 +56,7 @@ windows-gui:
 	cp "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/$(WINDOWS_TARGET)/release/brahmin-client-gui.exe"
 
 windows-pack-installer:
-	@if [ -n "$${BRAHMIN_INSTALLER_PACK_ID}$${BRAHMIN_INSTALLER_PUBLIC_KEY}$${BRAHMIN_INSTALLER_VIEWER_LINK}" ]; then \
-		 test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Set all three installer pack setup values."; exit 1; }; \
-	fi
+	@test -n "$${BRAHMIN_INSTALLER_PACK_ID}" && test -n "$${BRAHMIN_INSTALLER_PUBLIC_KEY}" && test -n "$${BRAHMIN_INSTALLER_VIEWER_LINK}" || { echo "Use Save Windows installer in Publisher, or set all three installer pack values."; exit 1; }
 	$(WINDOWS_CARGO) build --locked --release --target "$(WINDOWS_TARGET)" -p brahmin-client --no-default-features --features gui --target-dir "$(TARGET_DIR)/windows-pack"
 	cp "$(TARGET_DIR)/windows-pack/$(WINDOWS_TARGET)/release/brahmin-client.exe" "$(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe"
 

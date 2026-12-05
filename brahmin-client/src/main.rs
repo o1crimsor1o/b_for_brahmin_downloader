@@ -77,24 +77,59 @@ async fn main() -> Result<()> {
             command == "gui" || command == "catalog-gui" || command == "pack-gui"
         });
     #[cfg(all(windows, feature = "gui"))]
+    if desktop {
+        let main_thread = std::thread::current().id();
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            previous_hook(panic);
+            if std::thread::current().id() == main_thread {
+                show_windows_error(&redact_error(&panic.to_string()));
+            }
+        }));
+    }
+    #[cfg(all(windows, feature = "gui"))]
     if !desktop {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         // GUI launches stay console-free. Command-line calls can write to the caller's terminal.
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
     run(args).await.map_err(|error| {
-        let message = ShareAccess::for_interactive_settings().redact(&format!("{error:#}"));
-        let message = pack_check::share_access().redact(&message);
+        let message = redact_error(&format!("{error:#}"));
         #[cfg(all(windows, feature = "gui"))]
         if desktop {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("B for Brahmin Downloader")
-                .set_description(&message)
-                .show();
+            show_windows_error(&message);
         }
         anyhow::anyhow!("{message}")
     })
+}
+
+fn redact_error(error: &str) -> String {
+    let message = ShareAccess::for_interactive_settings().redact(error);
+    pack_check::share_access().redact(&message)
+}
+
+#[cfg(all(windows, feature = "gui"))]
+fn show_windows_error(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let title: Vec<u16> = "B for Brahmin Downloader"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let message: Vec<u16> = message
+        .encode_utf16()
+        .filter(|&unit| unit != 0)
+        .chain([0])
+        .collect();
+    // Win32 reads these null-terminated buffers synchronously. The dialog needs no parent window.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 async fn run(mut args: Vec<OsString>) -> Result<()> {
@@ -496,10 +531,7 @@ fn open_desktop_pack() -> Result<()> {
             {
                 return Ok(());
             }
-            interface::gui(
-                detect_mod_directory().unwrap_or_default(),
-                default_apps_directory(),
-            )
+            pack_gui::run(String::new(), String::new(), pack_desktop_data()?)
         }
         _ => bail!("The installer build must include all three pack setup values."),
     }

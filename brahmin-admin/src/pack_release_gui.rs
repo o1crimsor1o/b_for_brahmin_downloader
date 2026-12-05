@@ -161,7 +161,7 @@ impl PackReleases {
         if ui
             .add_enabled(
                 !busy && self.confirm.is_none(),
-                egui::Button::new("Open Manager pack draft…"),
+                egui::Button::new("Open mod-pack JSON…"),
             )
             .clicked()
             && let Some(path) = rfd::FileDialog::new()
