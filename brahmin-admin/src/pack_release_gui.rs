@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -12,10 +11,9 @@ use brahmin_core::{presentation, share_settings::ShareAccess};
 use eframe::egui;
 
 use crate::{
-    pack_artifacts::{self, InstallerBuild},
+    pack_artifacts,
     pack_publish::{
-        self, CleanupMode, PublishControl, PublishProgress, PublishResult, PublishReview,
-        ReleaseAction,
+        self, CleanupMode, PublishControl, PublishProgress, PublishReview, ReleaseAction,
     },
 };
 
@@ -30,7 +28,6 @@ pub struct PackReleases {
     confirm: Option<ReleaseAction>,
     source: String,
     backup_folder: String,
-    installer_folder: Option<PathBuf>,
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
     progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
     publish_control: Option<Arc<PublishControl>>,
@@ -42,10 +39,10 @@ pub struct PackReleases {
 
 enum TaskReport {
     Release { preview: bool, text: String },
-    Installer(InstallerBuild),
+    Installer(String),
     Backup(String),
     DraftReview(PublishReview),
-    Published(PublishResult),
+    Published(String),
 }
 
 impl PackReleases {
@@ -76,7 +73,6 @@ impl PackReleases {
         match crate::pack_manifest::draft_contents(&path) {
             Ok((pack, destinations)) => {
                 if self.pack != pack {
-                    self.installer_folder = None;
                     self.publication.clear();
                 }
                 self.pack = pack;
@@ -100,7 +96,6 @@ impl PackReleases {
         self.approved_executables.clear();
         self.cleanup_preview = None;
         self.confirm = None;
-        self.installer_folder = None;
         self.report.clear();
     }
 
@@ -112,9 +107,8 @@ impl PackReleases {
                     self.report = text;
                     self.task = None;
                 }
-                Ok(Ok(TaskReport::Installer(build))) => {
-                    self.report = build.message;
-                    self.installer_folder = build.folder;
+                Ok(Ok(TaskReport::Installer(message))) => {
+                    self.report = message;
                     self.task = None;
                 }
                 Ok(Ok(TaskReport::Backup(report))) => {
@@ -127,11 +121,8 @@ impl PackReleases {
                     self.report.clear();
                     self.task = None;
                 }
-                Ok(Ok(TaskReport::Published(result))) => {
-                    self.report = result.message;
-                    if result.installer_folder.is_some() {
-                        self.installer_folder = result.installer_folder;
-                    }
+                Ok(Ok(TaskReport::Published(message))) => {
+                    self.report = message;
                     self.draft = None;
                     self.task = None;
                 }
@@ -186,58 +177,22 @@ impl PackReleases {
         }
 
         ui.add_enabled_ui(!busy && self.confirm.is_none(), |ui| {
-            if ui.button("Open Ready-to-Share Installer Folder").clicked() {
-                let result = (|| -> Result<()> {
-                    let folder = if let Some(folder) = &self.installer_folder {
-                        folder.clone()
-                    } else {
-                        let mut seed = crate::read_pack_seed(Path::new(self.seed.trim())).ok();
-                        let key = seed.as_mut().map(|seed| {
-                            let key = brahmin_core::release::SignedRelease::public_key_for_seed(seed);
-                            seed.fill(0);
-                            key
-                        });
-                        pack_artifacts::find_ready(Path::new(self.source.trim()), self.pack.trim(), key.as_deref(), &access.link)
-                            .context("Open Windows Installer and choose Build Ready-to-Share Installer")?
-                    };
-                    Command::new("xdg-open").arg(folder).spawn().context("opening the installer folder")?;
-                    Ok(())
-                })();
-                if let Err(error) = result {
-                    self.report = access.redact(&format!("{error:#}"));
-                }
+            if ui.button("Save Windows installer…").clicked() {
+                self.save_installer(ui, access);
             }
 
-            ui.collapsing("Windows Installer", |ui| {
-                ui.label("Give players brahmin-pack-installer on Linux or brahmin-pack-installer.exe on Windows. These builds open your pack automatically and keep working for future updates.");
+            ui.collapsing("Installer build settings", |ui| {
                 let label = ui.label("Downloader source folder");
-                if ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id).changed() {
-                    self.installer_folder = None;
-                }
+                ui.add(presentation::gui_text_input(&mut self.source)).labelled_by(label.id);
                 if ui.button("Choose source folder…").clicked()
                     && let Some(path) = rfd::FileDialog::new().pick_folder()
                 {
                     if let Some(path) = path.to_str() {
                         self.source = path.into();
-                        self.installer_folder = None;
                     } else {
                         self.report = "The source folder path must be valid UTF-8.".into();
                     }
                 }
-                let ready = !self.source.trim().is_empty() && !self.seed.trim().is_empty()
-                    && !self.pack.trim().is_empty() && !access.link.is_empty();
-                if self.seed.trim().is_empty() {
-                    ui.label("Choose a signing seed under Pack settings.");
-                }
-                if access.link.is_empty() {
-                    ui.label("Enter the pack’s Viewer link in Proton Drive settings.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(ready, egui::Button::new("Build Ready-to-Share Installer")).clicked() {
-                        self.build_installer(ui, access);
-                    }
-
-                });
             });
 
             ui.collapsing("Pack settings", |ui| {
@@ -245,7 +200,6 @@ impl PackReleases {
                 let label = ui.label("Pack ID");
                 if ui.add(presentation::gui_text_input(&mut self.pack)).labelled_by(label.id).changed() {
                     self.cleanup_preview = None;
-                    self.installer_folder = None;
                     self.report.clear();
                 }
             });
@@ -358,7 +312,6 @@ impl PackReleases {
             self.draft_review = None;
             self.approved_executables.clear();
             self.cleanup_preview = None;
-            self.installer_folder = None;
         }
     }
 
@@ -650,7 +603,6 @@ impl PackReleases {
         self.task = Some(receive);
         let control = review.as_ref().map(|_| Arc::new(PublishControl::default()));
         self.publish_control.clone_from(&control);
-        let source = PathBuf::from(self.source.trim());
         let state = Arc::new(Mutex::new(None));
         self.progress = Some(Arc::clone(&state));
         std::thread::spawn(move || {
@@ -673,10 +625,7 @@ impl PackReleases {
                             &root,
                             &access,
                             &mut progress,
-                            (
-                                control.as_deref().context("missing publish control")?,
-                                Some(&source),
-                            ),
+                            control.as_deref().context("missing publish control")?,
                         ))
                         .map(TaskReport::Published),
                     None => runtime
@@ -748,14 +697,33 @@ impl PackReleases {
         });
     }
 
-    fn build_installer(&mut self, ui: &egui::Ui, access: &ShareAccess) {
+    fn save_installer(&mut self, ui: &egui::Ui, access: &ShareAccess) {
+        if self.pack.trim().is_empty() || self.seed.trim().is_empty() || access.link.is_empty() {
+            self.report =
+                "Set the pack ID, signing seed, and Viewer link before saving an installer.".into();
+            return;
+        }
+        let Some(destination) = rfd::FileDialog::new()
+            .add_filter("Windows installer", &["exe"])
+            .set_file_name(pack_artifacts::INSTALLER_EXE)
+            .save_file()
+        else {
+            return;
+        };
+        if !destination
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            self.report = "Use an .exe filename for the Windows installer.".into();
+            return;
+        }
         let source = PathBuf::from(self.source.trim());
         let pack = self.pack.trim().to_owned();
         let seed = PathBuf::from(self.seed.trim());
         let access = access.clone();
         let ctx = ui.ctx().clone();
         let (send, receive) = mpsc::channel();
-        self.installer_folder = None;
         self.report =
             "Checking the live pack on Proton Drive, then building the Windows installer…".into();
         self.task = Some(receive);
@@ -768,12 +736,14 @@ impl PackReleases {
                     .enable_all()
                     .build()?
                     .block_on(pack_publish::verify_live_pack(&pack, &public_key, &access))?;
-                Ok(TaskReport::Installer(pack_artifacts::build(
+                pack_artifacts::build(
                     Some(&source),
                     &pack,
                     &public_key,
                     &access,
-                )))
+                    Some(&destination),
+                )
+                .map(TaskReport::Installer)
             })()
             .map_err(|error| access.redact(&format!("{error:#}")));
             let _ = send.send(result);

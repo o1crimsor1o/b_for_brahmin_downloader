@@ -2,7 +2,7 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.36.0**.
+Current workspace version **0.37.0**.
 
 **Installing the live pack?** Open the Windows installer your publisher sent you, choose any optional content, and click **Start**. Reuse the same installer for future updates. [Player guide](docs/mod-packs.md#install-or-update-a-pack)
 
@@ -32,7 +32,7 @@ Open **Mod packs** in Publisher. Use Settings for the pack's Viewer link, then e
 
 Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-The first successful pack publish builds `brahmin-pack-installer.exe` for Windows. Publisher signs the Windows EXE when Authenticode is configured. For a retry, open **Publisher → Mod packs → Windows Installer → Build Ready-to-Share Installer**.
+After publishing, choose **Save Windows installer…** in Publisher and choose where to save `brahmin-pack-installer.exe`. Send players that file. It installs future updates to the same pack. Publisher signs the EXE when Authenticode is configured.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

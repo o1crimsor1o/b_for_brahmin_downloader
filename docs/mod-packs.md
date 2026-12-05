@@ -14,7 +14,7 @@ Reopen the same installer to get future updates. **Advanced** contains folder ov
 
 ## Test the pack installer on Windows
 
-In Publisher, choose **Build Ready-to-Share Installer**, then **Open Ready-to-Share Installer Folder**. Open the EXE on a Windows test machine. Publisher remembers the installer folder for the Viewer link.
+In Publisher, choose **Save Windows installer…** and save the EXE where you can copy it to a Windows test machine.
 
 ## Make a pack on Linux
 
@@ -25,7 +25,7 @@ In Publisher, choose **Build Ready-to-Share Installer**, then **Open Ready-to-Sh
    To continue with a saved draft, open **Publisher → Mod packs → Open Manager pack draft** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
-6. After the first publish, the Publisher report lists the Windows installer path. Authenticode settings enable signing. Give players the EXE from **Open Ready-to-Share Installer Folder**. The same installer finds future updates.
+6. After publishing, choose **Save Windows installer…** and send players the EXE you saved. They can keep using it after you publish updates.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 
@@ -56,9 +56,7 @@ The Publisher desktop app uses its **Settings** screen for the Viewer link. Mana
 
 ## Make the Windows EXE
 
-Use **Publisher → Mod packs → Windows Installer**. Enter the folder where you downloaded the Downloader source files, make sure the pack ID and signing seed file match the pack, and confirm the Viewer link in Settings. Run **Build Ready-to-Share Installer**, then choose **Open installer folder** when it finishes. A signing certificate and timestamp service are needed the first time you set this up. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
-
-Publisher saves ready-to-share Windows installers under `ready-to-share/windows/` in the Downloader source folder. Point desktop shortcuts to the installer there so they keep working after a Cargo clean.
+Use **Publisher → Mod packs → Save Windows installer…** and choose where to save the EXE. If Publisher can’t find the checkout, select it under **Installer build settings**. Authenticode signing requires a certificate and a timestamp service. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 

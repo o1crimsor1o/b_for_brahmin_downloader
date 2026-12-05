@@ -7,22 +7,13 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::share_settings::ShareAccess;
 
 const TARGET_DIR: &str = "target/pack-installers";
-#[cfg(feature = "gui")]
-const SHARE_DIR: &str = "ready-to-share";
-const WINDOWS_SHARE_DIR: &str = "ready-to-share/windows";
-const INSTALLER_EXE: &str = "brahmin-pack-installer.exe";
+pub const INSTALLER_EXE: &str = "brahmin-pack-installer.exe";
 
 const SIGNING_VARIABLES: [&str; 3] = [
     "BRAHMIN_AUTHENTICODE_P12",
     "BRAHMIN_AUTHENTICODE_PASSWORD_FILE",
     "BRAHMIN_AUTHENTICODE_TIMESTAMP_URL",
 ];
-
-pub struct InstallerBuild {
-    pub message: String,
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    pub folder: Option<PathBuf>,
-}
 
 pub fn default_source() -> Option<PathBuf> {
     std::env::var_os("BRAHMIN_INSTALLER_SOURCE")
@@ -47,67 +38,13 @@ fn installer_source(folder: &Path) -> bool {
         && folder.join("brahmin-client/Cargo.toml").is_file()
 }
 
-fn share_index(directory: &Path, link: &str) -> Result<PathBuf> {
-    let (hash, _) = brahmin_core::integrity::hash_reader(link.as_bytes())?;
-    Ok(directory.join(format!(".{hash}.json")))
-}
-
-fn installer_identity(pack: &str, key: &str, link: &str) -> Result<String> {
-    let identity = serde_json::to_vec(&(pack, key, link))?;
-    Ok(brahmin_core::integrity::hash_reader(identity.as_slice())?.0)
-}
-
-#[cfg(feature = "gui")]
-pub fn find_ready(source: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
-    find_ready_in(&source.join(WINDOWS_SHARE_DIR), pack, key, link)
-        .or_else(|_| find_ready_in(&source.join(SHARE_DIR), pack, key, link))
-        .or_else(|_| find_ready_in(&source.join(TARGET_DIR).join(SHARE_DIR), pack, key, link))
-}
-
-#[cfg(feature = "gui")]
-fn find_ready_in(directory: &Path, pack: &str, key: Option<&str>, link: &str) -> Result<PathBuf> {
-    let identity = if let Some(key) = key {
-        installer_identity(pack, key, link)?
-    } else {
-        crate::store::read_json(&share_index(directory, link)?)
-            .context("no Windows installer has been built for this Viewer link")?
-    };
-    ensure!(
-        brahmin_core::integrity::is_sha256(&identity),
-        "invalid installer folder record"
-    );
-    let folder = directory.join(identity);
-    ensure!(
-        folder.join(INSTALLER_EXE).is_file(),
-        "no ready-to-share files were found for this pack"
-    );
-    Ok(folder)
-}
-
 pub fn build(
     source: Option<&Path>,
     pack: &str,
     public_key: &str,
     access: &ShareAccess,
-) -> InstallerBuild {
-    let result = build_impl(source, pack, public_key, access);
-    match result {
-        Ok(build) => build,
-        Err(error) => InstallerBuild {
-            message: access.redact(&format!(
-                "The Windows installer could not be built: {error:#}. Set the Downloader source folder in Publisher or BRAHMIN_INSTALLER_SOURCE, then use Build Ready-to-Share Installer."
-            )),
-            folder: None,
-        },
-    }
-}
-
-fn build_impl(
-    source: Option<&Path>,
-    pack: &str,
-    public_key: &str,
-    access: &ShareAccess,
-) -> Result<InstallerBuild> {
+    destination: Option<&Path>,
+) -> Result<String> {
     access.validate("Set the pack's Viewer link in Publisher Settings.")?;
     ensure!(
         access.password.is_empty(),
@@ -131,10 +68,6 @@ fn build_impl(
     let folder = source.join(TARGET_DIR);
     std::fs::create_dir_all(&folder)?;
     let _lock = crate::store::lock_catalog(&folder.join("build"))?;
-    let identity = installer_identity(pack, public_key, &access.link)?;
-    let share_directory = source.join(WINDOWS_SHARE_DIR);
-    let share_folder = share_directory.join(&identity);
-    std::fs::create_dir_all(&share_folder)?;
     let signed = SIGNING_VARIABLES
         .iter()
         .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
@@ -150,11 +83,16 @@ fn build_impl(
     };
     run_make(&source, windows_task, pack, public_key, access)
         .context("Windows installer build failed")?;
-    let executable = copy_for_sharing(
-        &folder,
-        &format!("{windows_folder}/{INSTALLER_EXE}"),
-        &share_folder,
-    )?;
+    let executable = folder.join(windows_folder).join(INSTALLER_EXE);
+    ensure!(
+        executable.is_file(),
+        "build did not produce {INSTALLER_EXE}"
+    );
+    if let Some(destination) = destination {
+        save_installer(&executable, destination)
+            .with_context(|| format!("saving installer to {}", destination.display()))?;
+    }
+    let executable = destination.unwrap_or(&executable);
     let windows_label = if signed {
         "Signed Windows installer"
     } else {
@@ -162,32 +100,20 @@ fn build_impl(
     };
     let mut message = format!("{windows_label}: {}", executable.display());
     if !signed {
-        message.push_str("\nTo sign Windows builds, configure all Authenticode settings and use Build Ready-to-Share Installer.");
+        message.push_str("\nConfigure Authenticode in Publisher to sign future installers.");
     }
-    if let Err(error) = share_index(&share_directory, &access.link)
-        .and_then(|path| crate::store::write_json(&path, &identity, true))
-    {
-        message.push_str(&format!(
-            "\nCould not save the installer folder for reopening: {error:#}"
-        ));
-    }
-    Ok(InstallerBuild {
-        message,
-        folder: Some(share_folder),
-    })
+    Ok(message)
 }
 
-fn copy_for_sharing(folder: &Path, relative: &str, share_folder: &Path) -> Result<PathBuf> {
-    let source = folder.join(relative);
-    ensure!(source.is_file(), "build did not produce {relative}");
-    let name = source
-        .file_name()
-        .context("installer filename is missing")?;
-    let destination = share_folder.join(name);
-    let staging = tempfile::NamedTempFile::new_in(share_folder)?;
-    std::fs::copy(&source, staging.path())?;
-    staging.persist(&destination)?;
-    Ok(destination)
+fn save_installer(source: &Path, destination: &Path) -> Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging = tempfile::NamedTempFile::new_in(parent)?;
+    std::fs::copy(source, staging.path())?;
+    staging.persist(destination)?;
+    Ok(())
 }
 
 fn run_make(
@@ -227,79 +153,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shares_only_the_windows_installer_and_reports_build_failures() -> Result<()> {
+    fn saves_installer_at_selected_path_and_preserves_it_if_rebuild_fails() -> Result<()> {
         let source = tempfile::tempdir()?;
+        let export = tempfile::tempdir()?;
+        let destination = export.path().join(INSTALLER_EXE);
         for folder in ["scripts", "brahmin-client"] {
             fs::create_dir(source.path().join(folder))?;
         }
         fs::write(source.path().join("scripts/sign-pack-installer.sh"), "")?;
         fs::write(source.path().join("brahmin-client/Cargo.toml"), "")?;
-        let makefile = r#"windows-pack-installer:
+        let makefile = source.path().join("Makefile");
+        fs::write(
+            &makefile,
+            r#"windows-pack-installer:
 	@mkdir -p $(TARGET_DIR)/windows-pack
-	@touch $(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe
+	@printf 'fixture' > $(TARGET_DIR)/windows-pack/brahmin-pack-installer.exe
 windows-pack-installer-signed:
 	@mkdir -p $(TARGET_DIR)/windows-pack-signed
-	@touch $(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe
-"#;
-        let path = source.path().join("Makefile");
-        fs::write(&path, makefile)?;
+	@printf 'fixture' > $(TARGET_DIR)/windows-pack-signed/brahmin-pack-installer.exe
+"#,
+        )?;
         let access = ShareAccess {
             link: "https://drive.proton.me/urls/TESTTOKEN#secret".into(),
             password: String::new(),
         };
         let key = brahmin_core::release::SignedRelease::public_key_for_seed(&[1; 32]);
-        let built = build(Some(source.path()), "pack", &key, &access);
-        assert!(built.message.contains("Windows installer:"));
-        assert!(!built.message.contains("build failed"));
-        let folder = built.folder.context("missing share folder")?;
-        assert_eq!(
-            folder.parent(),
-            Some(source.path().join(WINDOWS_SHARE_DIR).as_path())
-        );
-        assert_eq!(fs::read_dir(&folder)?.count(), 1);
-        assert!(folder.join("brahmin-pack-installer.exe").is_file());
-        #[cfg(feature = "gui")]
-        {
-            assert_eq!(
-                find_ready(source.path(), "pack", None, &access.link)?,
-                folder
-            );
-            assert_eq!(
-                find_ready(source.path(), "pack", Some(&key), &access.link)?,
-                folder
-            );
-            assert!(find_ready(source.path(), "pack", None, "different link").is_err());
-        }
+        let message = build(
+            Some(source.path()),
+            "pack",
+            &key,
+            &access,
+            Some(&destination),
+        )?;
+        assert!(message.contains(destination.to_str().unwrap()));
+        assert_eq!(fs::read(&destination)?, b"fixture");
 
         fs::write(
-            &path,
+            &makefile,
             "windows-pack-installer windows-pack-installer-signed:\n\t@false\n",
         )?;
-        let failed = build(Some(source.path()), "pack", &key, &access);
-        assert!(failed.message.contains("Windows installer build failed"));
-        assert!(failed.folder.is_none());
-        let protected = ShareAccess {
-            password: "test-72V4z1Lm".into(),
-            ..access.clone()
-        };
-        let blocked = build(Some(source.path()), "pack", &key, &protected);
-        assert!(blocked.message.contains("without a separate password"));
-        assert!(blocked.folder.is_none());
-        #[cfg(feature = "gui")]
-        {
-            fs::remove_dir_all(source.path().join(TARGET_DIR))?;
-            assert_eq!(
-                find_ready(source.path(), "pack", None, &access.link)?,
-                folder
-            );
-            let legacy = source.path().join(TARGET_DIR).join(SHARE_DIR);
-            fs::create_dir_all(legacy.parent().context("missing legacy parent")?)?;
-            fs::rename(source.path().join(WINDOWS_SHARE_DIR), &legacy)?;
-            assert_eq!(
-                find_ready(source.path(), "pack", None, &access.link)?.parent(),
-                Some(legacy.as_path())
-            );
-        }
+        assert!(
+            build(
+                Some(source.path()),
+                "pack",
+                &key,
+                &access,
+                Some(&destination)
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&destination)?, b"fixture");
         Ok(())
     }
 }

@@ -597,7 +597,7 @@ impl Installer {
         presentation::gui_brand(ui, &self.logo, "Mod Pack");
         if self.pack.is_empty() {
             ui.heading("Open the installer from your pack publisher");
-            ui.label("Use the ready-to-share brahmin-pack-installer.exe on Windows.");
+            ui.label("Use the brahmin-pack-installer.exe saved by your publisher.");
             return;
         }
         ui.strong(&self.pack);

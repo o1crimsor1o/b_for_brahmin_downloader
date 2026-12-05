@@ -1,3 +1,9 @@
+b-for-brahmin-downloader (0.37.0+local1) unstable; urgency=medium
+
+  * Save the Windows pack installer directly to a user-chosen location.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 22:29:14 -0500
+
 b-for-brahmin-downloader (0.36.0+local1) unstable; urgency=medium
 
   * Ship Publisher on Linux and build Downloader and pack installers for Windows.

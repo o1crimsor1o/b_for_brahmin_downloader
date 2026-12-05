@@ -182,12 +182,8 @@ async fn run() -> Result<()> {
             let key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
             seed.fill(0);
             pack_publish::verify_live_pack(pack, &key, &access).await?;
-            let outcome = pack_artifacts::build(source, pack, &key, &access);
-            println!("{}", outcome.message);
-            ensure!(
-                outcome.folder.is_some(),
-                "The Windows installer was not built"
-            );
+            let message = pack_artifacts::build(source, pack, &key, &access, None)?;
+            println!("{message}");
         }
         Some("pack-review") => {
             let [draft, seed, root] = args else {
