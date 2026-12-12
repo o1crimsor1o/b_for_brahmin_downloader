@@ -1,3 +1,8 @@
+//! Saved mod selections and local manifest export.
+//!
+//! The GUI calls this to change the private catalog. Every change reloads the catalog under its
+//! lock first, so it does not overwrite another process's edits.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -15,6 +20,11 @@ use {
     std::collections::{BTreeMap, BTreeSet},
 };
 
+/// Checks that no two shared files would install to the same path.
+///
+/// # Errors
+///
+/// Fails when two files collide or a path is unsafe.
 #[cfg(any(feature = "gui", test))]
 pub fn validation(catalog: &AdminCatalog) -> Result<()> {
     validate_destinations(
@@ -32,10 +42,13 @@ pub fn validation(catalog: &AdminCatalog) -> Result<()> {
     )
 }
 
+/// The upload choices for one mod.
 #[cfg(any(feature = "gui", test))]
 #[derive(Clone)]
 pub struct UploadMod {
+    /// Whether the mod is shared at all.
     pub shared: bool,
+    /// Whether each file is uploaded, by library path.
     pub files: BTreeMap<String, bool>,
 }
 
@@ -53,6 +66,13 @@ impl From<&CatalogMod> for UploadMod {
     }
 }
 
+/// Saves the upload choices for mods and standalone files, and returns the new catalog. `extras` is
+/// relative to `root`.
+///
+/// # Errors
+///
+/// Fails when a mod or file was removed, files collide, a standalone file cannot be shared, or the
+/// catalog cannot be saved.
 #[cfg(any(feature = "gui", test))]
 pub fn save(
     catalog_path: &Path,
@@ -81,15 +101,31 @@ pub fn save(
     Ok(catalog)
 }
 
+/// The contents of the mod editor.
 #[cfg(any(feature = "gui", test))]
 pub struct ModEdit<'a> {
+    /// ID of the mod being edited, or `None` for a new one.
     pub existing_id: Option<&'a str>,
+    /// Mod name.
     pub name: &'a str,
+    /// Version label.
     pub version: &'a str,
+    /// Nexus Mods URL. May be blank.
     pub nexus_url: &'a str,
+    /// Selected files, relative to the mods folder. Other files already in the mod are kept but not
+    /// uploaded.
     pub files: &'a BTreeSet<String>,
 }
 
+/// Adds or updates a mod and returns the new catalog. A new mod's ID is made from its name, and an
+/// edited mod keeps its ID.
+///
+/// New INI and JSON files are installed only when missing, so an update keeps a player's settings.
+///
+/// # Errors
+///
+/// Fails when a required field is blank, the mod was removed or its ID is taken, a file cannot be
+/// shared, files collide, or the catalog cannot be saved.
 #[cfg(any(feature = "gui", test))]
 pub fn save_mod(catalog_path: &Path, root: &Path, edit: ModEdit<'_>) -> Result<AdminCatalog> {
     let name = edit.name.trim();
@@ -194,15 +230,32 @@ pub fn save_mod(catalog_path: &Path, root: &Path, edit: ModEdit<'_>) -> Result<A
     Ok(catalog)
 }
 
+/// Returns the current UTC time in RFC 3339 format.
+///
+/// # Errors
+///
+/// Fails when the time cannot be formatted.
 pub fn timestamp() -> Result<String> {
     Ok(time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?)
 }
 
+/// Writes the saved catalog's public manifest beside it.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`export_catalog_manifest`], or when the catalog cannot be read.
 pub fn export_manifest(catalog_path: &Path, root: &Path) -> Result<PathBuf> {
     let catalog = store::load_or_create_catalog(catalog_path)?;
     export_catalog_manifest(&catalog, catalog_path, root)
 }
 
+/// Writes a catalog's public manifest beside `catalog_path` and returns its path. Nothing is
+/// uploaded.
+///
+/// # Errors
+///
+/// Fails when the manifest is invalid, a local source is missing or changed, or the private catalog
+/// itself has the manifest's name.
 pub fn export_catalog_manifest(
     catalog: &brahmin_core::catalog::AdminCatalog,
     catalog_path: &Path,
@@ -226,6 +279,7 @@ mod tests {
     use super::*;
     use brahmin_core::manifest::Manifest;
 
+    /// A mod keeps its ID through edits, its files are exported, and an unshared mod is left out.
     #[test]
     fn edits_an_existing_mod_and_exports_selected_attachments() -> Result<()> {
         let dir = tempfile::tempdir()?;

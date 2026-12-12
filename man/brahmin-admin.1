@@ -1,4 +1,4 @@
-.TH BRAHMIN-ADMIN 1 "" "B for Brahmin 0.37.2" "User Commands"
+.TH BRAHMIN-ADMIN 1 "" "B for Brahmin 0.37.3" "User Commands"
 .SH NAME
 brahmin-admin, brahmin-admin-gui \- share Fallout 76 mods from Linux
 .SH SYNOPSIS
@@ -12,32 +12,35 @@ Sign in on your Linux machine with
 .BR "proton-drive auth login" .
 In Proton Drive, share the folder as Viewer.
 In Publisher, open
-.B Settings
+.B "Advanced → Proton Drive settings"
 and enter the full Viewer link and the matching folder in your Proton Drive account.
-Choose
-.B "Check Proton Drive"
+In
+.BR "Advanced → Legacy Mod Catalog" ,
+choose
+.B "Catalog tools → Check Proton Drive"
 if you want to test the connection again.
 .SH SHARE A PACK
 In Manager, choose
-.BR "Make mod pack" .
+.BR "Publish Mod Pack" .
 Read the review to see which files will upload, which will be reused, and which will leave the pack.
 After publishing, open
-.B "Pack releases"
-in Publisher to view releases, roll back to an earlier pack, or retire the current pack.
+.B "Mod packs → Manage published releases"
+in Publisher to view releases, restore an earlier one, or stop new downloads of the current pack.
 Use
-.B "Windows installer"
-on that screen to build and sign the EXE once your signing setup is ready.
+.B "Save Windows installer"
+on the Mod packs screen to build the EXE.
+It is signed when your signing setup is ready.
 .SH KEEP A RECOVERY COPY
 Open
-.B "Pack recovery backup"
+.B "Back up publishing keys and release history"
 under
-.BR "Pack releases" .
-Choose a private folder and save a recovery copy before sharing the EXE.
+.BR "Mod packs" .
+Choose a private folder and create a private backup before sharing the EXE.
 It includes your signing seed, saved release history, and the details needed to find the pack in Proton Drive.
 Keep it somewhere only you can read.
 .SH HELP
 Open
-.B Help
+.B "Help → Publisher help"
 for a walkthrough.
 Run
 .B "brahmin-admin \-\-help"

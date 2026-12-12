@@ -1,15 +1,25 @@
+//! The preset editor.
+//!
+//! Edits collect in a [`Draft`] and reach the private catalog only when a publish succeeds. The
+//! draft remembers the presets it started from, so it can refuse to overwrite changes made
+//! elsewhere.
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::catalog::{AdminCatalog, ModList};
 
+/// Preset edits that are not saved yet.
 #[derive(Clone)]
 pub struct Draft {
+    /// Presets as they were when the draft began.
     original: BTreeMap<String, ModList>,
+    /// Presets with the edits applied.
     lists: BTreeMap<String, ModList>,
 }
 
 impl Draft {
+    /// Starts a draft from the catalog's saved presets.
     pub fn new(catalog: &AdminCatalog) -> Self {
         Self {
             original: catalog.mod_lists.clone(),
@@ -17,10 +27,12 @@ impl Draft {
         }
     }
 
+    /// Returns the edited presets by ID.
     pub fn lists(&self) -> &BTreeMap<String, ModList> {
         &self.lists
     }
 
+    /// Describes each edit, paired with the ID of its preset.
     pub fn changes(&self) -> Vec<(&str, String)> {
         let mut changes = Vec::new();
         for (id, list) in &self.lists {
@@ -47,6 +59,7 @@ impl Draft {
         changes
     }
 
+    /// Puts one preset back to its saved state.
     fn undo(&mut self, id: &str) {
         if let Some(original) = self.original.get(id) {
             self.lists.insert(id.to_owned(), original.clone());
@@ -55,10 +68,17 @@ impl Draft {
         }
     }
 
+    /// Returns whether anything was edited.
     pub fn pending(&self) -> bool {
         self.original != self.lists
     }
 
+    /// Writes the edits to a catalog in memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the catalog's presets differ from those the draft began with, or an edited preset
+    /// is invalid.
     pub fn apply(&self, catalog: &mut AdminCatalog) -> Result<()> {
         ensure!(
             catalog.mod_lists == self.original,
@@ -68,6 +88,12 @@ impl Draft {
         catalog.validate_mod_lists()
     }
 
+    /// Adds an empty preset and returns its ID, which is made from the name. A number is added when
+    /// the ID is taken or is the reserved `all`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name is blank.
     pub fn add(&mut self, name: &str) -> Result<String> {
         let name = name.trim();
         ensure!(!name.is_empty(), "Enter a preset name.");
@@ -93,6 +119,11 @@ impl Draft {
         Ok(id)
     }
 
+    /// Changes a preset's name. Its ID stays the same.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name is blank or the preset does not exist.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<()> {
         let name = name.trim();
         ensure!(!name.is_empty(), "Enter a preset name.");
@@ -103,10 +134,13 @@ impl Draft {
         Ok(())
     }
 
+    /// Removes a preset.
     pub fn delete(&mut self, id: &str) {
         self.lists.remove(id);
     }
 
+    /// Removes a mod from a preset, or adds it at the end. Does nothing when the preset does not
+    /// exist.
     pub fn toggle_mod(&mut self, preset: &str, mod_id: &str) {
         let Some(list) = self.lists.get_mut(preset) else {
             return;
@@ -119,22 +153,34 @@ impl Draft {
     }
 }
 
+/// State of the Presets screen.
 #[derive(Clone, Default)]
 pub struct Editor {
+    /// Current edits. `None` until the screen is opened.
     draft: Option<Draft>,
+    /// Position of the selected preset, in ID order.
     selected: usize,
+    /// Contents of the name field.
     name: String,
 }
 
 impl Editor {
+    /// Starts a draft unless one is already open.
     pub fn open(&mut self, catalog: &AdminCatalog) {
         self.draft.get_or_insert_with(|| Draft::new(catalog));
     }
 
+    /// Returns the draft when it has unsaved edits.
     pub fn pending(&self) -> Option<&Draft> {
         self.draft.as_ref().filter(|draft| draft.pending())
     }
 
+    /// Moves the pending edits onto an updated catalog, for example before an import is saved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the catalog changed a preset that also has pending edits. The draft is then kept
+    /// as it was.
     pub fn rebase(&mut self, catalog: &AdminCatalog) -> Result<()> {
         let Some(draft) = self.pending() else {
             self.discard(catalog);
@@ -160,11 +206,13 @@ impl Editor {
         Ok(())
     }
 
+    /// Drops all edits and starts again from the catalog.
     pub fn discard(&mut self, catalog: &AdminCatalog) {
         *self = Self::default();
         self.open(catalog);
     }
 
+    /// Returns the selected preset's ID.
     fn id(&self) -> Option<String> {
         self.draft
             .as_ref()?
@@ -174,6 +222,11 @@ impl Editor {
             .cloned()
     }
 
+    /// Adds a preset named in the name field and selects it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen is not open or the name is blank.
     fn add(&mut self) -> Result<()> {
         let draft = self.draft.as_mut().context("Open Presets first.")?;
         let id = draft.add(&self.name)?;
@@ -182,6 +235,11 @@ impl Editor {
         Ok(())
     }
 
+    /// Renames the selected preset to the text in the name field.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no preset is selected or the name is blank.
     fn rename(&mut self) -> Result<()> {
         let id = self.id().context("Select a preset to rename.")?;
         if let Some(draft) = &mut self.draft {
@@ -191,6 +249,7 @@ impl Editor {
         Ok(())
     }
 
+    /// Deletes the selected preset and keeps the selection in range.
     fn delete(&mut self) {
         if let Some(id) = self.id()
             && let Some(draft) = &mut self.draft
@@ -201,6 +260,7 @@ impl Editor {
         }
     }
 
+    /// Adds or removes a mod in the selected preset.
     fn toggle_mod(&mut self, id: &str) {
         if let Some(preset) = self.id()
             && let Some(draft) = &mut self.draft
@@ -209,6 +269,7 @@ impl Editor {
         }
     }
 
+    /// Undoes the edits to one preset and keeps the selection in range.
     fn undo(&mut self, id: &str) {
         if let Some(draft) = &mut self.draft {
             draft.undo(id);
@@ -216,6 +277,11 @@ impl Editor {
         }
     }
 
+    /// Draws the Presets screen.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from an add or rename chosen in this frame.
     #[cfg(feature = "gui")]
     pub fn gui(&mut self, ui: &mut eframe::egui::Ui, catalog: &AdminCatalog) -> Result<()> {
         use eframe::egui;

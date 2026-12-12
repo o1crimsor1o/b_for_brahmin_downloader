@@ -1,4 +1,9 @@
 //! Curated-pack payload identities and incremental upload planning.
+//!
+//! A pack is one curated set of files installed together, unlike the individual mods in
+//! [`crate::manifest`]. Its manifest is immutable and reached through a signed
+//! [`crate::release::CurrentRelease`]. Payloads are stored once under their SHA-256, so renames and
+//! repeated files cost no upload.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,43 +12,63 @@ use serde::{Deserialize, Serialize};
 
 use crate::{integrity::is_sha256, manifest::is_relative_path};
 
+/// The folder a pack file's destination is relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallRoot {
+    /// The Fallout 76 game folder.
     Game,
+    /// The `Fallout 76` folder in the user's Documents.
     Documents,
 }
 
+/// One installed file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackFile {
+    /// Folder the destination is relative to.
     pub root: InstallRoot,
+    /// Slash-separated install path.
     pub destination: String,
+    /// SHA-256 of the contents, in lowercase hexadecimal.
     pub sha256: String,
+    /// Exact size in bytes.
     pub size_bytes: u64,
 }
 
 impl PackFile {
+    /// Returns the payload's path in the share.
     pub fn payload_path(&self) -> String {
         format!("pack/payloads/{}", self.sha256)
     }
 }
 
 /// The wire manifest for the file-transfer prototype.
+///
+/// Unknown fields are rejected, so an older installer refuses a manifest it does not fully
+/// understand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackManifest {
+    /// Format version. Only 1 is supported.
     pub schema_version: u32,
+    /// Permanent pack ID.
     pub pack_id: String,
+    /// Version label shown to players.
     pub version: String,
+    /// Every file in the pack, including optional ones.
     pub files: Vec<PackFile>,
+    /// Archives to register in the game's INI.
     #[serde(default)]
     pub archives: ArchiveLists,
+    /// Game destinations used by each adult-content mod, which players must opt in to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nsfw_mods: BTreeMap<String, Vec<String>>,
     /// Game destinations owned by each mod, including shared dependencies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mod_files: BTreeMap<String, Vec<String>>,
+    /// Accepts and ignores the `xscal` field from manifests made before 0.25.1, which unknown-field
+    /// rejection would otherwise refuse.
     #[serde(
         default,
         rename = "xscal",
@@ -53,20 +78,30 @@ pub struct PackManifest {
     pub legacy_xscal: (),
 }
 
+/// Consumes the old `xscal` value without interpreting it.
+///
+/// # Errors
+///
+/// Returns any error from the deserializer.
 fn discard_xscal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(drop)
 }
 
+/// Archive names for the two INI load lists, in load order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveLists {
+    /// Names for `sResourceArchive2List`.
     #[serde(default)]
     pub archive2: Vec<String>,
+    /// Names for `sResourceIndexFileList`.
     #[serde(default)]
     pub index: Vec<String>,
 }
 
 impl ArchiveLists {
+    /// Returns an `[Archive]` section ready to paste into the game's custom INI. Empty lists are
+    /// left out, and lines end in CRLF because the file is edited on Windows.
     pub fn snippet(&self) -> String {
         let mut text = String::from("[Archive]\r\nbInvalidateOlderFiles=1\r\n");
         for (key, names) in [
@@ -82,7 +117,15 @@ impl ArchiveLists {
 }
 
 impl PackManifest {
-    /// Return the install selection while keeping archive metadata in master order.
+    /// Returns the install selection while keeping archive metadata in master order.
+    ///
+    /// Adult-content mods outside `opted_in` are dropped with the files listed for them in
+    /// `nsfw_mods`, except files that an opted-in adult-content mod also lists there. The publisher
+    /// must leave files that a standard mod needs out of `nsfw_mods`, as Manager's export does.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the manifest is invalid before or after the selection.
     pub fn select(mut self, opted_in: &BTreeSet<String>) -> Result<Self> {
         self.validate()?;
         let mut skipped = BTreeSet::new();
@@ -109,6 +152,7 @@ impl PackManifest {
         Ok(self)
     }
 
+    /// Drops destinations from mod ownership, along with mods left owning nothing.
     fn retain_mod_files(&mut self, keep: impl Fn(&str) -> bool) {
         self.mod_files.retain(|_, paths| {
             paths.retain(|path| keep(path));
@@ -116,6 +160,13 @@ impl PackManifest {
         });
     }
 
+    /// Checks every rule the installer relies on.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the schema is unsupported, a required field is empty, a file is malformed or
+    /// repeated, ownership or adult-content groups name a missing game file, or an archive is
+    /// repeated or has no file in `Data`.
     pub fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unsupported pack manifest schema");
         ensure!(!self.pack_id.trim().is_empty(), "missing pack ID");
@@ -173,15 +224,26 @@ impl PackManifest {
     }
 }
 
+/// Which payloads to upload and which are already in the share. Each distinct payload appears once.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PayloadPlan<'a> {
+    /// Payloads that are new, missing, or unverified.
     pub upload: Vec<&'a PackFile>,
+    /// Payloads already verified in the share.
     pub reuse: Vec<&'a PackFile>,
+    /// Total size of the payloads to upload.
     pub upload_bytes: u64,
 }
 
+/// Splits a pack's payloads into uploads and reusable objects.
+///
 /// Only objects verified through the Viewer link on an earlier run qualify for
 /// reuse. Their current listing must also contain the expected path and size.
+///
+/// # Errors
+///
+/// Fails when a destination is unsafe or repeated, a hash is malformed, one payload has two sizes,
+/// or the upload total overflows.
 pub fn plan_payloads<'a>(
     files: &'a [PackFile],
     verified_hashes: &BTreeSet<String>,
@@ -237,6 +299,7 @@ pub fn plan_payloads<'a>(
 mod tests {
     use super::*;
 
+    /// A manifest with the old `xscal` field still parses and keeps every file.
     #[test]
     fn keeps_all_address_libraries_from_a_legacy_manifest() -> Result<()> {
         let steam = "Data/XSCAL/AddressLibrary/steam.bin";
@@ -282,6 +345,7 @@ mod tests {
         Ok(())
     }
 
+    /// Renamed files reuse their payload, and a payload missing from the share uploads once.
     #[test]
     fn reuses_renamed_bytes_and_repairs_missing_shared_payload_once() -> Result<()> {
         let original = PackFile {

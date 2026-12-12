@@ -1,3 +1,12 @@
+//! Authenticated Proton Drive access through the official `proton-drive` CLI.
+//!
+//! [`CliBackend`] writes by running the CLI, which must be on `PATH` and signed in. Reads go
+//! through the public Viewer link, so every verification sees what a downloader would see.
+//!
+//! Remote names can be renamed or swapped between a check and a write. Folders are therefore
+//! addressed by the node ID that was checked, which the CLI accepts as the last path component.
+//! Such a path is called pinned here.
+
 use std::{
     collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex, time::Duration,
 };
@@ -9,27 +18,43 @@ use brahmin_core::backend::{
 use serde::Deserialize;
 use tokio::process::Command;
 
+/// Waits before checking again for a Viewer link that was just created.
 const LINK_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
 
+/// The parts of the CLI's JSON node description that are used here.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DriveNode {
+    /// Node ID in `<volume>~<link>` form.
     uid: String,
+    /// `file` or `folder`.
     #[serde(rename = "type")]
     kind: String,
+    /// Decrypted name.
     name: NodeName,
+    /// The signed-in account's role on this node.
     direct_role: String,
+    /// Whether the node is shared in any way.
     is_shared: bool,
+    /// Whether the node has a public link. Missing when the CLI does not report it.
     is_shared_by_url: Option<bool>,
 }
 
+/// A node name, which the CLI may fail to decrypt.
 #[derive(Deserialize)]
 struct NodeName {
+    /// Whether decryption succeeded.
     ok: bool,
+    /// The name, when it is readable.
     value: Option<String>,
 }
 
 impl DriveNode {
+    /// Checks that the account owns the node and nobody else has access. `path` is for the error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the node is shared, not owned, or its sharing state is unknown.
     fn ensure_owned_private(&self, path: &str) -> Result<()> {
         ensure!(
             self.direct_role == "admin" && !self.is_shared && self.is_shared_by_url == Some(false),
@@ -39,6 +64,11 @@ impl DriveNode {
     }
 }
 
+/// Replaces a path's last component with its node ID.
+///
+/// # Errors
+///
+/// Fails when the ID is malformed or the path has no parent.
 fn pinned_path(path: &str, uid: &str) -> Result<String> {
     ensure!(
         !uid.is_empty()
@@ -54,14 +84,23 @@ fn pinned_path(path: &str, uid: &str) -> Result<String> {
     Ok(format!("{parent}/{uid}"))
 }
 
+/// Writes through the CLI and reads through the Viewer link.
+///
+/// Call [`Self::verify_publish_destination`] before uploading to the public share. It pins the
+/// folder, and every later upload must then stay inside it.
 pub struct CliBackend {
+    /// Reader for the Viewer link.
     public: PublicLinkBackend,
+    /// Pinned path of the verified share. `None` until it is verified, and for private uploads.
     publication: Option<String>,
+    /// Viewer link and node ID of the pack payload folder, once looked up.
     payload_directory_id: tokio::sync::OnceCell<(String, String)>,
+    /// Pinned paths of share folders already resolved, keyed by their readable path.
     publish_directories: Mutex<BTreeMap<String, String>>,
 }
 
 impl CliBackend {
+    /// Creates a backend. `password` is the separate share password, when the link has one.
     pub fn new(password: Option<String>) -> Self {
         Self {
             public: PublicLinkBackend::new(password).with_session_reuse(),
@@ -71,11 +110,23 @@ impl CliBackend {
         }
     }
 
+    /// Downloads a private file into a local folder under its own name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the CLI cannot download it.
     pub async fn download_private_file(remote_path: &str, directory: &Path) -> Result<()> {
         Self::filesystem("download", &[remote_path.as_ref(), directory.as_os_str()]).await?;
         Ok(())
     }
 
+    /// Checks that an authenticated folder and a Viewer link are the same folder, then limits
+    /// uploads to it. Returns the pinned path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the folder has no public link, the link cannot be opened, or they are different
+    /// folders.
     pub async fn verify_publish_destination(
         &mut self,
         path: &str,
@@ -97,6 +148,11 @@ impl CliBackend {
         Ok(verified)
     }
 
+    /// Checks that the CLI can be started.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `proton-drive` is not on `PATH` or exits with an error.
     #[cfg(feature = "gui")]
     pub async fn check_cli() -> Result<()> {
         let status = Self::command()
@@ -110,6 +166,11 @@ impl CliBackend {
         Ok(())
     }
 
+    /// Checks that the CLI is signed in.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the account's files cannot be listed.
     #[cfg(feature = "gui")]
     pub async fn check_account() -> Result<()> {
         Self::filesystem("list", &["/my-files".as_ref()]).await?;
@@ -118,6 +179,13 @@ impl CliBackend {
 
     /// Moves each `(path, uid)` to Trash after checking that both the Viewer
     /// link and the authenticated folder still resolve it to that node.
+    ///
+    /// Files before a failure stay in Trash.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be verified, a file changed since it was listed, or the CLI
+    /// cannot move it.
     pub async fn trash_public_files(
         &mut self,
         root: &str,
@@ -142,6 +210,11 @@ impl CliBackend {
         Ok(())
     }
 
+    /// Lists the names of the files in a private folder. Unreadable names are left out.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the folder cannot be listed.
     pub async fn list_private_files(path: &str) -> Result<Vec<String>> {
         let items: Vec<DriveNode> =
             serde_json::from_value(Self::filesystem("list", &[path.as_ref()]).await?)
@@ -153,6 +226,16 @@ impl CliBackend {
             .collect())
     }
 
+    /// Returns the pinned path of an upload folder inside the verified share, creating missing
+    /// folders.
+    ///
+    /// Paths are returned as given when no share has been verified, which is the case for private
+    /// uploads.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is outside the share or unsafe, a name starts with `-` and could be read
+    /// as a CLI option, a folder name is ambiguous, or the CLI fails.
     async fn destination_for_upload(&self, path: &str) -> Result<String> {
         let Some(root) = &self.publication else {
             return Ok(path.to_owned());
@@ -227,6 +310,13 @@ impl CliBackend {
         Ok(pinned)
     }
 
+    /// Checks that a private file can be written without anyone else having access. Returns the
+    /// pinned folder path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a folder on the path or an existing file of that name is shared, the name is
+    /// ambiguous, or a name cannot be read.
     pub async fn verify_private_backup_directory(path: &str, filename: &str) -> Result<String> {
         let subpath = path
             .strip_prefix("/my-files/")
@@ -272,6 +362,10 @@ impl CliBackend {
 
     /// Reads the publish folder's metadata. A link created moments ago can take a few seconds to show on the
     /// folder, so a folder without one is checked again before giving up.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is not a folder or still has no public link after the retries.
     async fn shared_folder_info(path: &str) -> Result<DriveNode> {
         for delay in LINK_RETRY_DELAYS {
             let node = Self::node_info(path).await?;
@@ -292,11 +386,22 @@ impl CliBackend {
         Ok(node)
     }
 
+    /// Reads a node's metadata.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the CLI cannot find or describe it.
     async fn node_info(path: &str) -> Result<DriveNode> {
         serde_json::from_value(Self::filesystem("info", &[path.as_ref()]).await?)
             .context("reading Proton Drive node metadata")
     }
 
+    /// Uploads a pack payload into the verified share and returns its node ID.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the destination is outside the share, the upload fails, or the uploaded file
+    /// cannot be found.
     pub async fn upload_pack_payload(&self, local: &Path, directory: &str) -> Result<String> {
         let directory = self.destination_for_upload(directory).await?;
         Self::upload_to_directory(local, &directory).await?;
@@ -312,6 +417,11 @@ impl CliBackend {
         Ok(node.uid)
     }
 
+    /// Uploads a file into a remote folder under its local name, replacing a file of that name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the source is not a regular file or the CLI fails.
     async fn upload_to_directory(local_path: &Path, remote_path: &str) -> Result<()> {
         let local_path = std::path::absolute(local_path).context("resolving upload source")?;
         ensure!(local_path.is_file(), "upload source must be a regular file");
@@ -330,9 +440,11 @@ impl CliBackend {
         Ok(())
     }
 
+    /// Prepares a CLI process that is killed if its future is dropped.
     fn command() -> Command {
         let mut command = Command::new("proton-drive");
         command
+            // The CLI has no use for the share's secrets, so keep them out of its environment.
             .env_remove("BRAHMIN_SHARE_URL")
             .env_remove("BRAHMIN_SHARE_PASSWORD")
             .stdin(Stdio::null())
@@ -340,6 +452,12 @@ impl CliBackend {
         command
     }
 
+    /// Runs `proton-drive filesystem <command> --json` and returns its output.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the CLI cannot start, exits with an error, prints invalid JSON, or reports
+    /// `"success": false`.
     async fn filesystem(command: &str, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value> {
         let output = Self::command()
             .args(["filesystem", command])
@@ -431,6 +549,7 @@ impl ProtonBackend for CliBackend {
 mod tests {
     use super::*;
 
+    /// A folder name that the CLI could parse as an option is refused before anything runs.
     #[tokio::test]
     async fn rejects_folder_names_that_look_like_cli_options() {
         let mut backend = CliBackend::new(None);

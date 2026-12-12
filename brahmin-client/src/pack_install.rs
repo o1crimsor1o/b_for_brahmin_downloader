@@ -1,4 +1,15 @@
 //! Transactional installation of an already verified curated pack.
+//!
+//! An operation works in this order:
+//!
+//! 1. Payloads are copied to `.brahmin-pack/payloads` in the game folder and verified.
+//! 2. The planned change is saved to `.brahmin-pack/state.json` as pending.
+//! 3. Files are placed or deleted one at a time.
+//! 4. The state is saved again without the pending change.
+//!
+//! If step 3 is interrupted, the next operation moves every file back before doing anything else.
+//! If it fails, the files are moved back at once. A file that matches neither the old nor the new
+//! contents belongs to the player and is never overwritten.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -16,32 +27,48 @@ use tempfile::NamedTempFile;
 
 use crate::download::{destination, ensure_directory, existing_regular_file, write_json};
 
+/// Folder for the installer's own data, inside the game folder.
 const STATE_DIR: &str = ".brahmin-pack";
 
+/// Contents of `state.json`.
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
+    /// Documents folder the pack was installed with. Later operations have to use the same one.
     documents: Option<PathBuf>,
+    /// Every archive this installer ever listed, so old ones can be removed from the INI.
     #[serde(default)]
     known_archives: ArchiveLists,
+    /// The installed pack.
     current: Option<PackManifest>,
+    /// The pack to go back to on undo. `None` means removing the pack.
     undo: Option<PackManifest>,
+    /// An operation that did not finish.
     pending: Option<Transaction>,
 }
 
+/// Install folder and uppercase path, because Windows ignores letter case.
 type DestinationKey = (InstallRoot, String);
 
+/// A change in progress.
 #[derive(Default, Serialize, Deserialize)]
 struct Transaction {
+    /// The pack being installed, or `None` when it is being removed.
     next: Option<PackManifest>,
+    /// The current pack with edited configs in place of the original ones, when those were backed
+    /// up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backed_up_previous: Option<PackManifest>,
+    /// Configs to leave alone.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept: BTreeSet<DestinationKey>,
 }
 
+/// Edited configs an update would replace. Returned as an error so that the user can decide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigReview {
+    /// Hash of the new manifest, so an approval is valid for one update only.
     manifest_hash: String,
+    /// The configs as they are now.
     pub files: Vec<PackFile>,
 }
 
@@ -53,26 +80,46 @@ impl std::fmt::Display for ConfigReview {
 
 impl std::error::Error for ConfigReview {}
 
+/// What to do with configs the player edited.
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 pub enum ConfigPolicy {
+    /// Leave them as they are.
     Keep,
+    /// Return a [`ConfigReview`] if the pack has new versions of them.
     Review,
+    /// Back them up and replace them, if this review is still accurate.
     Replace(ConfigReview),
 }
 
+/// What installing a pack would change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallPreview {
+    /// Version that is installed now.
     pub installed: Option<String>,
+    /// Version to install.
     pub incoming: String,
+    /// Whether the pack is installed and all its files exist.
     pub up_to_date: bool,
+    /// Files that would be deleted.
     pub removals: Vec<String>,
+    /// Files in the way. The pack cannot be installed while there are any.
     pub conflicts: Vec<String>,
+    /// Bytes of edited configs that a replacement would back up.
     pub backup_bytes: u64,
+    /// Hash of the folders, both manifests, and the local files. Any change makes the preview
+    /// outdated.
     fingerprint: String,
+    /// Free bytes needed for installing in the game and Documents folders.
     required_space: [u64; 2],
 }
 
 impl InstallPreview {
+    /// Checks for enough space to download and install, adding up needs on the same drive.
+    /// `download` is in bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a drive is too full.
     pub fn check_download_space(
         &self,
         game: &Path,
@@ -88,34 +135,58 @@ impl InstallPreview {
     }
 }
 
+/// An operation on the installed pack.
 pub enum Action<'a> {
+    /// Reports what an install would change.
     Preview {
+        /// Pack to install.
         manifest: &'a PackManifest,
+        /// Receives the result.
         output: std::sync::mpsc::Sender<InstallPreview>,
     },
+    /// Installs or updates a pack.
     Apply {
+        /// Pack to install.
         manifest: &'a PackManifest,
+        /// Folder with the downloaded payloads.
         cache: &'a Path,
+        /// What to do with edited configs.
         configs: ConfigPolicy,
+        /// Preview the user approved, if any.
         reviewed: Option<&'a InstallPreview>,
     },
+    /// Goes back to the state before the last install. When that state had a pack, running it again undoes the undo.
     Undo,
+    /// Works on the archive settings in the game's INI.
     Config(crate::pack_config::Action),
 }
 
+/// Whether the game has to be closed before files change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunningGameCheck {
+    /// Refuse while the game is running.
     #[default]
     RequireClosed,
+    /// Do not look. For players whose other copy of the game is running.
     #[cfg(any(feature = "gui", test))]
     Ignore,
 }
 
 impl RunningGameCheck {
+    /// Checks that the game is closed, if required.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the game is running or that cannot be determined.
     pub fn enforce(self) -> Result<()> {
         self.enforce_with(check_game_closed)
     }
 
+    /// Applies the setting to any check.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from `check`.
     fn enforce_with(self, check: impl FnOnce() -> Result<()>) -> Result<()> {
         match self {
             Self::RequireClosed => check(),
@@ -125,10 +196,22 @@ impl RunningGameCheck {
     }
 }
 
+/// Runs an operation with the game closed.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`run_with_game_check`].
 pub fn run(game: &Path, documents: &Path, action: Action<'_>) -> Result<()> {
     run_with_game_check(game, documents, action, RunningGameCheck::RequireClosed)
 }
 
+/// Runs an operation, after recovering from an interrupted one.
+///
+/// # Errors
+///
+/// Fails when the folders are unsuitable or differ from the earlier ones, another operation or the
+/// game is running, recovery fails, or the operation cannot be completed. Returns [`ConfigReview`]
+/// when edited configs need a decision.
 pub fn run_with_game_check(
     game: &Path,
     documents: &Path,
@@ -317,6 +400,12 @@ pub fn run_with_game_check(
     save(&record_path, &record)
 }
 
+/// Works out what installing `incoming` would change, and that its folders can be written.
+///
+/// # Errors
+///
+/// Fails when the pack is invalid, another pack is installed, a file cannot be read, or a folder is
+/// not writable or too full.
 fn inspect(
     roots: [&PathBuf; 2],
     store: &Path,
@@ -412,6 +501,14 @@ fn inspect(
     Ok(preview)
 }
 
+/// Returns the space an install needs in the game and Documents folders.
+///
+/// Payloads missing from the store are counted, plus the largest file in each folder, because a
+/// file is replaced only after its new copy is complete.
+///
+/// # Errors
+///
+/// Fails when a drive is too full or the total overflows.
 fn check_install_space(
     roots: [&PathBuf; 2],
     store: &Path,
@@ -448,6 +545,11 @@ fn check_install_space(
     Ok([game, documents])
 }
 
+/// Checks space per drive, adding up the folders that share one.
+///
+/// # Errors
+///
+/// Fails when a drive is too full.
 fn check_volumes<'a>(locations: impl IntoIterator<Item = (&'a Path, u64, &'a str)>) -> Result<()> {
     let mut volumes = BTreeMap::new();
     for (path, required, label) in locations {
@@ -468,12 +570,14 @@ fn check_volumes<'a>(locations: impl IntoIterator<Item = (&'a Path, u64, &'a str
     Ok(())
 }
 
+/// Returns an ID for the drive that holds a path, or `None` when it cannot be determined.
 #[cfg(unix)]
 fn volume_key(path: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     Some(fs::metadata(path).ok()?.dev().to_string())
 }
 
+/// Returns an ID for the drive that holds a path, or `None` when it cannot be determined.
 #[cfg(windows)]
 fn volume_key(path: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -506,12 +610,22 @@ fn volume_key(path: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&volume[..end]).to_lowercase())
 }
 
+/// Adds up sizes.
+///
+/// # Errors
+///
+/// Fails on overflow, or with the first error among the sizes.
 pub(crate) fn bytes_required(sizes: impl IntoIterator<Item = Result<u64>>) -> Result<u64> {
     sizes.into_iter().try_fold(0u64, |total, size| {
         total.checked_add(size?).context("pack size overflow")
     })
 }
 
+/// Checks for free space. `location` names the drive for the error.
+///
+/// # Errors
+///
+/// Fails when the space is too small or cannot be determined.
 pub(crate) fn check_space(path: &Path, required: u64, location: &str) -> Result<()> {
     if required != 0 {
         let available = fs2::available_space(path)
@@ -525,10 +639,16 @@ pub(crate) fn check_space(path: &Path, required: u64, location: &str) -> Result<
     Ok(())
 }
 
+/// Checks that Fallout 76 is not running.
+///
+/// # Errors
+///
+/// Fails when it is, or when the processes cannot be listed.
 pub(crate) fn check_game_closed() -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        /// Win32 flag that keeps a console window from flashing up.
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let output = std::process::Command::new("tasklist.exe")
             .args(["/FO", "CSV", "/NH"])
@@ -567,6 +687,7 @@ pub(crate) fn check_game_closed() -> Result<()> {
     Ok(())
 }
 
+/// Adds a pack's archives to the known ones.
 fn remember_archives(known: &mut ArchiveLists, selection: &ArchiveLists) {
     for name in selection.archive2.iter().chain(&selection.index) {
         if !known
@@ -579,6 +700,12 @@ fn remember_archives(known: &mut ArchiveLists, selection: &ArchiveLists) {
     }
 }
 
+/// Checks the rules for installing on top of those for a manifest.
+///
+/// # Errors
+///
+/// Fails when a file would replace the installer's data or the game's INI, or is also a folder in
+/// the pack.
 fn validate(manifest: &PackManifest) -> Result<()> {
     manifest.validate()?;
     let mut paths = BTreeSet::new();
@@ -605,8 +732,10 @@ fn validate(manifest: &PackManifest) -> Result<()> {
     Ok(())
 }
 
+/// A file before and after a change. Either may be missing.
 type Change<'a> = (Option<&'a PackFile>, Option<&'a PackFile>);
 
+/// Pairs the files of two packs by install path.
 fn changes<'a>(
     old: Option<&'a PackManifest>,
     new: Option<&'a PackManifest>,
@@ -627,6 +756,15 @@ fn changes<'a>(
     changes
 }
 
+/// Checks every local file before a change, and backs up edited configs when their replacement was
+/// approved.
+///
+/// Returns the configs to leave alone, and a copy of `previous` with the backed-up contents.
+///
+/// # Errors
+///
+/// Fails when a file is in the way, a payload is missing, or space is short. Returns
+/// [`ConfigReview`] when edited configs need a decision.
 fn preflight(
     roots: [&PathBuf; 2],
     store: &Path,
@@ -743,6 +881,8 @@ fn preflight(
     }
 }
 
+/// Returns whether a file is a config by its extension. An edited config is kept, while any other
+/// edited file is a conflict.
 fn is_pack_config(destination: &str) -> bool {
     Path::new(destination)
         .extension()
@@ -755,6 +895,12 @@ fn is_pack_config(destination: &str) -> bool {
         })
 }
 
+/// Changes the files of `from` into those of `to`. Files that already match are skipped, so it can
+/// also continue or reverse an interrupted change.
+///
+/// # Errors
+///
+/// Fails when a file matches neither pack, or cannot be written or deleted.
 fn reconcile(
     roots: [&PathBuf; 2],
     store: &Path,
@@ -793,6 +939,11 @@ fn reconcile(
     Ok(())
 }
 
+/// Returns a pack file's local path. With `create`, missing folders are created.
+///
+/// # Errors
+///
+/// Fails when a folder on the way is a link or cannot be created.
 fn target(roots: [&PathBuf; 2], file: &PackFile, create: bool) -> Result<PathBuf> {
     let root = match file.root {
         InstallRoot::Game => roots[0],
@@ -801,11 +952,21 @@ fn target(roots: [&PathBuf; 2], file: &PackFile, create: bool) -> Result<PathBuf
     destination(root, &file.destination, create)
 }
 
+/// Returns whether a file exists with the expected contents.
+///
+/// # Errors
+///
+/// Fails when the path is unsafe or cannot be read.
 fn matches(path: &Path, file: &PackFile) -> Result<bool> {
     Ok(existing_regular_file(path)?
         && hash_reader(File::open(path)?)? == (file.sha256.clone(), file.size_bytes))
 }
 
+/// Copies a file in one step and verifies the copy.
+///
+/// # Errors
+///
+/// Fails when the source is missing or has other contents, or the copy cannot be written.
 fn copy_verified(source: &Path, destination: &Path, file: &PackFile) -> Result<()> {
     ensure!(
         existing_regular_file(source)?,
@@ -826,6 +987,11 @@ fn copy_verified(source: &Path, destination: &Path, file: &PackFile) -> Result<(
     Ok(())
 }
 
+/// Saves `state.json`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be written.
 fn save(path: &Path, record: &Record) -> Result<()> {
     write_json(
         path,
@@ -836,6 +1002,7 @@ fn save(path: &Path, record: &Record) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Ignoring a running game skips only that check.
     #[test]
     fn ignoring_running_game_skips_only_the_process_probe() {
         let check = || anyhow::bail!("game is running");
@@ -845,6 +1012,7 @@ mod tests {
 
     use super::*;
 
+    /// A preview lists removals and conflicts, and an outdated approval installs nothing.
     #[test]
     fn previews_removals_and_conflicts_and_rejects_an_outdated_review() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -920,6 +1088,8 @@ mod tests {
         Ok(())
     }
 
+    /// Edited configs stay unless their exact contents were approved for replacement. Undo and
+    /// crash recovery bring them back.
     #[test]
     fn keeps_configs_or_replaces_only_reviewed_bytes_and_restores_the_backup() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -1003,6 +1173,7 @@ mod tests {
         Ok(())
     }
 
+    /// Install, update, undo, and recovery work, and an edited game file stops an update.
     #[test]
     fn installs_updates_recovers_and_undoes_in_fixture_directories() -> Result<()> {
         let game = tempfile::tempdir()?;

@@ -1,3 +1,9 @@
+//! The remote file inventory screen.
+//!
+//! Compares the files in the public share with the published manifest and can move files to Trash.
+//! A file is always trashed by the ID it had when it was listed, so a file that was replaced in the
+//! meantime is not touched.
+
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -9,34 +15,58 @@ use brahmin_core::{
 
 use crate::publish::read_public_manifest;
 
+/// The share's files matched with the published manifest.
 pub struct Inventory {
+    /// File count, manifest timestamp, and presets.
     pub summary: String,
+    /// One row per file, sorted by path. Includes files that are listed but missing.
     pub rows: Vec<Row>,
+    /// Why the published manifest could not be read, if it exists but is unreadable.
     pub manifest_error: Option<anyhow::Error>,
 }
 
+/// One file in the inventory.
 pub struct Row {
+    /// Path in the share, with the share's secrets removed.
     pub path: String,
+    /// Where the file was found and what the manifest says about it.
     pub detail: String,
+    /// How to trash the file. `None` when it is not in the share.
     pub target: Option<TrashTarget>,
     /// A mod or app file the published catalog no longer references.
     pub unreferenced: bool,
 }
 
+/// A file that can be moved to Trash.
 #[derive(Clone)]
 pub struct TrashTarget {
+    /// Path in the share.
     path: String,
+    /// Proton Drive ID the file had when it was listed.
     uid: String,
+    /// Path for display, with the share's secrets removed.
     pub label: String,
+    /// What removing the file would break.
     pub impact: &'static str,
 }
 
 impl TrashTarget {
+    /// Moves this file to Trash.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`trash_all`].
     pub async fn trash(self, root: &str, access: &ShareAccess) -> Result<()> {
         trash_all(&[self], root, access).await
     }
 }
 
+/// Moves files to Proton Drive Trash. `root` is the authenticated path of the share.
+///
+/// # Errors
+///
+/// Fails when the path is invalid, the share cannot be verified, or a file changed since it was
+/// listed.
 pub async fn trash_all(targets: &[TrashTarget], root: &str, access: &ShareAccess) -> Result<()> {
     crate::drive_path(root)?;
     let files: Vec<_> = targets
@@ -48,11 +78,21 @@ pub async fn trash_all(targets: &[TrashTarget], root: &str, access: &ShareAccess
         .await
 }
 
+/// Lists the share and matches it with the published manifest.
+///
+/// # Errors
+///
+/// Fails when the share cannot be listed. An unreadable manifest is reported in the result.
 pub async fn inspect(access: &ShareAccess) -> Result<Inventory> {
     let backend = PublicLinkBackend::new(access.password());
     inspect_backend(&backend, access).await
 }
 
+/// Builds the inventory with any backend.
+///
+/// # Errors
+///
+/// Fails when the share cannot be listed.
 pub(crate) async fn inspect_backend(
     backend: &impl ProtonBackend,
     access: &ShareAccess,
@@ -203,6 +243,7 @@ pub(crate) async fn inspect_backend(
 }
 
 impl Inventory {
+    /// Returns the mod and app files that the published manifest does not use.
     pub fn unreferenced(&self) -> Vec<TrashTarget> {
         self.rows
             .iter()
@@ -212,6 +253,7 @@ impl Inventory {
     }
 }
 
+/// Adds a file's size, hash, and update policy to its owner's details.
 fn file_detail(info: &str, file: &ManifestFile) -> String {
     format!(
         "{info}\nExpected size {} bytes\nExpected SHA-256 {}\nUpdate policy {:?}",
@@ -220,6 +262,8 @@ fn file_detail(info: &str, file: &ManifestFile) -> String {
 }
 
 impl Inventory {
+    /// Draws the inventory and returns the file whose trash button was clicked. The buttons are
+    /// disabled when `enabled` is false.
     #[cfg(feature = "gui")]
     pub fn gui(&self, ui: &mut eframe::egui::Ui, enabled: bool) -> Option<TrashTarget> {
         use eframe::egui;

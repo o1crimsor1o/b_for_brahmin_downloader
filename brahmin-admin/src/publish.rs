@@ -1,3 +1,12 @@
+//! Shared catalog publishing and rollback.
+//!
+//! A publish has two halves. The `plan_*` functions read the share and produce a [`PublishPlan`]
+//! without writing anything. [`execute`] then carries out exactly that plan, and refuses if the
+//! share changed in between.
+//!
+//! The manifest is uploaded last, after every file it names has been read back through the Viewer
+//! link. A failure before that leaves the old catalog working.
+
 use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
@@ -19,41 +28,63 @@ use crate::{drive::CliBackend, drive_path, extra, history, plan, snapshot::Verif
 
 /// Every public write a publish will make, computed without writing anything.
 pub struct PublishPlan {
+    /// The catalog the plan was made from, so the GUI can save it after publishing.
     #[cfg(feature = "gui")]
     catalog: AdminCatalog,
+    /// Authenticated path of the public folder.
     destination: String,
+    /// Viewer link the plan was made with.
     share_url: String,
     /// The share listing the plan was built against. Preset-only plans skip the
     /// full share walk and rely on the manifest hash instead.
     remote_paths: Option<BTreeSet<String>>,
+    /// The live catalog, or `None` for a new share.
     baseline: Option<Baseline>,
+    /// The manifest to publish.
     manifest: Manifest,
+    /// Files already on Drive that no live catalog vouches for, so they must be hashed.
     verify: Vec<ManifestFile>,
+    /// Files to upload.
     uploads: Vec<PlannedUpload>,
+    /// Standalone files to upload, or to check when already there.
     extras: Vec<extra::Upload>,
+    /// The preview, one line per entry.
     pub lines: Vec<String>,
 }
 
 /// The live public catalog the plan replaces. It is saved privately before
 /// publishing so it can be restored.
 struct Baseline {
+    /// The parsed catalog.
     manifest: Manifest,
+    /// SHA-256 of the exact bytes, to detect another publisher.
     hash: String,
+    /// The bytes as downloaded.
     bytes: Vec<u8>,
 }
 
+/// A catalog file to upload.
 struct PlannedUpload {
+    /// Canonical local path.
     source: PathBuf,
+    /// Public entry, with the path to upload to.
     file: ManifestFile,
 }
 
 #[cfg(feature = "gui")]
 impl PublishPlan {
+    /// Returns the catalog the plan was made from.
     pub fn catalog(&self) -> &AdminCatalog {
         &self.catalog
     }
 }
 
+/// Plans a publish for the GUI or CLI. With `include_files` false, only presets change.
+///
+/// # Errors
+///
+/// Fails when the destination cannot be verified, or for the same reasons as [`plan_files`] and
+/// [`plan_presets`].
 pub async fn preview(
     catalog: AdminCatalog,
     mods_root: &Path,
@@ -79,6 +110,11 @@ pub async fn preview(
 }
 
 /// Plans republishing a saved catalog. Every file it references must still be on Drive.
+///
+/// # Errors
+///
+/// Fails when the saved catalog or destination cannot be verified, a file it needs is missing, or
+/// the share has no live catalog.
 pub async fn preview_rollback(
     catalog: AdminCatalog,
     shared_root: &str,
@@ -99,6 +135,12 @@ pub async fn preview_rollback(
     .await
 }
 
+/// Carries out a plan. The live catalog is saved to the private archive first.
+///
+/// # Errors
+///
+/// Fails when the Viewer link or share changed since the preview, the live catalog cannot be saved,
+/// or an upload or its verification fails.
 pub async fn execute(plan: &PublishPlan, access: &ShareAccess) -> Result<()> {
     ensure!(
         access.link == plan.share_url,
@@ -118,6 +160,12 @@ pub async fn execute(plan: &PublishPlan, access: &ShareAccess) -> Result<()> {
     apply(&backend, plan, &verified_root).await
 }
 
+/// Publishes to a fresh share from the CLI. With `dry_run`, only prints the plan.
+///
+/// # Errors
+///
+/// Fails when the share already has a catalog or unrelated files, or for the same reasons as
+/// [`execute`].
 pub async fn initial(
     catalog: AdminCatalog,
     mods_root: &Path,
@@ -140,6 +188,11 @@ pub async fn initial(
     run_cli(&plan, &access, dry_run).await
 }
 
+/// Publishes the catalog's selection from the CLI. With `dry_run`, only prints the plan.
+///
+/// # Errors
+///
+/// Fails when planning or publishing fails.
 pub async fn selected(
     catalog: AdminCatalog,
     mods_root: &Path,
@@ -151,6 +204,11 @@ pub async fn selected(
     run_cli(&plan, &access, dry_run).await
 }
 
+/// Republishes a saved catalog from the CLI. With `dry_run`, only prints the plan.
+///
+/// # Errors
+///
+/// Fails when planning or publishing fails.
 pub async fn rollback(
     catalog: AdminCatalog,
     shared_root: &str,
@@ -162,6 +220,11 @@ pub async fn rollback(
     run_cli(&plan, &access, dry_run).await
 }
 
+/// Prints a plan and carries it out unless `dry_run` is set.
+///
+/// # Errors
+///
+/// Returns any error from [`execute`].
 async fn run_cli(plan: &PublishPlan, access: &ShareAccess, dry_run: bool) -> Result<()> {
     for line in &plan.lines {
         println!("{line}");
@@ -175,6 +238,12 @@ async fn run_cli(plan: &PublishPlan, access: &ShareAccess, dry_run: bool) -> Res
     Ok(())
 }
 
+/// Checks that the folder and Viewer link match. Returns a backend limited to that folder and its
+/// pinned path.
+///
+/// # Errors
+///
+/// Fails when the path is invalid or the two do not refer to the same folder.
 async fn verified_destination(
     shared_root: &str,
     access: &ShareAccess,
@@ -188,6 +257,11 @@ async fn verified_destination(
     Ok((backend, verified_root))
 }
 
+/// Plans a manifest update that changes only presets.
+///
+/// # Errors
+///
+/// Fails when a mod list is invalid or the share has no valid live catalog.
 async fn plan_presets(
     backend: &impl ProtonBackend,
     catalog: AdminCatalog,
@@ -237,6 +311,15 @@ async fn plan_presets(
     })
 }
 
+/// Plans a publish of the catalog's mods, apps, and standalone files.
+///
+/// With `append` false the share must be fresh: it may hold only files from an earlier attempt at
+/// the same publish.
+///
+/// # Errors
+///
+/// Fails when nothing is selected, a local file is missing or changed, the manifest is invalid, or
+/// a path collides with other files in the share.
 async fn plan_files(
     backend: &impl ProtonBackend,
     catalog: AdminCatalog,
@@ -357,6 +440,8 @@ async fn plan_files(
 }
 
 /// Every published app file with its app ID.
+///
+/// Pairs every published app file with its app ID.
 fn app_files(manifest: &Manifest) -> impl Iterator<Item = (&str, &ManifestFile)> {
     manifest.apps.iter().flat_map(|app| {
         app.files
@@ -365,6 +450,11 @@ fn app_files(manifest: &Manifest) -> impl Iterator<Item = (&str, &ManifestFile)>
     })
 }
 
+/// Plans republishing `saved` with a new timestamp.
+///
+/// # Errors
+///
+/// Fails when a file it needs is no longer in the share or there is no live catalog to replace.
 async fn plan_rollback(
     backend: &impl ProtonBackend,
     #[cfg_attr(not(feature = "gui"), allow(unused_variables))] catalog: AdminCatalog,
@@ -429,6 +519,13 @@ async fn plan_rollback(
     })
 }
 
+/// Uploads and verifies a plan's files, then replaces the manifest. `shared_root` is the pinned
+/// folder path.
+///
+/// # Errors
+///
+/// Fails when the share changed since the preview, a local source changed or is a symbolic link, or
+/// an upload or its verification fails.
 async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &str) -> Result<()> {
     let share_url = plan.share_url.as_str();
     if let Some(planned) = &plan.remote_paths {
@@ -500,6 +597,7 @@ async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &s
     .await
 }
 
+/// Describes a plan's changes for the preview.
 fn summarize(
     destination: &str,
     previous: Option<&Manifest>,
@@ -695,6 +793,7 @@ fn summarize(
     lines
 }
 
+/// Describes a preset's size for the preview.
 fn member_count(preset: &Preset) -> String {
     preset.mod_ids.as_ref().map_or_else(
         || " (tag filter)".to_owned(),
@@ -702,6 +801,14 @@ fn member_count(preset: &Preset) -> String {
     )
 }
 
+/// Replaces the public manifest and reads it back.
+///
+/// Pass the live manifest's hash as `expected_hash` to detect another publisher. Proton Drive has
+/// no conditional upload, so a small window between that check and the upload remains.
+///
+/// # Errors
+///
+/// Fails when the live manifest changed, or the upload or its verification fails.
 async fn write_public_manifest(
     backend: &impl ProtonBackend,
     shared_root: &str,
@@ -727,6 +834,11 @@ async fn write_public_manifest(
     Ok(())
 }
 
+/// Downloads the live manifest and returns it with its SHA-256.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`read_baseline`].
 #[cfg(feature = "gui")]
 pub(crate) async fn read_public_manifest(
     backend: &impl ProtonBackend,
@@ -736,6 +848,11 @@ pub(crate) async fn read_public_manifest(
     Ok((baseline.manifest, baseline.hash))
 }
 
+/// Downloads and checks the live manifest.
+///
+/// # Errors
+///
+/// Fails when it is missing, larger than 16 MiB, or invalid.
 async fn read_baseline(backend: &impl ProtonBackend, url: &str) -> Result<Baseline> {
     let mut bytes = Vec::new();
     let mut remaining: usize = 16 * 1024 * 1024;
@@ -760,6 +877,12 @@ async fn read_baseline(backend: &impl ProtonBackend, url: &str) -> Result<Baseli
     })
 }
 
+/// Publishes only the standalone files, without changing the manifest.
+///
+/// # Errors
+///
+/// Fails when nothing is selected, a file changed since it was selected, the destination cannot be
+/// verified, or an upload fails.
 pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str) -> Result<()> {
     drive_path(shared_root)?;
     let files = extra::prepare(catalog, mods_root)?;
@@ -794,6 +917,15 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
     Ok(())
 }
 
+/// Uploads standalone files and verifies them, skipping those already in the share.
+///
+/// `existing` lists the share's paths. With `allow_replace` false, a different file at the same
+/// path is an error.
+///
+/// # Errors
+///
+/// Fails when a source changed, a different file is in the way, or an upload or its verification
+/// fails.
 async fn upload_extras(
     backend: &impl ProtonBackend,
     share_url: &str,
@@ -832,6 +964,11 @@ async fn upload_extras(
     Ok(())
 }
 
+/// Checks a file in the share against a hash.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded or differs.
 async fn verify_remote(
     backend: &impl ProtonBackend,
     share_url: &str,
@@ -847,6 +984,11 @@ async fn verify_remote(
     Ok(())
 }
 
+/// Downloads a file through the Viewer link and returns its SHA-256.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded.
 async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) -> Result<String> {
     let mut writer = HashingWriter::new(io::sink());
     backend
@@ -856,6 +998,11 @@ async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) 
     Ok(writer.finish())
 }
 
+/// Reads the Viewer link and password for CLI publishing.
+///
+/// # Errors
+///
+/// Fails when `BRAHMIN_SHARE_URL` is missing or malformed.
 pub fn cli_share_access() -> Result<ShareAccess> {
     let access = ShareAccess::from_env();
     access.validate("Set BRAHMIN_SHARE_URL in the shell, or use Settings in the GUI.")?;
@@ -875,11 +1022,16 @@ mod tests {
 
     use super::*;
 
+    /// An in-memory share rooted at `/my-files/Test`.
     #[derive(Default)]
     struct FakeDrive {
+        /// Contents by share path.
         files: RefCell<BTreeMap<String, Vec<u8>>>,
+        /// Path whose upload fails, if any.
         fail_upload: RefCell<Option<String>>,
+        /// Uploaded paths, in order.
         uploads: RefCell<Vec<String>>,
+        /// Downloaded paths, in order.
         downloads: RefCell<Vec<String>>,
     }
 
@@ -938,6 +1090,7 @@ mod tests {
         }
     }
 
+    /// Plans and applies a full publish.
     async fn publish(
         backend: &FakeDrive,
         catalog: &AdminCatalog,
@@ -960,6 +1113,7 @@ mod tests {
         apply(backend, &plan, shared_root).await
     }
 
+    /// Plans and applies a preset-only publish.
     async fn publish_presets(
         backend: &FakeDrive,
         catalog: &AdminCatalog,
@@ -970,6 +1124,7 @@ mod tests {
         apply(backend, &plan, shared_root).await
     }
 
+    /// Writes one mod file and returns a catalog that shares it in one preset.
     fn single_mod_catalog(root: &Path) -> Result<AdminCatalog> {
         std::fs::write(root.join("solo.ba2"), b"solo")?;
         let (sha256, size_bytes) = hash_reader(&b"solo"[..])?;
@@ -1015,6 +1170,7 @@ mod tests {
         })
     }
 
+    /// A preview describes each write and makes none.
     #[tokio::test]
     async fn preview_lists_every_write_without_touching_the_share() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1043,6 +1199,7 @@ mod tests {
         Ok(())
     }
 
+    /// A plan is refused once the share no longer matches its preview.
     #[tokio::test]
     async fn refuses_a_preview_after_the_share_changes() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1072,6 +1229,7 @@ mod tests {
         Ok(())
     }
 
+    /// A standalone file is verified after upload and not uploaded again when it matches.
     #[tokio::test]
     async fn verifies_extra_upload_and_skips_a_matching_public_copy() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1102,6 +1260,7 @@ mod tests {
         Ok(())
     }
 
+    /// Writes a library file and returns its catalog entry.
     fn catalog_file(root: &Path, name: &str, contents: &[u8]) -> Result<CatalogFile> {
         let path = root.join(name);
         if let Some(parent) = path.parent() {
@@ -1118,6 +1277,7 @@ mod tests {
         })
     }
 
+    /// Builds a shared mod with the given files.
     fn catalog_mod(name: &str, files: BTreeMap<String, CatalogFile>) -> CatalogMod {
         CatalogMod {
             name: name.to_owned(),
@@ -1136,12 +1296,15 @@ mod tests {
         }
     }
 
+    /// Parses the manifest in the fake share.
     fn published(drive: &FakeDrive) -> Result<Manifest> {
         Ok(serde_json::from_slice(
             &drive.files.borrow()[MANIFEST_FILENAME],
         )?)
     }
 
+    /// A failed upload leaves no manifest, a retry reuses finished files, and private data is never
+    /// published.
     #[tokio::test]
     async fn retries_an_incomplete_bundle_and_uploads_the_manifest_last() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1213,6 +1376,7 @@ mod tests {
         Ok(())
     }
 
+    /// App builds publish, replace, and unpublish, and a build changed since `app-set` is refused.
     #[tokio::test]
     async fn publishes_app_builds_and_replaces_a_changed_build() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1324,6 +1488,8 @@ mod tests {
         Ok(())
     }
 
+    /// Changed files get new paths, removed files stay on Drive, unchanged files are not
+    /// downloaded, and rollback needs the old files.
     #[tokio::test]
     async fn replaces_changed_files_at_new_paths_and_removes_unshared_mods() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1488,6 +1654,7 @@ mod tests {
         Ok(())
     }
 
+    /// A preset-only publish uploads nothing but the manifest.
     #[tokio::test]
     async fn publishes_preset_changes_without_touching_mod_files() -> Result<()> {
         let root = tempfile::tempdir()?;

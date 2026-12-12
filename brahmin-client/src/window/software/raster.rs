@@ -1,14 +1,22 @@
+//! Converts egui's output for the software renderer.
+//!
+//! The renderer is built against egui 0.34, exposed here as `egui_raster`, while the workspace uses
+//! a newer egui. The types are nearly the same but distinct, so each one is copied across.
+
 use egui::{TextureFilter, TextureOptions, TextureWrapMode, epaint::Primitive};
 use egui_raster as raster;
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 
+/// The software renderer with its textures.
 pub struct Raster(EguiSoftwareRender);
 
 impl Raster {
+    /// Creates a renderer. Caching is off.
     pub fn new() -> Self {
         Self(EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(false))
     }
 
+    /// Draws one frame over a plain background. `scale` is the number of pixels per point.
     pub fn draw(
         &mut self,
         buffer: &mut [u32],
@@ -29,6 +37,7 @@ impl Raster {
 
 // The rasterizer consumes egui 0.34 meshes. Convert at the drawing boundary
 // so the app, input handling, and text layout all use the workspace's egui.
+/// Converts a mesh. Returns `None` for a GPU paint callback, which the renderer cannot draw.
 fn mesh(clipped: egui::ClippedPrimitive) -> Option<raster::ClippedPrimitive> {
     let Primitive::Mesh(mesh) = clipped.primitive else {
         return None;
@@ -55,6 +64,7 @@ fn mesh(clipped: egui::ClippedPrimitive) -> Option<raster::ClippedPrimitive> {
     })
 }
 
+/// Converts texture changes.
 fn texture_updates(textures: &egui::TexturesDelta) -> raster::TexturesDelta {
     raster::TexturesDelta {
         set: textures
@@ -82,6 +92,7 @@ fn texture_updates(textures: &egui::TexturesDelta) -> raster::TexturesDelta {
     }
 }
 
+/// Converts texture sampling settings.
 fn texture_options(options: TextureOptions) -> raster::TextureOptions {
     raster::TextureOptions {
         magnification: filter(options.magnification),
@@ -95,6 +106,7 @@ fn texture_options(options: TextureOptions) -> raster::TextureOptions {
     }
 }
 
+/// Converts a texture filter.
 fn filter(value: TextureFilter) -> raster::TextureFilter {
     match value {
         TextureFilter::Nearest => raster::TextureFilter::Nearest,
@@ -102,6 +114,7 @@ fn filter(value: TextureFilter) -> raster::TextureFilter {
     }
 }
 
+/// Converts a texture ID.
 fn texture_id(id: egui::TextureId) -> raster::TextureId {
     match id {
         egui::TextureId::Managed(id) => raster::TextureId::Managed(id),
@@ -109,10 +122,12 @@ fn texture_id(id: egui::TextureId) -> raster::TextureId {
     }
 }
 
+/// Converts a position.
 fn point(value: egui::Pos2) -> raster::Pos2 {
     raster::pos2(value.x, value.y)
 }
 
+/// Converts a color.
 fn color(value: egui::Color32) -> raster::Color32 {
     let [r, g, b, a] = value.to_array();
     raster::Color32::from_rgba_premultiplied(r, g, b, a)

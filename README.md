@@ -2,7 +2,7 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.37.2**.
+Current workspace version **0.37.3**.
 
 **Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, publish to Proton Drive, then choose **Save Windows installer…**. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
 
@@ -10,7 +10,7 @@ Current workspace version **0.37.2**.
 
 ## Curated mod packs and shared artwork
 
-Publisher shows what will change before it uploads. It sends only the files the share needs and checks the result before making the pack available. The installer checks downloads, can undo its last pack change, and lets you review the Fallout 76 settings before saving. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, the rider animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
+Publisher shows what will change before it uploads. It sends only the files the share needs and checks the result before making the pack available. The installer checks downloads, can undo its last pack change, and lets you review the Fallout 76 settings before saving. The Windows installer prototype finds Steam libraries and Xbox/Game Pass installs across drives, offers a folder picker, and includes NSFW choices, a walking Brahmin animation, and config actions. If both editions are detected, choose which copy to use. Steam uses `Fallout76Custom.ini` and Xbox/Game Pass uses `Project76Custom.ini`. End-to-end Steam and Xbox/Game Pass verification is pending. See the [implementation plan](plan.md) and [QA checklist](docs/qa.md).
 
 To produce the reusable installer prototype, export `BRAHMIN_INSTALLER_PACK_ID`, `BRAHMIN_INSTALLER_PUBLIC_KEY`, and `BRAHMIN_INSTALLER_VIEWER_LINK`, then run `make windows-pack-installer`. Use a Viewer link without a separate custom password. The default output is `target/windows-pack/brahmin-pack-installer.exe`. Keep that filename for the double-click entry point. The EXE embeds the Viewer link and public key. Keep the private signing seed on Linux.
 
@@ -18,9 +18,9 @@ For the current implementation status and what remains before distribution, see 
 
 Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
 
-Open **Mod packs** in Publisher. Use Settings for the pack's Viewer link, then enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. You can view history, roll back, retire, stop retaining an older publication, or preview and confirm cleanup.
+Open **Mod packs** in Publisher. Set the pack's Viewer link in **Advanced → Proton Drive settings**, then open **Pack settings** and enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. **Manage published releases** shows the history, restores an earlier release, stops downloads of the current one, and previews and confirms cleanup.
 
-Use **Pack releases → Pack recovery backup** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
+Use **Mod packs → Back up publishing keys and release history** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
 After publishing, choose **Save Windows installer…** in Publisher and choose where to save `brahmin-pack-installer.exe`. Send players that file. It installs future updates to the same pack. Publisher signs the EXE when Authenticode is configured.
 
@@ -40,19 +40,23 @@ The Publisher and Downloader share a pink two-headed mascot from the sibling B f
 
 ## Publish and browse presets
 
+This section is about sharing single mods instead of a pack. Publisher keeps
+these screens under **Advanced → Legacy Mod Catalog**. In the Downloader, start
+`brahmin-client-gui.exe catalog-gui`.
+
 To publish a saved B for Brahmin profile, export it from Profiles in the mod
-manager. In the publisher, choose **Import profile…** to
+manager. In the publisher, choose **Import saved profile…** to
 preview the enabled mods in saved order and apply them as a downloader preset.
 [Profile import guide](docs/publisher.md#import-a-saved-profile)
 
 Keep each mod's metadata in the master list in `admin_catalog.json`.
-In the publisher, use **Add mod** to create a record. To reopen it, choose
-**Edit mod** from the upload list. [Edit an uploaded or queued mod](docs/publisher.md#edit-a-mod-from-the-upload-list) **Select upload files** shows mod rows with expandable
+In the publisher, use **Add mod…** to create a record. To reopen it, choose
+**Edit mod** next to it. [Edit a mod](docs/publisher.md#edit-a-mod-in-the-catalog) **Choose files to share…** shows mod rows with expandable
 file lists and a checkbox for the whole mod.
-Open **Presets…** to queue preset adds, renames,
-deletions, and membership edits. **Upload & publish** can publish only
+Open **Edit presets…** to queue preset adds, renames,
+deletions, and membership edits. **Preview catalog update…** can publish only
 the updated JSON or include selected files. Deleting a preset keeps its
-mods and files. **View remote files** compares the
+mods and files. **Catalog tools → View remote catalog files** compares the
 public Drive file list with the published catalog and lets you move a
 selected remote file to Proton Drive Trash.
 [Publisher guide](docs/publisher.md#edit-presets-in-the-publisher)
@@ -60,12 +64,12 @@ selected remote file to Proton Drive Trash.
 Choose a preset above the downloader's mod list. Use **Refresh catalog** to check for changes after the publisher updates
 the catalog. [Downloader guide](docs/downloader.md#presets-and-catalog-refresh)
 
-**Upload & publish** shows a preview of every public write before anything
+**Preview catalog update…** shows a preview of every public write before anything
 is uploaded. On the CLI, add `--dry-run` to `publish` to print it and stop.
 The public catalog follows the private catalog. Changed files upload to new
 content-addressed paths, and unshared mods are removed from the catalog. Old
-files stay on Drive until **View remote files** moves them to Trash. Each publish
-first saves the outgoing catalog privately, and **Roll back public catalog…** republishes a saved one.
+files stay on Drive until **View remote catalog files** moves them to Trash. Each publish
+first saves the outgoing catalog privately, and **Restore an earlier public catalog…** republishes a saved one.
 [Publish preview](docs/publisher.md#select-generate-and-publish) ·
 [Update and remove mods](docs/publisher.md#update-and-remove-published-mods) ·
 [Roll back](docs/publisher.md#roll-back-the-public-catalog)
@@ -114,6 +118,8 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 | `make linux-gui` | Linux Publisher GUI | `target/linux-gui/release/` |
 | `make windows` | Windows Downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
 | `make windows-gui` | Windows graphical downloader | `target/x86_64-pc-windows-msvc/release/brahmin-client-gui.exe` |
+| `make windows-pack-installer` | Pack installer for one pack | `target/windows-pack/brahmin-pack-installer.exe` |
+| `make windows-pack-installer-signed` | Signed pack installer | `target/windows-pack-signed/brahmin-pack-installer.exe` |
 | `make all` | Linux Publisher and Windows Downloader | The platform output directories above |
 | `make install` | Install Linux Publisher | `/usr/local/bin/` |
 | `make deb` / `make rpm` / `make aur` | A Debian, Fedora or Arch package of the committed HEAD | `dist/` |
@@ -121,7 +127,7 @@ Run GNU Make from the repository root with stable Rust 1.96 or newer.
 The Windows target uses `cargo xwin` from Linux and defaults to
 `x86_64-pc-windows-msvc`. On a Windows host with the MSVC toolchain, use
 `make windows WINDOWS_CARGO=cargo` in a POSIX-compatible Make environment.
-The administrator is a Linux application. Set `TARGET_DIR` to change the
+Publisher is a Linux application. Set `TARGET_DIR` to change the
 artifact directory.
 
 ## Install on Linux
@@ -159,6 +165,7 @@ cargo build --workspace --locked
 cargo test --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo doc --workspace --no-deps --document-private-items
 cargo audit
 cargo update --dry-run --verbose
 cargo run --locked -p brahmin-core --bin proton-spike -- --help
@@ -166,11 +173,14 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 
 ## Project documentation
 
-- [Windows and Linux downloader](docs/downloader.md) covers presets, manual refresh, and the client interfaces.
+- [Mod packs](docs/mod-packs.md) covers making, publishing, installing, and backing up a pack.
+- [Windows Downloader](docs/downloader.md) covers the mod catalog, presets, manual refresh, and the client interfaces.
 - [Shared core](docs/core.md) describes manifest validation and catalog imports.
 - [Linux publisher](docs/publisher.md) covers Drive setup, the master catalog, presets, publishing, and backups.
 - [Proton Drive QA](docs/qa.md) covers live public downloads, authenticated publisher operations, and recorded QA results.
 - [Code and dependency review](docs/review.md) records publisher risks, RustSec advisories, and upgrade candidates.
+- [Security check](docs/security-audit.md) records the latest security review and open dependency advisories.
+- [Repository guidelines](AGENTS.md) cover code style, documentation, testing, and versioning.
 - [Implementation plan](plan.md) defines the data contracts, architecture, and remaining milestones.
 
 Use the `development` branch and commit each completed milestone there. Bump

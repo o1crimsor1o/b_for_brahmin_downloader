@@ -1,3 +1,11 @@
+//! Archive settings in the game's INI.
+//!
+//! Fallout 76 loads an archive only if it is listed under `[Archive]` in the custom INI. This
+//! module merges a pack's archives into that list and leaves everything else in the file alone.
+//!
+//! A change is previewed first. The preview returns a hash of the current and new text, and
+//! applying requires that hash, so only reviewed text is written.
+
 use anyhow::{Result, ensure};
 use brahmin_core::pack::ArchiveLists;
 
@@ -8,22 +16,40 @@ use std::{fs, io::Read, path::Path};
 use crate::download::{existing_regular_file, write_json};
 use brahmin_core::integrity::hash_reader;
 
+/// What to do with the archive settings.
 pub enum Action {
+    /// Writes the pack's settings to `EDIT_ME_ModPack_Archive.ini` for editing by hand.
     Snippet,
     /// Prints the merged INI and the token `Apply` expects.
     Preview,
+    /// Sends the merged INI and its hash to the GUI.
     #[cfg(any(feature = "gui", test))]
     Review(Sender<Preview>),
+    /// Saves the merged INI if its hash still equals this one.
     Apply(String),
+    /// Checks that the INI already has the merged settings.
     Check,
 }
 
+/// A merged INI to review.
 #[cfg(any(feature = "gui", test))]
 pub struct Preview {
+    /// Hash of the current and merged text, which [`Action::Apply`] expects.
     pub original_hash: String,
+    /// The merged INI.
     pub text: String,
 }
 
+/// Runs an action on the INI `config_name` in `documents`.
+///
+/// `prior` lists every archive the pack ever added, so old ones can be removed. `next` is the
+/// installed pack, or `None` when no pack is installed. Applying saves the current file as
+/// `<name>.brahmin-backup`, replacing an earlier backup.
+///
+/// # Errors
+///
+/// Fails when the INI cannot be read or merged, the reviewed hash does not match, the check finds a
+/// difference, or a file cannot be written.
 pub fn run(
     documents: &Path,
     config_name: &str,
@@ -88,6 +114,8 @@ pub fn run(
     Ok(())
 }
 
+/// Returns the archive settings in a form that compares equal regardless of letter case and
+/// spacing.
 fn archive_values(text: &str) -> Vec<(String, String)> {
     let mut archive = false;
     let mut values = Vec::new();
@@ -120,10 +148,24 @@ fn archive_values(text: &str) -> Vec<(String, String)> {
 }
 
 /// Prepare an INI preview from the current file and two installed selections.
+///
+/// # Errors
+///
+/// Fails when the INI needs a manual edit. See [`merge_selection`].
 pub fn merge(text: &str, prior: &ArchiveLists, next: &ArchiveLists) -> Result<String> {
     merge_selection(text, prior, next, true)
 }
 
+/// Replaces the pack's archives in an INI and keeps all other lines.
+///
+/// Archives in `prior` and `next` are removed, then those in `next` are added at the end in order.
+/// With `enable` false, no `[Archive]` section or invalidation setting is added. Line endings and a
+/// byte order mark are kept.
+///
+/// # Errors
+///
+/// Fails when the section or one of its settings is repeated, or an archive list has an inline
+/// comment.
 fn merge_selection(
     text: &str,
     prior: &ArchiveLists,
@@ -232,6 +274,7 @@ fn merge_selection(
 mod tests {
     use super::*;
 
+    /// Only the previewed text can be saved, and the original is backed up.
     #[test]
     fn applies_only_reviewed_config_and_backs_up_original() -> Result<()> {
         let folder = tempfile::tempdir()?;
@@ -290,6 +333,7 @@ mod tests {
         Ok(())
     }
 
+    /// Other mods' archives stay, old pack archives go, and an archive can move between lists.
     #[test]
     fn preserves_other_archives_and_moves_selected_pack_entries() -> Result<()> {
         let prior = ArchiveLists {

@@ -10,6 +10,8 @@ If someone sent you **B for Brahmin Pack Installer**, start with [Install or upd
 
 During downloads, the installer shows the current file, total bytes, and transfer speed. **Abort** stops checking or downloading and keeps verified files for the next attempt. If another Fallout 76 installation is running, you can use **Ignore running Fallout 76 check** for the folder you are updating.
 
+The installer keeps verified downloads in its own folder and in `.brahmin-pack` inside the game folder, which is what makes undo and repair work. Older files stay there after an update, so plan for free space well above the size of the pack.
+
 Reopen the same installer to get future updates. **Advanced** contains folder overrides, manual config tools, and **Undo Last Install**.
 
 ## Test the pack installer on Windows
@@ -24,7 +26,7 @@ Publisher takes the mod-pack JSON exported by B for Brahmin Config and reads the
 2. Mark any adult-content mod as **NSFW**. Use **Pack Files** and **Dependency bundles** to check what each mod brings along. Files shared by several mods are included once.
 3. If your pack includes xScal, put its `loadorder.txt` in the xScal bundle at the path xScal expects. The pack installer copies it as supplied. Include ReShade files only if you want them in the pack.
 4. Choose **Publish Mod Pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
-   To continue with a saved draft, open **Publisher → Mod packs → Open mod-pack JSON** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
+   To continue with a saved draft, open **Publisher → Mod packs → Open mod-pack JSON…** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, completed upload bytes and payload count, and the average upload speed for the last completed payload. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
 6. After publishing, choose **Save Windows installer…** and send players the EXE you saved. They can keep using it after you publish updates.
@@ -54,7 +56,7 @@ export BRAHMIN_PACK_SIGNING_SEED="$HOME/brahmin-pack.seed"
 b-for-brahmin-gui
 ```
 
-The Publisher desktop app uses its **Settings** screen for the Viewer link. Manager uses the settings above when it calls Publisher from inside **Make mod pack**. [Publisher setup](publisher.md#proton-drive-folders)
+The Publisher desktop app uses **Advanced → Proton Drive settings** for the Viewer link. Manager uses the settings above when it calls Publisher from inside **Publish Mod Pack**. [Publisher setup](publisher.md#proton-drive-folders)
 
 ## Make the Windows EXE
 

@@ -1,6 +1,6 @@
 # Windows Downloader
 
-For the normal Windows pack workflow, open the EXE saved by Publisher and follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). The older individual-mod catalog opens with the explicit `catalog-gui` command.
+For the normal Windows pack workflow, open the EXE saved by Publisher and follow the [pack installer guide](mod-packs.md#install-or-update-a-pack). Without arguments, `brahmin-client-gui.exe` also opens the pack installer window: a pack saved by an earlier version, or a note on where to get an installer. The older individual-mod catalog opens with the explicit `catalog-gui` command.
 
 ## Pick and download a mod
 

@@ -1,6 +1,8 @@
 # make                build the Linux Publisher GUI (make linux)
 # make install        install Publisher, with its desktop entry, icons and man pages, under PREFIX
 # make windows        cross-compile the Windows client
+# make windows-pack-installer         build a pack installer from the BRAHMIN_INSTALLER_* values
+# make windows-pack-installer-signed  build one and sign it with the BRAHMIN_AUTHENTICODE_* values
 # make deb / rpm / aur  build a Debian, Fedora or Arch package of the committed HEAD into dist/
 .DEFAULT_GOAL := linux
 

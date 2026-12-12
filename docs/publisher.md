@@ -8,17 +8,28 @@ Run `make linux` to build Publisher.
 ## If this is your first time
 
 1. Sign in to Proton Drive on the Linux machine where you run Publisher.
-2. Share a folder with **Viewer** access. Put the full link and the matching Drive folder into **Settings**.
-3. Use **Check Proton Drive** before you publish. Open **Help** for the controls or **Error log** when there is a problem.
+2. Share a folder with **Viewer** access. Put the full link and the matching Drive folder into **Advanced → Proton Drive settings**.
+3. Open **Advanced → Legacy Mod Catalog** and use **Catalog tools → Check Proton Drive** before you publish. Open **Help → Publisher help** for the controls or **Help → Error log** when there is a problem.
 
 Run `man brahmin-admin` to read the installed Linux manual.
+
+Publisher opens on **Mod packs**. Everything below about single mods, presets,
+and the shared catalog is under **Advanced → Legacy Mod Catalog**. The
+**Catalog tools** menu there holds the Drive checks, backups, the remote file
+view, and rollback.
+
+> **Known problems in 0.37.3.** The window doesn't show saved catalogs under
+> **Restore an earlier public catalog…**, and **View remote catalog files**
+> always says that the list has not loaded. Use the
+> [`rollback` command](#roll-back-the-public-catalog) for the first. Use the
+> Proton Drive website to look at files or move them to Trash.
 
 ## Status and About
 
 The full-width bottom bar shows the current publisher task, its result,
-or any error beneath two walking Brahmins. Open **About** to see the version, build target, profile,
+or any error beneath two walking Brahmins. Open **Help → About** to see the version, build target, profile,
 Rust compiler, Git revision and date, resident memory, private catalog path,
-mods directory, public Drive folder, and upload-list count. Return with **Upload list**.
+mods directory, public Drive folder, and the number of files to share. Return with **Advanced → Legacy Mod Catalog**.
 
 ## Proton Drive folders
 
@@ -49,13 +60,13 @@ and private folder pair for [live QA](qa.md).
 
 ## Configure publishing
 
-Open **Help** for a
+Open **Help → Publisher help** for a
 walkthrough from sharing the Proton Drive folder through the first upload.
 
 1. In Proton Drive, share the destination folder as **Viewer** and copy the
    complete link, including the part after `#`.
    [Proton Drive sharing guide](https://proton.me/support/drive-shareable-link)
-2. Open **Settings**. Paste the link into
+2. Open **Advanced → Proton Drive settings**. Paste the link into
    **Proton Drive Viewer link**. Enter **Share password** only if you set a
    separate password when creating the link.
 3. Set **Public Drive folder** to the authenticated path to the same folder,
@@ -66,9 +77,9 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 Desktop Settings and editor fields use larger type and taller boxes. Link
 and path fields expand with the window. Publisher opens Settings when it needs a Viewer link. The link is visible so you can verify what was pasted.
 
-Applying settings runs three read-only checks. The upload list shows whether
+Applying settings runs three read-only checks. The catalog shows whether
 the CLI can launch, whether it can access **My files**, and whether the Viewer
-link resolves to the configured folder. Choose **Check Proton Drive** to rerun the checks after signing in or changing the folder
+link resolves to the configured folder. Choose **Catalog tools → Check Proton Drive** to rerun the checks after signing in or changing the folder
 share. The publisher checks the destination again when you publish.
 
 Settings changes are held in memory for the current session. To prefill
@@ -83,7 +94,7 @@ complete link, including the `#` fragment. Keep the file readable only by
 your account and set `BRAHMIN_SHARE_PASSWORD` there only if the link uses a
 separate password. Start the publisher from that environment.
 
-The error log stays above the status bar. Choose **Error log** to expand it. The log keeps up to 30 recent
+The error log stays above the status bar. Choose **Help → Error log** for a larger view. The log keeps up to 30 recent
 errors in memory, with the configured Viewer link,
 token, fragment, and separate password redacted.
 
@@ -121,14 +132,14 @@ needs no key.
 
 In B for Brahmin, open Profiles and choose **Export profile for publisher…**
 or press **X** on the saved profile in its TUI. In the publisher, choose
-**Import profile…** from the upload list. Enter the path to
+**Import saved profile…** in the catalog. Enter the path to
 `b_for_brahmin_export.json`, preview the preset order and catalog changes, then
-choose **Apply import**. The publisher reads files from its configured mod
+choose **Save profile to catalog**. The publisher reads files from its configured mod
 directory. Use the same library layout as the exporting app.
 
 Re-importing a profile updates the preset's enabled membership and order.
 Existing share and file selections stay in effect. Newly cataloged mods
-without a version show `Unknown`. Use **Upload & publish** to put the preset
+without a version show `Unknown`. Use **Preview catalog update…** to put the preset
 online. Include selected files when the preset references new public mods.
 
 To preview from the command line, use
@@ -158,16 +169,16 @@ dependencies, load order, and sharing. Each file in the mod has a
 
 ### Edit presets in the publisher
 
-Open **Presets…**. Add a named preset
+Open **Edit presets…**. Add a named preset
 or select one to rename, delete, or change its mods. A mod can belong to
 several presets. Mods appear in the order selected. Use **Review pending changes** and **Undo** to manage the draft. The draft stays in the running publisher until uploaded or
 discarded.
 
-Back on the upload list, **Save local JSON** writes
+Back in the catalog, **Save catalog JSON locally** writes
 `fallout76_mods_versions.json` beside the private catalog. Choose
-**Upload & publish**, then **Preview presets only**
+**Preview catalog update…**, then **Preview presets only**
 to review a JSON-only update to an existing share. To include selected files,
-including on the first publication, choose **Preview files and presets**. If there are no presets, choose **Preview files and catalog**. Confirm from the preview with **Publish these changes**.
+including on the first publication, choose **Preview files and presets**. If there are no presets, choose **Preview files and catalog**. Confirm from the preview with **Publish catalog update**.
 The publisher saves the private preset lists after a successful upload and
 keeps the pending draft on failure. Deleting a preset leaves the master mod
 records and their files on disk and on Drive.
@@ -198,7 +209,7 @@ Edit a mod once under `mods` to update the record referenced by every list.
 A mod can appear in several lists and once per list. Edit the lists in the
 private JSON. They are included in private catalog backup and restore.
 
-**Save local JSON** and **Upload & publish** turn each list into a downloader
+**Save catalog JSON locally** and **Preview catalog update…** turn each list into a downloader
 preset. The public manifest includes its ID, display name, and ordered IDs
 of selected shared mods with downloadable files. List descriptions stay in
 the private catalog. The generated **ALL** preset shows the entire published
@@ -212,7 +223,7 @@ the new names, membership, and ordering.
 
 ## View remote files
 
-From the upload list choose **View remote files**. The
+In the catalog choose **View remote catalog files**. The
 view combines the actual public file paths with the published
 catalog. It shows mod or app name and version, Nexus Mods link or app URL,
 preset names, and the expected size, SHA-256, and update policy from the JSON.
@@ -249,25 +260,25 @@ brahmin-admin-gui admin_catalog.json /path/to/mods
 
 1. Use **Add mod…** to create a master
    record with a name, version, optional Nexus Mods URL, and attached files.
-2. Use **Select upload files…** to expand mod rows and review their
+2. Use **Choose files to share…** to expand mod rows and review their
    files. Use the parent checkbox to turn all the files in that mod on or off.
    Expand **Standalone files** to select files that will publish under
    `extra/`.
-3. From the upload list, choose **Edit mod** next to a mod.
-   You can also edit from **Select upload files**. Change its name, version,
+3. In the catalog, choose **Edit mod** next to a mod.
+   You can also edit from **Choose files to share…**. Change its name, version,
    URL, or selected attachments, then choose **Save mod**. The mod ID stays stable
    for presets. New INI and JSON attachments use `install_if_missing` so
    the downloader preserves existing configs. Other new files use
-   `overwrite`. **Save local JSON** saves the catalog JSON for the selected mod files.
-4. Review the selection offline through **Save local JSON** or the `plan`
+   `overwrite`. **Save catalog JSON locally** saves the catalog JSON for the selected mod files.
+4. Review the selection offline through **Save catalog JSON locally** or the `plan`
    command. Complete [publishing settings](#configure-publishing) before
    uploading.
-5. Choose **Upload & publish** and pick what to publish.
+5. Choose **Preview catalog update…** and pick what to publish.
    The publisher reads the share and shows a **Publish preview** without
    writing anything. It lists the catalog timestamp change, new and updated
    mods, each file to upload with its size, files already on Drive that will
-   be re-verified, extra files, and preset changes. Choose **Publish these
-   changes** to run exactly that plan, or **Cancel**.
+   be re-verified, extra files, and preset changes. Choose **Publish catalog
+   update** to run exactly that plan, or **Cancel**.
    The publisher creates missing destination subfolders, verifies the public
    files, and publishes the JSON manifest last.
 
@@ -275,16 +286,16 @@ brahmin-admin-gui admin_catalog.json /path/to/mods
    published JSON, the private catalog, or the Viewer link changed after the
    preview. Preview again to see the new state.
 
-### Edit a mod from the upload list
+### Edit a mod in the catalog
 
 Each mod row shows the number of files selected for upload. In the GUI,
 expand the row to see those paths or choose **Edit mod** to reopen the
 editor. Standalone files appear under `extra/`. Use
-**Select upload files** to change their selection.
+**Choose files to share…** to change their selection.
 
 Choose **Save mod** to update the private catalog and return to the list.
 The mod ID and preset memberships stay the same when you rename a mod.
-Use **Upload & publish** to publish the changes.
+Use **Preview catalog update…** to publish the changes.
 
 ### Update and remove published mods
 
@@ -320,14 +331,14 @@ brahmin-admin app-set admin_catalog.json b-for-brahmin --name "B for Brahmin" \
 Run it again with only the fields that change. A `--linux` or `--windows`
 build replaces that platform's build; `--url ""` removes the URL. Then
 publish from the CLI, or reopen the publisher with the catalog and choose
-**Upload & publish**. The preview lists app changes under **Apps**. New and
+**Preview catalog update…**. The preview lists app changes under **Apps**. New and
 changed builds upload to `apps/<sha256>/<filename>`; unchanged builds keep
 their path. A build that changed on disk since `app-set` stops the publish
 until you run `app-set` again.
 
 `brahmin-admin app-unshare admin_catalog.json <app-id>` removes the app from
 the public catalog at the next publish. Its builds stay on Drive until
-**View remote files** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
+**View remote catalog files** moves unreferenced files to Trash. Downloaders 0.22.0 and later save
 apps from their **Apps** tab. Editing apps in the publisher GUI is
 planned; use `app-set` for now.
 
@@ -396,9 +407,9 @@ private archive as `fallout76_mods_versions-<timestamp>.json`. It checks the
 folder and its ancestors for shared access first, as the backup command does.
 If the save fails, nothing is published.
 
-Choose **Roll back public catalog…**. Pick a saved
+Choose **Restore an earlier public catalog…**. Pick a saved
 catalog, newest first, to see its **Publish preview**. The preview lists the
-changes compared with the live catalog. Choose **Publish these changes** to
+changes compared with the live catalog. Choose **Publish catalog update** to
 republish it with a new timestamp. The rollback is refused if any file it
 uses is no longer on Drive. Publish or discard pending preset changes first.
 Rolling back changes only the public catalog. The next regular publish uses
@@ -415,11 +426,11 @@ brahmin-admin-gui rollback admin_catalog.json /my-files/Fallout76_Public \
 Install and authenticate the Proton Drive CLI as described in the
 [QA runbook](qa.md).
 
-In the GUI, choose **Back up catalog** or **Download catalog backup** on the upload
-list. Both use the configured public folder
+In the GUI, choose **Back up private catalog** or **Download private catalog backup** under
+**Catalog tools**. Both use the configured public folder
 and the private archive (`BRAHMIN_PRIVATE_DIR`, default
 `/my-files/Fallout76_Private_Archive`). Back up uploads the saved catalog, so
-publish or discard pending preset changes first. Download catalog backup saves the backup
+publish or discard pending preset changes first. Download private catalog backup saves the backup
 to a new `admin_catalog.restored-<time>.json` beside the open catalog and
 never replaces the open one. To use it, open the publisher with that file.
 

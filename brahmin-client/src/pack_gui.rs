@@ -1,3 +1,12 @@
+//! The pack installer window.
+//!
+//! Opening it checks the live release and shows what would change. The player then starts the
+//! download, decides about edited configs if there are any, and the game's INI is updated. Work
+//! runs on a worker thread with one task at a time, except for the quick actions under Advanced.
+//!
+//! The state folder holds the last verified release, downloaded payloads, the choice of optional
+//! mods, and the chosen folders.
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -21,10 +30,21 @@ use crate::{
     storefront::{self, Game},
 };
 
+/// Opens the installer for a pack. An empty `pack` shows where to get an installer.
+///
+/// # Errors
+///
+/// Fails when the state folder cannot be used or the window cannot be opened.
 pub fn run(pack: String, key: String, app_data: PathBuf) -> Result<()> {
     launch(pack, key, pack_check::share_access(), app_data, None, None)
 }
 
+/// Opens the installer in QA mode, which installs one small real file into test folders below
+/// `root`.
+///
+/// # Errors
+///
+/// Fails when the folders are not a QA set or the window cannot be opened.
 pub fn run_qa(pack: String, key: String, root: &Path) -> Result<()> {
     let folders = qa_folders(root)?;
     launch(
@@ -37,6 +57,11 @@ pub fn run_qa(pack: String, key: String, root: &Path) -> Result<()> {
     )
 }
 
+/// Returns the QA folders. The empty `Fallout76.exe` proves that this is not a real game.
+///
+/// # Errors
+///
+/// Fails when the folders are missing, links, or contain a real executable.
 fn qa_folders(root: &Path) -> Result<InstallFolders> {
     let root = std::path::absolute(root)?;
     let game = root.join("Game");
@@ -64,6 +89,11 @@ fn qa_folders(root: &Path) -> Result<InstallFolders> {
     })
 }
 
+/// Opens a pack that an earlier version saved. Returns false when there is none or it is invalid.
+///
+/// # Errors
+///
+/// Fails when the saved pack cannot be read or the window cannot be opened.
 pub fn run_saved_pack(directory: PathBuf) -> Result<bool> {
     let saved = directory.join("live-pack.json");
     let connection = match std::fs::read(&saved) {
@@ -89,6 +119,12 @@ pub fn run_saved_pack(directory: PathBuf) -> Result<bool> {
     Ok(true)
 }
 
+/// Returns the state folder of a saved pack. The link is not part of its name, so the release
+/// history is kept when the link changes.
+///
+/// # Errors
+///
+/// Fails when hashing fails.
 fn connection_state(directory: &Path, connection: &PackConnection) -> Result<PathBuf> {
     let identity = serde_json::to_vec(&(
         &connection.pack_id,
@@ -98,6 +134,11 @@ fn connection_state(directory: &Path, connection: &PackConnection) -> Result<Pat
     Ok(directory.join(hash))
 }
 
+/// Reads the chosen optional mods. A missing file means none.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or is malformed.
 fn saved_choices(app_data: &Path) -> Result<BTreeSet<String>> {
     match std::fs::read(app_data.join("nsfw-choices.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).context("reading NSFW choices"),
@@ -106,12 +147,16 @@ fn saved_choices(app_data: &Path) -> Result<BTreeSet<String>> {
     }
 }
 
+/// The chosen folders, as saved between runs.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct InstallFolders {
+    /// Game folder.
     game: String,
+    /// Documents folder with the game's INI.
     documents: String,
 }
 
+/// Returns the file with the chosen folders. Saved packs share one, beside the saved connection.
 fn folders_path(connection: Option<&Path>, app_data: &Path) -> PathBuf {
     connection
         .and_then(Path::parent)
@@ -119,6 +164,12 @@ fn folders_path(connection: Option<&Path>, app_data: &Path) -> PathBuf {
         .join("install-folders.json")
 }
 
+/// Opens the window. `connection_file` is the saved pack's file, and `initial_folders` turns on QA
+/// mode.
+///
+/// # Errors
+///
+/// Fails when the state folder cannot be used or the window cannot be opened.
 fn launch(
     pack: String,
     key: String,
@@ -191,6 +242,11 @@ fn launch(
     .map_err(|error| anyhow::anyhow!("opening the pack installer: {error}"))
 }
 
+/// Looks for the game on a worker thread. A saved folder wins if it still has the game.
+///
+/// # Errors
+///
+/// Fails when the thread cannot be started.
 fn detect_install_folders(
     folders_file: &Path,
     context: &egui::Context,
@@ -242,40 +298,70 @@ fn detect_install_folders(
     Ok(receiver)
 }
 
+/// State of the window.
 struct Installer {
+    /// Pack ID, or empty when there is no pack.
     pack: String,
+    /// Public signing key in hex.
     key: String,
+    /// State folder.
     app_data: PathBuf,
+    /// Viewer link of the pack.
     access: ShareAccess,
+    /// File the chosen folders are saved in.
     folders_file: PathBuf,
+    /// Contents of the game folder field.
     game: String,
+    /// Installed copies that were found.
     games: Vec<Game>,
+    /// The running search for the game.
     detection: Option<Receiver<(Vec<Game>, InstallFolders)>>,
+    /// Whether QA mode is on.
     qa_sample: bool,
+    /// Contents of the Documents folder field.
     documents: String,
+    /// Logo in the header.
     logo: egui::TextureHandle,
+    /// Animation at the bottom.
     herd: presentation::Herd,
+    /// Status text.
     status: String,
+    /// The running task. The window stays open until it ends.
     task: Option<Receiver<Result<InstallResult>>>,
+    /// Progress of the running task.
     activity: Option<InstallerActivity>,
+    /// Whether the task only looks for the pack, so the folders can be chosen meanwhile.
     checking_options: bool,
+    /// Checked pack, ready to install.
     install_offer: Option<InstallOffer>,
+    /// Config change waiting for approval.
     preview: Option<pack_config::Preview>,
+    /// Edited configs waiting for a decision.
     config_review: Option<ConfigReview>,
+    /// Whether to update the game's INI after an install.
     configure_game: bool,
+    /// Whether to skip the check for a running game.
     ignore_running_game: bool,
+    /// Optional mods the pack offers.
     optional: Vec<String>,
+    /// Optional mods the player chose.
     choices: BTreeSet<String>,
 }
 
+/// A task's progress, with a speed measured about once a second.
 struct InstallerActivity {
+    /// Progress and cancellation, shared with the worker.
     shared: Arc<PackActivity>,
+    /// Time of the last measurement.
     last_sample: Instant,
+    /// Bytes done at that time.
     last_bytes: u64,
+    /// Speed between the last two measurements.
     bytes_per_second: Option<u64>,
 }
 
 impl InstallerActivity {
+    /// Draws the progress and the Abort button.
     fn show(&mut self, ui: &mut egui::Ui) {
         let progress = &self.shared.progress;
         ui.label(egui::RichText::new(progress.description()).strong());
@@ -313,13 +399,18 @@ impl InstallerActivity {
     }
 }
 
+/// Result of a finished task.
 enum InstallResult {
+    /// A checked pack.
     Preview(InstallOffer),
+    /// Optional mods of a pack that was found before the folders were known.
     Options(Vec<String>),
+    /// The files were installed. Contains an error if the INI could not be updated.
     Applied(Option<String>),
 }
 
 impl Installer {
+    /// Starts showing progress for a new task.
     fn start_activity(&mut self, message: &str) -> Arc<PackActivity> {
         let shared = Arc::new(PackActivity::default());
         shared.progress.set_detail(message.into());
@@ -332,6 +423,7 @@ impl Installer {
         shared
     }
 
+    /// Returns whether the game has to be closed.
     fn running_game_check(&self) -> RunningGameCheck {
         if self.ignore_running_game {
             RunningGameCheck::Ignore
@@ -340,10 +432,12 @@ impl Installer {
         }
     }
 
+    /// Returns whether both folders are set and the game was found.
     fn has_install_folders(&self) -> bool {
         storefront::identify(Path::new(&self.game)).is_some() && !self.documents.trim().is_empty()
     }
 
+    /// Draws the folder fields and buttons.
     fn choose_folders(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Choose Fallout 76 Folder…").clicked()
@@ -380,6 +474,7 @@ impl Installer {
         });
     }
 
+    /// Starts a check that only looks for the pack and its optional mods.
     fn check_options(&mut self) {
         let (sender, receiver) = mpsc::channel();
         let (pack, key, state, access) = (
@@ -412,6 +507,7 @@ impl Installer {
         });
     }
 
+    /// Runs an INI action and shows `message` or the error.
     fn config(&mut self, action: pack_config::Action, message: &str) {
         self.status = match self.perform(pack_install::Action::Config(action)) {
             Ok(()) => message.into(),
@@ -419,6 +515,11 @@ impl Installer {
         };
     }
 
+    /// Runs an installer operation on the chosen folders, on the window's own thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the game is not found or the operation fails.
     fn perform(&self, action: pack_install::Action<'_>) -> Result<()> {
         let game = storefront::identify(Path::new(&self.game))
             .context("Choose a Fallout 76 installation.")?;
@@ -430,6 +531,11 @@ impl Installer {
         )
     }
 
+    /// Returns the INI with the pack's archives merged in.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::perform`].
     fn get_preview(&self) -> Result<pack_config::Preview> {
         let (sender, receiver) = mpsc::channel();
         self.perform(pack_install::Action::Config(pack_config::Action::Review(
@@ -438,6 +544,7 @@ impl Installer {
         Ok(receiver.recv()?)
     }
 
+    /// Starts a check when `configs` is `None`, otherwise an install of the approved offer.
     fn install(&mut self, configs: Option<ConfigPolicy>) {
         let folders = InstallFolders {
             game: self.game.clone(),
@@ -469,6 +576,8 @@ impl Installer {
             .install_offer
             .as_ref()
             .map(|offer| offer.review.clone());
+        // Choices are saved only with an install. A check can be repeated freely while the player
+        // decides.
         if configs.is_some() {
             let save = serde_json::to_vec(&choices)
                 .map_err(anyhow::Error::from)
@@ -550,6 +659,7 @@ impl Installer {
     }
 }
 
+/// Applies the shared style with brighter text and more spacing.
 fn installer_style(ctx: &egui::Context) {
     presentation::gui_style(ctx);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
@@ -566,6 +676,7 @@ impl crate::window::App for Installer {
 }
 
 impl Installer {
+    /// Draws the download size and the main button.
     fn show_download_action(&mut self, ui: &mut egui::Ui) {
         let ready = self.has_install_folders();
         let reviewed = self.install_offer.as_ref();
@@ -609,6 +720,7 @@ impl Installer {
         }
     }
 
+    /// Collects a finished task and draws the window. Closing it is refused while a task runs.
     fn show(&mut self, ui: &mut egui::Ui) {
         if let Some(task) = &self.task {
             match task.try_recv() {
@@ -923,6 +1035,12 @@ impl Installer {
     }
 }
 
+/// Updates the INI after an install, or with `automatic` false only writes the settings to a file
+/// for editing by hand.
+///
+/// # Errors
+///
+/// Fails when the INI cannot be read, merged, or written.
 pub(crate) fn configure_installed_game(
     game: &Path,
     documents: &Path,
@@ -947,6 +1065,7 @@ pub(crate) fn configure_installed_game(
     }
 }
 
+/// Finds installed copies of the game.
 fn detected_games() -> Vec<Game> {
     if !cfg!(windows) {
         let steam = std::env::var_os("HOME").into_iter().flat_map(|home| {
@@ -987,6 +1106,7 @@ foreach($key in $keys) { $entry=Get-ItemProperty $key -ErrorAction SilentlyConti
     )
 }
 
+/// Returns the game's Documents folder, or `None` when it cannot be determined.
 fn detected_documents(games: &[Game]) -> Option<String> {
     if !cfg!(windows) {
         let [game] = games else { return None };
@@ -1005,6 +1125,8 @@ fn detected_documents(games: &[Game]) -> Option<String> {
     )
 }
 
+/// Returns the Documents folder inside a game's Wine prefix. Uses the prefix saved by Manager for
+/// this game, else the one Steam made.
 fn linux_documents(game: &Path) -> Option<PathBuf> {
     let manager = brahmin_core::detection::manager_game_location();
     let manager_prefix = manager
@@ -1023,6 +1145,8 @@ fn linux_documents(game: &Path) -> Option<PathBuf> {
         .find_map(prefix_documents)
 }
 
+/// Finds the game's Documents folder in a Wine prefix. Returns `None` when several users have one,
+/// because the right one is unknown.
 fn prefix_documents(prefix: PathBuf) -> Option<PathBuf> {
     let direct = prefix.join("Documents/My Games/Fallout 76");
     if direct.is_dir() {
@@ -1046,6 +1170,11 @@ fn prefix_documents(prefix: PathBuf) -> Option<PathBuf> {
     Some(directory.clone())
 }
 
+/// Runs a PowerShell script without a window and returns its output.
+///
+/// # Errors
+///
+/// Fails on other systems, or when the script fails.
 fn powershell(script: &str) -> Result<String> {
     anyhow::ensure!(cfg!(windows), "this action requires Windows");
     let mut command = std::process::Command::new("powershell.exe");
@@ -1067,6 +1196,11 @@ fn powershell(script: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
+/// Opens the INI in a text editor, creating it if needed.
+///
+/// # Errors
+///
+/// Fails when the file or the editor cannot be opened.
 fn open_config(documents: &Path, config_name: &str) -> Result<()> {
     let path = documents.join(config_name);
     crate::download::existing_regular_file(&path)?;
@@ -1092,6 +1226,7 @@ mod tests {
     use super::*;
     use brahmin_core::release::SignedRelease;
 
+    /// QA mode refuses a folder with a real game executable.
     #[test]
     fn qa_folders_require_a_scratch_game_marker() -> Result<()> {
         let fixture = tempfile::tempdir()?;
@@ -1110,6 +1245,7 @@ mod tests {
         Ok(())
     }
 
+    /// Looking for a saved pack finds none on a new system and creates nothing.
     #[test]
     fn missing_saved_pack_leaves_startup_free_to_open_the_catalog() -> Result<()> {
         let temporary = tempfile::tempdir()?;
@@ -1119,8 +1255,10 @@ mod tests {
         Ok(())
     }
 
+    /// The folder buttons, the Abort button, and the progress are drawn while a download runs.
     #[test]
     fn folder_buttons_are_visible_while_the_live_pack_is_loading() -> Result<()> {
+        /// Collects the text in a drawn shape.
         fn collect_text(shape: &egui::Shape, labels: &mut Vec<String>) {
             match shape {
                 egui::Shape::Text(text) => labels.push(text.galley.job.text.clone()),
@@ -1201,6 +1339,7 @@ mod tests {
         Ok(())
     }
 
+    /// The installer uses bright text on a dark background.
     #[test]
     fn installer_theme_keeps_primary_and_secondary_text_bright() {
         let context = egui::Context::default();
@@ -1212,6 +1351,7 @@ mod tests {
         assert!(visuals.panel_fill.r() < 48);
     }
 
+    /// The Documents folder is found for a Wine user other than `steamuser`.
     #[test]
     fn detects_linux_configs_for_a_nondefault_proton_user() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -1223,6 +1363,7 @@ mod tests {
         Ok(())
     }
 
+    /// A saved pack keeps its release state when its link changes, but not when its key does.
     #[test]
     fn live_pack_setup_round_trips_and_keeps_release_state_when_link_changes() -> Result<()> {
         let directory = tempfile::tempdir()?;

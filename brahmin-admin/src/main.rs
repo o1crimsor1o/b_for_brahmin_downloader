@@ -1,3 +1,14 @@
+//! B for Brahmin Publisher: shares Fallout 76 mods and curated packs through Proton Drive.
+//!
+//! This file parses the command line and hands each command to a module. With no arguments, or with
+//! exactly a catalog path and a mods folder, a build with the `gui` feature opens the desktop app
+//! instead.
+//!
+//! Two workflows live side by side. The shared catalog runs through [`publish`], [`plan`], and
+//! [`snapshot`]. Curated packs run through [`pack_publish`] and the other `pack_*` modules. Both
+//! read through the public Viewer link and write through the authenticated `proton-drive` CLI in
+//! [`drive`].
+
 mod apps;
 mod backup;
 mod drive;
@@ -34,6 +45,7 @@ use std::{env, ffi::OsString, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
 
+/// Help text, also shown for invalid arguments.
 const HELP: &str = "Usage:
   brahmin-admin-gui [<catalog.json> <mod-directory>]
   brahmin-admin --version
@@ -74,7 +86,7 @@ Before each publish, the outgoing public catalog is saved to the private
 archive. catalog-history lists saved catalogs and rollback republishes one.
 Set BRAHMIN_PRIVATE_DIR to change the private archive folder.
 
-In the GUI, choose Edit mod from the upload list. Save mod updates the private catalog.
+In the GUI, choose Edit mod in the Legacy Mod Catalog. Save mod updates the private catalog.
 
 Search Nexus Mods works without a key. To use a personal Nexus Mods key,
 export NEXUS_MODS_API_KEY before launching the publisher.
@@ -90,6 +102,11 @@ The next publish uploads changed builds to apps/<sha256>/ and lists the app
 in the public catalog. app-unshare removes it at the next publish.
 The default private archive is /my-files/Fallout76_Private_Archive.";
 
+/// Runs the command and redacts the share's secrets from any error before it is printed.
+///
+/// # Errors
+///
+/// Returns the redacted error from [`run`].
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     run().await.map_err(|error| {
@@ -100,12 +117,19 @@ async fn main() -> Result<()> {
     })
 }
 
+/// Parses the arguments and runs one command.
+///
+/// # Errors
+///
+/// Fails on unknown or malformed arguments, and returns any error from the command.
 async fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(feature = "gui")]
     let mut args = args;
     #[cfg(feature = "gui")]
     if args.is_empty()
+        // Every real command that takes one value is listed here. Anything else with two words is a
+        // catalog and a mods folder.
         || (args.len() == 2
             && !matches!(args[0].to_str(), Some("pack-manifest" | "pack-create-seed")))
     {
@@ -387,6 +411,12 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
+/// Previews a B for Brahmin export and saves it with `--apply`.
+///
+/// # Errors
+///
+/// Fails on invalid arguments or an invalid export. With `--apply`, also fails when a file is
+/// missing, a mod may be a duplicate, or shared files collide.
 fn import(args: &[OsString]) -> Result<()> {
     let [catalog, export, options @ ..] = args else {
         bail!("{HELP}");
@@ -475,6 +505,7 @@ fn import(args: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+/// Splits a trailing `--dry-run` from the arguments and returns whether it was there.
 fn dry_run_flag(args: &[OsString]) -> (&[OsString], bool) {
     match args.split_last() {
         Some((flag, rest)) if flag == "--dry-run" => (rest, true),
@@ -482,6 +513,11 @@ fn dry_run_flag(args: &[OsString]) -> (&[OsString], bool) {
     }
 }
 
+/// Checks an absolute Proton Drive path and returns it lowercased, for comparison only.
+///
+/// # Errors
+///
+/// Fails when the path is not absolute or has an unsafe component.
 fn drive_path(path: &str) -> Result<String> {
     let relative = path
         .strip_prefix('/')
@@ -493,6 +529,11 @@ fn drive_path(path: &str) -> Result<String> {
     Ok(path.to_lowercase())
 }
 
+/// Parses the options of `app-set`.
+///
+/// # Errors
+///
+/// Fails when an option is unknown, has no value, or is not Unicode.
 fn app_change(options: &[OsString]) -> Result<apps::AppChange> {
     let mut change = apps::AppChange::default();
     let mut options = options.iter();
@@ -523,6 +564,12 @@ fn app_change(options: &[OsString]) -> Result<apps::AppChange> {
 }
 
 /// Read-only preview for the curated publisher prototype.
+///
+/// Prints how many payloads a pack would upload or reuse.
+///
+/// # Errors
+///
+/// Fails when an input file or the manifest is invalid, or the share cannot be listed.
 async fn preview_pack(files: &Path, verified: &Path) -> Result<()> {
     use brahmin_core::{
         backend::{ProtonBackend, PublicLinkBackend},
@@ -551,6 +598,11 @@ async fn preview_pack(files: &Path, verified: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Signs a release record and prints it as JSON.
+///
+/// # Errors
+///
+/// Fails when the record or seed is invalid.
 fn sign_pack_record(release: &Path, seed: &Path) -> Result<()> {
     use brahmin_core::release::{CurrentRelease, SignedRelease};
     use std::{
@@ -567,6 +619,11 @@ fn sign_pack_record(release: &Path, seed: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Reads a 32-byte pack signing seed. Overwrite the returned array after use.
+///
+/// # Errors
+///
+/// Fails when the file is readable by other users, cannot be read, or is not exactly 32 bytes.
 fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
     use std::{fs::File, io::Read};
     let mut file = File::open(seed).context("opening the pack signing seed")?;
@@ -588,6 +645,12 @@ fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
     Ok(seed)
 }
 
+/// Creates a new random signing seed, readable only by its owner.
+///
+/// # Errors
+///
+/// Fails when the file already exists or cannot be written. Replacing a seed would lock out every
+/// installer built for it.
 fn create_pack_seed(path: &Path) -> Result<()> {
     use std::io::Write;
 
@@ -612,10 +675,12 @@ fn create_pack_seed(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Signing seed creation.
 #[cfg(test)]
 mod pack_seed_tests {
     use super::*;
 
+    /// A new seed is private and random, and an existing one is never replaced.
     #[test]
     fn creates_a_private_seed_and_preserves_existing_seeds() -> Result<()> {
         let directory = tempfile::tempdir()?;

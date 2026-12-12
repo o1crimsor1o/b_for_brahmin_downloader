@@ -1,3 +1,9 @@
+//! Private backups of pack keys and history.
+//!
+//! A pack can only be updated with its signing seed, and only safely with its release history. A
+//! backup holds the seed, every history file kept beside it, and the pack's settings. Treat it like
+//! the seed itself.
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -10,19 +16,32 @@ use serde::Serialize;
 
 use crate::store;
 
+/// Contents of `pack-settings.json`. The share password is left out.
 #[derive(Serialize)]
 struct Settings<'a> {
+    /// Pack ID.
     pack_id: &'a str,
+    /// Authenticated path of the pack's Drive folder.
     drive_folder: &'a str,
+    /// Full Viewer link.
     viewer_link: &'a str,
+    /// File name of the seed in the backup's `signing` folder.
     seed_file: &'a str,
 }
 
+/// A finished backup.
 pub struct Backup {
+    /// The new backup folder.
     pub folder: PathBuf,
+    /// Number of release history files saved.
     pub journals: usize,
 }
 
+/// Creates a new backup folder inside `destination` while holding the seed lock.
+///
+/// # Errors
+///
+/// Fails when a setting is missing, `destination` is not a folder, or a file cannot be copied.
 pub fn backup(
     seed_file: &Path,
     destination: &Path,
@@ -34,7 +53,11 @@ pub fn backup(
     snapshot(seed_file, destination, pack, root, access)
 }
 
-/// The publisher already holds the seed lock when this runs.
+/// Backs up after a release when `BRAHMIN_PACK_BACKUP_DIR` is set, and returns a message about the
+/// result.
+///
+/// The release is already live, so a failure becomes part of the message and not an error. The
+/// publisher already holds the seed lock when this runs, so it is not taken again.
 pub fn after_release(
     seed_file: &Path,
     pack: &str,
@@ -54,6 +77,7 @@ pub fn after_release(
     )
 }
 
+/// Describes a finished backup.
 pub fn summary(backup: &Backup) -> String {
     if backup.journals == 0 {
         format!(
@@ -69,6 +93,12 @@ pub fn summary(backup: &Backup) -> String {
     }
 }
 
+/// Copies the seed and history to a new folder, which gets its final name only when complete.
+/// Callers hold the seed lock.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`backup`].
 fn snapshot(
     seed_file: &Path,
     destination: &Path,
@@ -146,12 +176,18 @@ fn snapshot(
     Ok(Backup { folder, journals })
 }
 
+/// Returns whether a file name is `<prefix><64 hex digits>.release-history.json`.
 fn is_release_history(name: Option<&str>, prefix: &str) -> bool {
     name.and_then(|name| name.strip_prefix(prefix))
         .and_then(|name| name.strip_suffix(".release-history.json"))
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// Writes a new file that only its owner can read.
+///
+/// # Errors
+///
+/// Fails when the file exists or cannot be written.
 fn write_secret(path: &Path, reader: &mut impl io::Read) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -171,6 +207,7 @@ fn write_secret(path: &Path, reader: &mut impl io::Read) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Each backup is a new private folder without the share password or other packs' seeds.
     #[test]
     fn saves_private_versioned_copies_without_unrelated_files_or_passwords() -> Result<()> {
         let base = tempfile::tempdir()?;

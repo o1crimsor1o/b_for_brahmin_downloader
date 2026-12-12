@@ -1,5 +1,6 @@
 //! Help shared by the pack installer and the command line.
 
+/// Help topics as title and text.
 pub const PACK: &[(&str, &str)] = &[
     (
         "Choose your game",
@@ -31,6 +32,11 @@ pub const PACK: &[(&str, &str)] = &[
     ),
 ];
 
+/// Prints the help to standard output.
+///
+/// # Errors
+///
+/// Fails when the output cannot be written. A closed pipe, as with `| head`, is not an error.
 pub fn print_pack() -> std::io::Result<()> {
     use std::io::Write;
 

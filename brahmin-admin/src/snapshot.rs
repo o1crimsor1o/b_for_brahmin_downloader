@@ -1,3 +1,8 @@
+//! Verified private copies of files being uploaded.
+//!
+//! A local file can change between its review and its upload. Uploading a copy whose hash was
+//! checked while copying means the public only ever gets the reviewed bytes.
+
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -7,18 +12,33 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use brahmin_core::integrity::HashingWriter;
 
-/// Keep the verified bytes under the destination basename until the CLI returns.
+/// A private copy of an upload source, holding exactly the reviewed bytes.
+///
+/// The copy has the destination's basename because the CLI uploads a file under its local name. It
+/// is deleted on drop, so keep this value until the CLI returns.
 pub struct VerifiedSnapshot {
+    /// Owns the temporary folder.
     _staging: tempfile::TempDir,
+    /// Path of the copy.
     pub path: PathBuf,
 }
 
 impl VerifiedSnapshot {
+    /// Copies a file under its own name.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::create_named_checked`].
     pub fn create(source: &Path, expected_hash: &str, expected_size: u64) -> Result<Self> {
         let name = source.file_name().context("expected an upload filename")?;
         Self::create_named(source, name, expected_hash, expected_size)
     }
 
+    /// Copies a file under a different name.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::create_named_checked`].
     pub fn create_named(
         source: &Path,
         name: &std::ffi::OsStr,
@@ -28,6 +48,13 @@ impl VerifiedSnapshot {
         Self::create_named_checked(source, name, expected_hash, expected_size, || Ok(()))
     }
 
+    /// Copies a file, calling `check` before each read so that the caller can cancel.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `name` is not a single file name, the source is a symbolic link or not a regular
+    /// file, its size or hash differs from the expected values, `check` returns an error, or the
+    /// copy cannot be written.
     pub fn create_named_checked(
         source: &Path,
         name: &std::ffi::OsStr,
@@ -44,6 +71,8 @@ impl VerifiedSnapshot {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::OpenOptionsExt;
+            // Refuse a link swapped in after the review, and do not block if the path is now a
+            // FIFO.
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let input = options
@@ -59,6 +88,7 @@ impl VerifiedSnapshot {
         let mut writer = HashingWriter::new(File::create(&path)?);
         let size = io::copy(
             &mut CheckedReader {
+                // One byte past the expected size is enough to notice a file that grew.
                 input: input.take(expected_size.saturating_add(1)),
                 check,
             },
@@ -77,8 +107,11 @@ impl VerifiedSnapshot {
     }
 }
 
+/// A reader that runs a check before each read.
 struct CheckedReader<R, F> {
+    /// Source of the bytes.
     input: R,
+    /// Check to run. Its error stops the read.
     check: F,
 }
 
@@ -93,6 +126,7 @@ impl<R: Read, F: FnMut() -> io::Result<()>> Read for CheckedReader<R, F> {
 mod tests {
     use super::*;
 
+    /// Later edits do not reach the copy, and a changed source is refused.
     #[test]
     fn keeps_verified_upload_bytes_separate_from_the_source() -> Result<()> {
         let root = tempfile::tempdir()?;

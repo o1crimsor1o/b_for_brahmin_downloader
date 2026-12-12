@@ -1,3 +1,9 @@
+//! The saved-profile import screen.
+//!
+//! A profile exported from B for Brahmin Manager becomes mods and one preset in the private
+//! catalog. Reading the export only builds a [`Proposal`]. Nothing is saved until
+//! [`Proposal::apply`].
+
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -5,18 +11,34 @@ use brahmin_core::catalog::{AdminCatalog, BrahminExport};
 
 use crate::store;
 
+/// A previewed import.
 pub struct Proposal {
+    /// The catalog the preview was made from.
     original: AdminCatalog,
+    /// The catalog as it would be saved.
     catalog: AdminCatalog,
+    /// Whether an issue has to be fixed first.
     blocked: bool,
+    /// The preview, one line per entry.
     pub lines: Vec<String>,
 }
 
+/// Returns whether a JSON document is a mod pack draft and not a profile. Manager exports both as
+/// JSON, so they are easily mixed up.
 pub(crate) fn is_pack_draft(document: &serde_json::Value) -> bool {
     document.get("pack_id").is_some() && document.get("files").is_some()
 }
 
 impl Proposal {
+    /// Reads an export and previews its import. `root` is the mods folder that the files are
+    /// matched in.
+    ///
+    /// Missing files, possible duplicates, and colliding files do not fail here. They are listed in
+    /// the preview and block [`Self::apply`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when a file cannot be read, the JSON is a pack draft, or the export is invalid.
     pub fn read(catalog_path: &Path, export_path: &Path, root: &Path) -> Result<Self> {
         let document: serde_json::Value =
             store::read_json(export_path).context("Read the saved profile JSON file")?;
@@ -85,14 +107,21 @@ impl Proposal {
         })
     }
 
+    /// Returns whether the import has no unresolved issues.
     pub fn can_apply(&self) -> bool {
         !self.blocked
     }
 
+    /// Returns the catalog as it would be saved.
     pub fn catalog(&self) -> &AdminCatalog {
         &self.catalog
     }
 
+    /// Saves the import and returns the new catalog.
+    ///
+    /// # Errors
+    ///
+    /// Fails when issues remain, the catalog changed since the preview, or it cannot be saved.
     pub fn apply(&self, path: &Path) -> Result<AdminCatalog> {
         ensure!(
             self.can_apply(),
@@ -113,6 +142,8 @@ impl Proposal {
 mod tests {
     use super::*;
 
+    /// A pack draft under the profile export's file name is still recognised, and no catalog is
+    /// created.
     #[test]
     fn identifies_a_pack_draft_even_with_the_profile_export_filename() -> Result<()> {
         let directory = tempfile::tempdir()?;

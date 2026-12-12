@@ -1,3 +1,13 @@
+//! Pack release checks and payload downloads.
+//!
+//! A check reads the signed `current.json`, verifies it with the pack's public key, and then reads
+//! the manifest it names. The verified record is saved in a state file, and a record with a lower
+//! publication number is refused afterwards. Someone who controls the share can therefore not serve
+//! an older release.
+//!
+//! Payloads are downloaded to a cache under their SHA-256. [`pack_install`] changes the game folder
+//! only when all of them are complete.
+
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -21,44 +31,68 @@ use crate::{
     pack_install::{self, ConfigPolicy, InstallPreview, RunningGameCheck},
 };
 
+/// A checked pack, ready to install.
 #[cfg(feature = "gui")]
 pub struct InstallOffer {
+    /// What installing it would change.
     pub review: InstallPreview,
+    /// Bytes that still have to be downloaded.
     pub download_bytes: u64,
+    /// Names of the optional NSFW mods.
     pub optional: Vec<String>,
 }
 
+/// Whether to preview or install.
 pub enum InstallMode<'a> {
+    /// Sends the offer and changes nothing.
     #[cfg(feature = "gui")]
     Preview(std::sync::mpsc::Sender<InstallOffer>),
+    /// Downloads and installs the pack.
     Apply {
+        /// What to do with edited configs.
         configs: ConfigPolicy,
+        /// Preview the user approved. The install is refused if anything changed since.
         reviewed: Option<&'a InstallPreview>,
     },
 }
 
+/// Where and how to install.
 pub struct InstallTarget<'a> {
+    /// Game folder.
     pub game: &'a Path,
+    /// Documents folder with the game's INI.
     pub documents: &'a Path,
+    /// Whether to preview or install.
     pub mode: InstallMode<'a>,
+    /// Whether the game has to be closed.
     pub running_game: RunningGameCheck,
+    /// Progress and cancellation, when a window shows them.
     pub activity: Option<&'a PackActivity>,
+    /// Whether to install only one small file, for testing on a small drive.
     pub qa_sample: bool,
 }
 
+/// Nothing is installed yet, so the operation can still be cancelled.
 const CHECKING_OR_DOWNLOADING: u8 = 0;
+/// The user cancelled.
 const CANCELLED: u8 = 1;
+/// Files are being placed and the operation can no longer be cancelled.
 const INSTALLING: u8 = 2;
 
+/// Shared between an install and the window that shows it.
 #[derive(Default)]
 pub struct PackActivity {
+    /// Progress of the download.
     pub progress: Progress,
+    /// One of [`CHECKING_OR_DOWNLOADING`], [`CANCELLED`], or [`INSTALLING`].
     state: AtomicU8,
+    /// Wakes the operation when it is cancelled.
     #[cfg(any(feature = "gui", test))]
     cancellation: tokio::sync::Notify,
 }
 
 impl PackActivity {
+    /// Cancels the operation. Does nothing once files are being placed.
     #[cfg(any(feature = "gui", test))]
     pub fn request_abort(&self) {
         if self
@@ -75,16 +109,23 @@ impl PackActivity {
         }
     }
 
+    /// Returns whether cancelling would still have an effect.
     #[cfg(feature = "gui")]
     pub fn can_abort(&self) -> bool {
         self.state.load(Ordering::Acquire) == CHECKING_OR_DOWNLOADING
     }
 
+    /// Returns whether the user cancelled.
     #[cfg(feature = "gui")]
     pub fn is_aborting(&self) -> bool {
         self.state.load(Ordering::Acquire) == CANCELLED
     }
 
+    /// Runs an operation and drops it when the user cancels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Cancelled`] when the user cancels, or the operation's error.
     #[cfg(any(feature = "gui", test))]
     pub async fn until_aborted<T>(
         &self,
@@ -97,6 +138,11 @@ impl PackActivity {
         }
     }
 
+    /// Ends the part that can be cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Cancelled`] when the user cancelled first.
     fn begin_installing(&self) -> Result<()> {
         self.state
             .compare_exchange(
@@ -113,6 +159,7 @@ impl PackActivity {
     }
 }
 
+/// Returns the built-in Viewer link of a pack installer, or the settings from the environment.
 pub(crate) fn share_access() -> ShareAccess {
     match option_env!("BRAHMIN_INSTALLER_VIEWER_LINK") {
         Some(link) => ShareAccess {
@@ -123,6 +170,11 @@ pub(crate) fn share_access() -> ShareAccess {
     }
 }
 
+/// Checks a pack with the default share settings.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`check_release`].
 pub async fn run(
     pack: &str,
     key: &str,
@@ -144,6 +196,17 @@ pub async fn run(
     .await
 }
 
+/// Checks a pack and does as much as the arguments ask for.
+///
+/// - `state` is the file that remembers the last verified release
+/// - `cache` alone downloads the payloads
+/// - `install` previews or installs, and needs `cache`
+/// - `selection` names the optional mods to include
+/// - `optional` receives the names of the optional mods and ends the check there
+///
+/// # Errors
+///
+/// Fails when the Viewer link is invalid, or for the same reasons as [`check_release`].
 pub async fn run_with_access(
     (pack, key): (&str, &str),
     state: &Path,
@@ -167,6 +230,12 @@ pub async fn run_with_access(
     .await
 }
 
+/// Checks a release with any backend. See [`run_with_access`].
+///
+/// # Errors
+///
+/// Fails when another check uses the state file, the release is missing, unavailable, invalid, or
+/// older than one already seen, this installer is too old, or a download or install fails.
 async fn check_release(
     backend: &impl ProtonBackend,
     (link, pack, key): (&str, &str, &str),
@@ -346,6 +415,11 @@ async fn check_release(
     Ok(())
 }
 
+/// Parses a `major.minor.patch` version for comparison.
+///
+/// # Errors
+///
+/// Fails when the version has another form.
 fn installer_version(value: &str) -> Result<(u64, u64, u64)> {
     let parts: Vec<_> = value.split('.').collect();
     let [major, minor, patch] = parts.as_slice() else {
@@ -354,6 +428,11 @@ fn installer_version(value: &str) -> Result<(u64, u64, u64)> {
     Ok((major.parse()?, minor.parse()?, patch.parse()?))
 }
 
+/// Downloads a small file into memory.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded within a minute or is larger than `limit` bytes.
 async fn fetch(
     backend: &impl ProtonBackend,
     share: &str,
@@ -373,8 +452,11 @@ async fn fetch(
     Ok(bytes.bytes)
 }
 
+/// A memory buffer with a size limit.
 struct MetadataBuffer {
+    /// Bytes received so far.
     bytes: Vec<u8>,
+    /// Most bytes to accept.
     limit: usize,
 }
 
@@ -391,7 +473,14 @@ impl Write for MetadataBuffer {
     }
 }
 
+/// Cuts a manifest down to its smallest archive, or its smallest file when no archive is small
+/// enough.
+///
+/// # Errors
+///
+/// Fails when every file is larger than 64 MiB.
 fn select_qa_sample(mut manifest: PackManifest) -> Result<PackManifest> {
+    /// Largest file used as a sample, in bytes.
     const MAX_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
     let archive_name = |file: &brahmin_core::pack::PackFile| {
         manifest
@@ -427,6 +516,12 @@ fn select_qa_sample(mut manifest: PackManifest) -> Result<PackManifest> {
     Ok(manifest)
 }
 
+/// Returns how many bytes are missing from the cache, after hashing what is there. Creates the
+/// folder if needed.
+///
+/// # Errors
+///
+/// Fails when the cache cannot be read or written, or its drive is too full.
 fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
     use std::fs::File;
     fs::create_dir_all(cache).context("Creating the download cache")?;
@@ -449,13 +544,19 @@ fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
     Ok(required)
 }
 
+/// Sets the progress text, if there is progress to show.
 fn describe(progress: Option<&Progress>, message: &str) {
     if let Some(progress) = progress {
         progress.set_detail(message.into());
     }
 }
 
-/// Stage content by its hash in the download cache.
+/// Downloads the missing payloads into the cache, naming each by its hash.
+///
+/// # Errors
+///
+/// Fails when space is short or a payload cannot be downloaded or verified. Payloads that are
+/// already complete stay.
 async fn stage_payloads(
     backend: &impl ProtonBackend,
     link: &str,
@@ -523,6 +624,8 @@ mod tests {
 
     use super::*;
 
+    /// A QA sample keeps one small archive with its INI entry, and a pack without a small file is
+    /// refused.
     #[test]
     fn qa_uses_one_small_archive_and_its_config_entry() -> Result<()> {
         let file = |destination: &str, size_bytes| PackFile {
@@ -558,6 +661,7 @@ mod tests {
         Ok(())
     }
 
+    /// An in-memory share.
     #[derive(Default)]
     struct Fixture(BTreeMap<String, Vec<u8>>);
 
@@ -582,6 +686,7 @@ mod tests {
         }
     }
 
+    /// A cancel stops a waiting operation, and is ignored once files are being placed.
     #[tokio::test]
     async fn abort_cancels_waiting_but_cannot_interrupt_installing() -> Result<()> {
         let checking = PackActivity::default();
@@ -602,11 +707,16 @@ mod tests {
         Ok(())
     }
 
+    /// A cancel during a download keeps finished payloads and leaves no partial file.
     #[tokio::test]
     async fn abort_preserves_verified_downloads_and_discards_the_partial_file() -> Result<()> {
+        /// A share that cancels the operation halfway through one payload.
         struct Interruptible<'a> {
+            /// The files.
             drive: Fixture,
+            /// Path of the payload to stop at.
             pause_at: String,
+            /// Operation to cancel.
             activity: &'a PackActivity,
         }
 
@@ -686,6 +796,8 @@ mod tests {
         Ok(())
     }
 
+    /// An optional mod is installed only when chosen, and configuring the game keeps other INI
+    /// settings.
     #[tokio::test]
     async fn live_pack_preview_and_install_respect_optional_choices() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -832,6 +944,7 @@ mod tests {
         Ok(())
     }
 
+    /// A share without a release gives an error that says how to fix it.
     #[tokio::test]
     async fn missing_release_points_to_live_pack_setup() -> Result<()> {
         let dir = tempfile::tempdir()?;

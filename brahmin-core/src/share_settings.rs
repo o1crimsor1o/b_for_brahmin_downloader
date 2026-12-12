@@ -1,17 +1,29 @@
+//! Viewer link and password handling.
+//!
+//! A Viewer link's `#` fragment is its decryption key, so the link is a secret. Pass every message
+//! that could contain it through [`ShareAccess::redact`] before showing or logging it.
+
 use std::env;
 
 use anyhow::{Result, ensure};
 use proton_drive_rs::parse_public_link_url;
 
+/// Instruction appended to every missing or invalid link error.
 pub const VIEWER_LINK_HELP: &str = "In Proton Drive, share the folder as Viewer and copy the full link, including everything after #.";
 
+/// A Viewer link and its optional separate password.
+///
+/// `Debug` is not derived because both fields are secrets.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ShareAccess {
+    /// Full Viewer link, including its `#` fragment.
     pub link: String,
+    /// Separate share password, or empty when the link has none.
     pub password: String,
 }
 
 impl ShareAccess {
+    /// Reads `BRAHMIN_SHARE_URL` and `BRAHMIN_SHARE_PASSWORD`. Unset variables become empty.
     pub fn from_env() -> Self {
         Self {
             link: env::var("BRAHMIN_SHARE_URL")
@@ -22,14 +34,24 @@ impl ShareAccess {
         }
     }
 
+    /// Reads the environment, then falls back to the family's default catalog link so Settings
+    /// opens prefilled.
     pub fn for_interactive_settings() -> Self {
         let mut access = Self::from_env();
         if access.link.is_empty() {
+            // This link ships in every build, so anyone with the app or the source can read that
+            // catalog.
             access.link = "https://drive.proton.me/urls/EXAMPLE#EXAMPLE".into();
         }
         access
     }
 
+    /// Checks that the link is a complete Proton Drive Viewer link. `location` tells the user where
+    /// to fix it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the link is missing or malformed. The error never includes the link.
     pub fn validate(&self, location: &str) -> Result<()> {
         ensure!(
             !self.link.is_empty(),
@@ -45,6 +67,7 @@ impl ShareAccess {
         Ok(())
     }
 
+    /// Returns the separate password, or `None` when it is empty.
     pub fn password(&self) -> Option<String> {
         (!self.password.is_empty()).then(|| self.password.clone())
     }
@@ -88,6 +111,7 @@ impl ShareAccess {
 /// The shortest run copied from a token, fragment, or password that is still hidden. These are random, so a
 /// run this long doesn't occur in other text by chance.
 pub const PARTIAL_SECRET: usize = 8;
+/// Text shown in place of each hidden run.
 const REDACTED: &str = "[redacted]";
 
 /// Marks every run of at least `shortest` characters that also occurs in `secret`.
@@ -111,6 +135,7 @@ fn hide_matches(text: &[char], secret: &[char], shortest: usize, hidden: &mut [b
 
 /// Marks the path after `/urls/`, up to whitespace or a quote, in every Proton Drive link.
 fn hide_share_paths(text: &[char], hidden: &mut [bool]) {
+    // Matches both Proton Drive domains and links for shares other than the configured one.
     const MARKER: [char; 6] = ['/', 'u', 'r', 'l', 's', '/'];
     for start in 0..text.len().saturating_sub(MARKER.len()) {
         if text[start..start + MARKER.len()] == MARKER {
@@ -153,6 +178,7 @@ fn percent_encodings(secret: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Link errors explain what to copy without repeating the secret, and full copies are redacted.
     #[test]
     fn guides_users_to_the_full_viewer_link_without_echoing_secrets() {
         let mut access = ShareAccess {
@@ -171,6 +197,8 @@ mod tests {
         );
     }
 
+    /// Encoded, truncated, and unrelated share links are hidden, while ordinary links and short
+    /// words are kept.
     #[test]
     fn hides_encoded_and_partial_copies_and_other_share_links() {
         let access = ShareAccess {

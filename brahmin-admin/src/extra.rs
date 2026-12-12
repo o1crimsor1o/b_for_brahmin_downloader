@@ -1,3 +1,9 @@
+//! Standalone files published under `extra/`.
+//!
+//! These files belong to no mod and are not in the public manifest. Entries saved by older versions
+//! have no `source` and are relative to `Data`. They keep their original public path when they are
+//! selected again.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -16,12 +22,14 @@ use brahmin_core::{
 
 use crate::store;
 
+/// Returns an entry's path relative to the mods folder.
 fn source_name(remote_name: &str, file: &ExtraFile) -> String {
     file.source
         .clone()
         .unwrap_or_else(|| format!("Data/{remote_name}"))
 }
 
+/// Returns every selected file, relative to the mods folder.
 pub fn selected_sources(catalog: &AdminCatalog) -> BTreeSet<String> {
     catalog
         .extra_files
@@ -30,6 +38,12 @@ pub fn selected_sources(catalog: &AdminCatalog) -> BTreeSet<String> {
         .collect()
 }
 
+/// Lists every publishable file below a folder, sorted. Symbolic links and names unsafe on Windows
+/// are left out.
+///
+/// # Errors
+///
+/// Fails when a folder cannot be read.
 #[cfg(any(feature = "gui", all(test, unix)))]
 pub fn browse(root: &Path) -> Result<Vec<String>> {
     let mut files = Vec::new();
@@ -56,6 +70,11 @@ pub fn browse(root: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
+/// Replaces the saved selection. `selected` is relative to `root`.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`apply_selection`], or when the catalog cannot be read or saved.
 pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<String>) -> Result<()> {
     let _lock = store::lock_catalog(catalog_path)?;
     let mut catalog = store::load_or_create_catalog(catalog_path)?;
@@ -63,6 +82,12 @@ pub fn save_selection(catalog_path: &Path, root: &Path, selected: &BTreeSet<Stri
     store::save_catalog(catalog_path, &catalog)
 }
 
+/// Replaces the selection in a catalog and hashes every file.
+///
+/// # Errors
+///
+/// Fails when a path is unsafe, unreadable, or a symbolic link, the private catalog is selected, or
+/// two files would share a public path.
 pub fn apply_selection(
     catalog: &mut AdminCatalog,
     catalog_path: &Path,
@@ -98,6 +123,12 @@ pub fn apply_selection(
     Ok(())
 }
 
+/// Checks the catalog's standalone entries.
+///
+/// # Errors
+///
+/// Fails when a path is unsafe or repeated, a source has a different file name than its public
+/// path, or a hash is malformed.
 pub fn validate_entries(catalog: &AdminCatalog) -> Result<()> {
     validate_destinations(
         catalog
@@ -126,13 +157,23 @@ pub fn validate_entries(catalog: &AdminCatalog) -> Result<()> {
     Ok(())
 }
 
+/// A standalone file that is ready to publish.
 pub struct Upload {
+    /// Canonical local path.
     pub source: PathBuf,
+    /// Path in the share, below `extra/`.
     pub remote_path: String,
+    /// SHA-256 of the contents.
     pub sha256: String,
+    /// Size in bytes.
     pub size_bytes: u64,
 }
 
+/// Hashes the selected files again and returns them for upload.
+///
+/// # Errors
+///
+/// Fails when an entry is invalid or a file changed since it was selected.
 pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> {
     validate_entries(catalog)?;
     if catalog.extra_files.is_empty() {
@@ -161,6 +202,13 @@ pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> 
         .collect()
 }
 
+/// Hashes one file. `root` must be canonical. Returns its canonical path and an entry without a
+/// source.
+///
+/// # Errors
+///
+/// Fails when the path is unsafe, passes through a symbolic link, or is not a readable regular
+/// file.
 pub fn scan(root: &Path, name: &str) -> Result<(PathBuf, ExtraFile)> {
     ensure!(is_relative_path(name), "invalid extra file path {name:?}");
     let path = root.join(name);
@@ -190,6 +238,7 @@ pub fn scan(root: &Path, name: &str) -> Result<(PathBuf, ExtraFile)> {
 mod tests {
     use super::*;
 
+    /// An old `Data`-relative entry keeps its public path when the selection is saved again.
     #[test]
     fn keeps_legacy_public_paths_when_saving_mods_relative_selections() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -229,6 +278,7 @@ mod tests {
         Ok(())
     }
 
+    /// Nested files can be selected, symbolic links cannot, and a changed file gets a new hash.
     #[test]
     fn saves_nested_extra_files_and_excludes_symbolic_links() -> Result<()> {
         let directory = tempfile::tempdir()?;

@@ -1,3 +1,19 @@
+//! Pack publishing, rollback, and cleanup.
+//!
+//! A release is published in this order:
+//!
+//! 1. [`prepare_review`] compares the draft with the live release.
+//! 2. New payloads are uploaded under their SHA-256 and read back.
+//! 3. The manifest is uploaded under its SHA-256 and read back.
+//! 4. The signed `current.json` record is replaced. This step alone makes the release live.
+//!
+//! Installers refuse a record with a lower publication number than one they have seen, so numbers
+//! only go up. A rollback is therefore a new publication of old content.
+//!
+//! A [`Journal`] beside the signing seed records each publication, and is written before the live
+//! record is replaced. If the reply to that upload is lost, the next run can tell whether it
+//! arrived.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -23,32 +39,49 @@ use serde::{Deserialize, Serialize};
 
 use crate::{drive::CliBackend, pack_manifest, snapshot::VerifiedSnapshot, store};
 
+/// A pack update waiting for approval.
 #[derive(Serialize, Deserialize)]
 pub struct PublishReview {
+    /// Manifest of the draft as hashed for the review.
     pub(crate) manifest: PackManifest,
+    /// What publishing it would change.
     pub(crate) changes: ReviewChanges,
 }
 
+/// The difference between a draft and the live release.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ReviewChanges {
+    /// Live release the review was made against. Publishing is refused if it changed.
     previous: Option<CurrentRelease>,
+    /// One file per payload that has to be uploaded.
     pub(crate) uploads: Vec<PackFile>,
+    /// One file per payload that is already on Drive and verified.
     pub(crate) reused: Vec<PackFile>,
+    /// Files of the live release whose install paths are gone.
     pub(crate) removed: Vec<PackFile>,
+    /// Total size of the uploads, in bytes.
     pub(crate) upload_bytes: u64,
+    /// Free local space needed while uploading, in bytes.
     pub(crate) staging_bytes: u64,
+    /// Whether the files are the same and only other details changed.
     metadata_only: bool,
+    /// Whether the live release already matches.
     pub(crate) no_changes: bool,
 }
 
+/// A progress update for the GUI.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(crate) struct PublishProgress {
+    /// What is happening now.
     pub message: String,
+    /// Upload totals, once uploading has started.
     pub payloads: Option<PayloadProgress>,
+    /// When this step began.
     pub started: Instant,
 }
 
 impl PublishProgress {
+    /// Creates an update without upload totals.
     fn stage(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -57,6 +90,7 @@ impl PublishProgress {
         }
     }
 
+    /// Creates an update with upload totals.
     fn upload(message: String, payloads: PayloadProgress) -> Self {
         Self {
             message,
@@ -66,17 +100,24 @@ impl PublishProgress {
     }
 }
 
+/// Upload totals.
 #[derive(Clone, Copy)]
 pub(crate) struct PayloadProgress {
+    /// Payloads uploaded so far.
     pub uploaded: usize,
+    /// Payloads to upload.
     pub total_files: usize,
+    /// Bytes uploaded so far. Counts whole payloads only.
     pub bytes_uploaded: u64,
+    /// Bytes to upload.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub total_bytes: u64,
+    /// Average speed of the last payload that took measurable time.
     pub last_bytes_per_second: Option<u64>,
 }
 
 impl PayloadProgress {
+    /// Adds a finished payload to the totals.
     fn uploaded(&mut self, bytes: u64, elapsed: Duration) {
         self.uploaded += 1;
         self.bytes_uploaded += bytes;
@@ -86,6 +127,7 @@ impl PayloadProgress {
     }
 }
 
+/// Error for a publish that was aborted before it went live.
 #[derive(Debug)]
 pub(crate) struct PublishAborted;
 
@@ -97,27 +139,36 @@ impl std::fmt::Display for PublishAborted {
 
 impl std::error::Error for PublishAborted {}
 
+/// Lets the GUI abort a publish that runs on another thread.
 #[derive(Default)]
 pub(crate) struct PublishControl {
+    /// One of [`UPLOADING`], [`ABORT_REQUESTED`], or [`FINALIZING`].
     state: AtomicU8,
+    /// Wakes the publish when an abort is requested.
     signal: tokio::sync::Notify,
 }
 
+/// Nothing is live yet, so the publish can still be aborted.
 const UPLOADING: u8 = 0;
+/// An abort was requested and the publish is stopping.
 const ABORT_REQUESTED: u8 = 1;
+/// The release is going live and can no longer be aborted.
 const FINALIZING: u8 = 2;
 
 impl PublishControl {
+    /// Returns whether an abort would still have an effect.
     #[cfg(feature = "gui")]
     pub(crate) fn can_abort(&self) -> bool {
         self.state.load(Ordering::Relaxed) == UPLOADING
     }
 
+    /// Returns whether an abort was requested.
     #[cfg(feature = "gui")]
     pub(crate) fn abort_requested(&self) -> bool {
         self.state.load(Ordering::Relaxed) == ABORT_REQUESTED
     }
 
+    /// Requests an abort. Does nothing once the release is going live.
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn request_abort(&self) {
         if self
@@ -134,6 +185,11 @@ impl PublishControl {
         }
     }
 
+    /// Stops here if an abort was requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAborted`] after an abort request.
     fn checkpoint(&self) -> Result<()> {
         if self.state.load(Ordering::Relaxed) == ABORT_REQUESTED {
             return Err(PublishAborted.into());
@@ -141,7 +197,13 @@ impl PublishControl {
         Ok(())
     }
 
-    /// Once promotion starts, finish recording its outcome even if the GUI requests an abort.
+    /// Ends the part of a publish that can be aborted.
+    ///
+    /// Once promotion starts, its outcome is recorded even if the GUI requests an abort.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAborted`] when an abort was requested first.
     fn begin_finalizing(&self) -> Result<()> {
         self.state
             .compare_exchange(UPLOADING, FINALIZING, Ordering::Relaxed, Ordering::Relaxed)
@@ -149,6 +211,11 @@ impl PublishControl {
             .map_err(|_| PublishAborted.into())
     }
 
+    /// Runs an operation and drops it if an abort is requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAborted`] after an abort request, or the operation's error.
     async fn while_uploading<T>(&self, operation: impl Future<Output = Result<T>>) -> Result<T> {
         self.checkpoint()?;
         tokio::select! {
@@ -159,6 +226,11 @@ impl PublishControl {
     }
 }
 
+/// Hashes a draft's files, reporting progress and calling `check` before each one.
+///
+/// # Errors
+///
+/// Fails when a file cannot be hashed, the manifest is invalid, or `check` returns an error.
 fn hash_pack(
     draft: &Path,
     progress: &mut dyn FnMut(PublishProgress),
@@ -175,21 +247,36 @@ fn hash_pack(
     Ok(hashed)
 }
 
+/// A review file given to `pack-publish`.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reviewed {
+    /// Full output of `pack-review`, including the changes that were approved.
     Incremental(Box<PublishReview>),
+    /// Only a manifest, as `pack-manifest` prints it. The changes were not reviewed, so they are
+    /// not compared.
     Manifest(PackManifest),
 }
 
+/// The pack's current state on Drive.
 struct RemotePack {
+    /// Pinned path of the pack folder.
     root: String,
+    /// Every file in the share, by path.
     listing: BTreeMap<String, RemoteEntry>,
+    /// Verified live record, or `None` before the first release.
     current: Option<CurrentRelease>,
+    /// Manifest of the live release. `None` when it is unavailable or its manifest is gone.
     prior: Option<PackManifest>,
 }
 
 impl RemotePack {
+    /// Verifies the share and reads its live release.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the folder and Viewer link do not match, or the record or manifest is too large,
+    /// invalid, or not signed for this pack.
     async fn read(
         backend: &mut CliBackend,
         root: &str,
@@ -248,6 +335,8 @@ impl RemotePack {
         })
     }
 
+    /// Reuses the live version label when only the label differs, so that an unchanged pack is not
+    /// published again.
     fn normalized(&self, mut manifest: PackManifest) -> PackManifest {
         if let Some(prior) = &self.prior
             && prior.files == manifest.files
@@ -260,6 +349,14 @@ impl RemotePack {
         manifest
     }
 
+    /// Works out what publishing a manifest would change.
+    ///
+    /// A payload already on Drive is downloaded and hashed, unless the live release lists it with
+    /// the same size.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a payload cannot be checked or the files are inconsistent.
     async fn changes(
         &self,
         backend: &impl ProtonBackend,
@@ -322,6 +419,11 @@ impl RemotePack {
     }
 }
 
+/// Prints a review as JSON for the CLI.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`prepare_review`].
 pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<()> {
     let access = ShareAccess::from_env();
     let review = prepare_review(draft_path, seed_file, root, &access, &mut |_| {}).await?;
@@ -330,6 +432,12 @@ pub async fn review(draft_path: &Path, seed_file: &Path, root: &str) -> Result<(
     Ok(())
 }
 
+/// Hashes a draft and compares it with the live release. Writes nothing to Drive.
+///
+/// # Errors
+///
+/// Fails when the draft, seed, or Viewer link is invalid, a source file cannot be read, the live
+/// release cannot be verified, or there is too little free space for staging.
 pub(crate) async fn prepare_review(
     draft_path: &Path,
     seed_file: &Path,
@@ -359,6 +467,11 @@ pub(crate) async fn prepare_review(
     Ok(PublishReview { manifest, changes })
 }
 
+/// Publishes a reviewed draft from the CLI.
+///
+/// # Errors
+///
+/// Fails when the review cannot be read, or for the same reasons as [`publish`].
 pub async fn run(
     draft_path: &Path,
     reviewed_path: &Path,
@@ -383,6 +496,11 @@ pub async fn run(
     Ok(())
 }
 
+/// Publishes a reviewed draft from the GUI and returns a message about the result.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`publish`].
 #[cfg(feature = "gui")]
 pub(crate) async fn publish_review(
     draft_path: &Path,
@@ -405,6 +523,16 @@ pub(crate) async fn publish_review(
     .await
 }
 
+/// Publishes a reviewed draft and returns a message about the result.
+///
+/// Each payload is uploaded while the next one is staged and the previous one is verified. At most
+/// two staged copies exist at once.
+///
+/// # Errors
+///
+/// Fails when the draft or live release changed since the review, an earlier release is still
+/// unresolved, an upload or its verification fails, the publish is aborted, or the new record does
+/// not appear. After a failure while going live, retrying the same draft settles the outcome.
 async fn publish(
     draft_path: &Path,
     reviewed: Reviewed,
@@ -526,6 +654,7 @@ async fn publish(
         total_bytes: changes.upload_bytes,
         last_bytes_per_second: None,
     };
+    // Draft sources are relative to the draft file.
     let parent = draft_path.parent().unwrap_or(Path::new("."));
     let mut pending_verification = None;
     let payload_dir = format!("{root}/pack/payloads");
@@ -693,6 +822,13 @@ async fn publish(
     ))
 }
 
+/// Checks that the live release can be installed with this key and Viewer link. Called before an
+/// installer is built for them.
+///
+/// # Errors
+///
+/// Fails when there is no installable release, the pack, key, or manifest does not match, or the
+/// check takes more than a minute.
 pub(crate) async fn verify_live_pack(pack: &str, key: &str, access: &ShareAccess) -> Result<()> {
     access.validate("Set the published pack’s Viewer link in Publisher Settings.")?;
     let backend =
@@ -733,6 +869,7 @@ pub(crate) async fn verify_live_pack(pack: &str, key: &str, access: &ShareAccess
     .context("Proton Drive timed out while checking the live pack")?
 }
 
+/// Runs the automatic recovery backup and adds its result to a message.
 fn release_report(
     message: String,
     seed_file: &Path,
@@ -746,6 +883,8 @@ fn release_report(
     }
 }
 
+/// Returns the free space needed for staging: the largest pair of payloads that are staged one
+/// after the other.
 fn staging_space(uploads: &[&PackFile], files: &[PackFile]) -> u64 {
     let mut hashes: BTreeSet<_> = uploads.iter().map(|file| &file.sha256).collect();
     let mut previous = 0_u64;
@@ -757,6 +896,11 @@ fn staging_space(uploads: &[&PackFile], files: &[PackFile]) -> u64 {
     required
 }
 
+/// Makes a verified copy of a source file while `operation` runs, and returns both results.
+///
+/// # Errors
+///
+/// Fails when the publish is aborted, the file changed, or the operation fails.
 async fn stage_payload<T>(
     control: &PublishControl,
     file: &PackFile,
@@ -793,6 +937,11 @@ async fn stage_payload<T>(
     result
 }
 
+/// Checks that the staging folder has enough free space.
+///
+/// # Errors
+///
+/// Fails when it has less than `required` bytes.
 fn check_staging_space(required: u64) -> Result<()> {
     if required > 0 {
         let staging = store::upload_staging()?;
@@ -807,6 +956,12 @@ fn check_staging_space(required: u64) -> Result<()> {
     Ok(())
 }
 
+/// Builds the release state and the exact manifest bytes it refers to. The minimum installer
+/// version is the oldest one that understands the manifest.
+///
+/// # Errors
+///
+/// Fails when the manifest cannot be serialized.
 fn release_state(manifest: &PackManifest) -> Result<(ReleaseState, Vec<u8>)> {
     let manifest_bytes = serde_json::to_vec(manifest)?;
     let (manifest_sha256, _) = hash_reader(manifest_bytes.as_slice())?;
@@ -831,21 +986,36 @@ fn release_state(manifest: &PackManifest) -> Result<(ReleaseState, Vec<u8>)> {
     Ok((state, manifest_bytes))
 }
 
+/// Local record of a pack's publications, saved beside the signing seed.
+///
+/// It is the publisher's protection against a rolled-back or replaced `current.json`.
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
+    /// Every publication seen, oldest first.
     history: Vec<CurrentRelease>,
+    /// When each publication stopped being kept, in seconds since the Unix epoch.
     #[serde(default)]
     unretained: BTreeMap<u64, u64>,
+    /// A publication whose outcome is not known yet.
     pending: Option<Pending>,
 }
 
+/// A publication that was about to go live.
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    /// Live record it was going to replace.
     expected: Option<CurrentRelease>,
+    /// The new record.
     intended: CurrentRelease,
 }
 
 impl Journal {
+    /// Updates the history with the live record and settles a pending publication.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the live record is missing, older than the history, or neither the pending one
+    /// nor the one it replaces.
     fn observe(&mut self, remote: Option<&CurrentRelease>) -> Result<()> {
         if let Some(pending) = &self.pending {
             if remote == Some(&pending.intended) {
@@ -874,6 +1044,12 @@ impl Journal {
     }
 }
 
+/// Returns the history file of one pack in one Drive folder. Its name is the seed's path plus a
+/// hash of the folder and pack ID.
+///
+/// # Errors
+///
+/// Fails when hashing fails.
 fn journal_path(seed: &Path, share: &str, pack: &str) -> Result<std::path::PathBuf> {
     let mut name = seed.as_os_str().to_os_string();
     let (hash, _) = hash_reader(format!("{share}\n{pack}").as_bytes())?;
@@ -881,6 +1057,11 @@ fn journal_path(seed: &Path, share: &str, pack: &str) -> Result<std::path::PathB
     Ok(name.into())
 }
 
+/// Reads the history, or returns an empty one when the file does not exist.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or is malformed.
 fn load_journal(path: &Path) -> Result<Journal> {
     match fs::File::open(path) {
         Ok(file) => Ok(serde_json::from_reader(file).context("reading pack release history")?),
@@ -889,6 +1070,12 @@ fn load_journal(path: &Path) -> Result<Journal> {
     }
 }
 
+/// Replaces the live record and confirms the result through the Viewer link.
+///
+/// # Errors
+///
+/// Fails when the new record does not appear or another one did. Retrying the same release settles
+/// the outcome.
 async fn promote(
     backend: &impl ProtonBackend,
     root: &str,
@@ -927,6 +1114,11 @@ async fn promote(
     anyhow::bail!("promotion has not appeared through the Viewer link; retry to verify it")
 }
 
+/// Verifies an uploaded payload. Does nothing for `None`.
+///
+/// # Errors
+///
+/// Fails when the payload cannot be downloaded or differs.
 async fn verify_payload(
     backend: &impl ProtonBackend,
     link: &str,
@@ -942,6 +1134,11 @@ async fn verify_payload(
     Ok(())
 }
 
+/// Returns whether the payload with this ID has the expected contents.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded.
 async fn payload_matches(
     backend: &impl ProtonBackend,
     link: &str,
@@ -955,6 +1152,11 @@ async fn payload_matches(
     Ok(writer.finish() == file.sha256)
 }
 
+/// Returns whether a file in the share has the expected SHA-256.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded.
 async fn remote_matches(
     backend: &impl ProtonBackend,
     link: &str,
@@ -968,6 +1170,11 @@ async fn remote_matches(
     Ok(writer.finish() == sha256)
 }
 
+/// Downloads a small file into memory, up to `remaining` bytes.
+///
+/// # Errors
+///
+/// Fails when the download fails or the file is larger.
 async fn download_metadata(
     backend: &impl ProtonBackend,
     link: &str,
@@ -987,6 +1194,15 @@ async fn download_metadata(
     Ok(bytes)
 }
 
+/// Uploads a small file to `path` in the share, replacing any existing one.
+///
+/// # Errors
+///
+/// Fails when the upload fails.
+///
+/// # Panics
+///
+/// Panics when `path` has no folder. Every pack metadata path has one.
 async fn upload_metadata(
     backend: &impl ProtonBackend,
     root: &str,
@@ -1008,21 +1224,37 @@ async fn upload_metadata(
         .await
 }
 
+/// What to do with a pack's releases.
 pub enum ReleaseAction {
+    /// List them.
     History,
+    /// Make the pack unavailable to installers.
     Retire,
+    /// Republish the content of an earlier publication.
     Rollback(u64),
+    /// Stop keeping a publication, so its files can be cleaned up later.
     Forget(u64),
+    /// Find or trash payloads that no kept publication uses.
     Cleanup(CleanupMode),
 }
 
+/// How far a cleanup goes.
 pub enum CleanupMode {
+    /// Only list the payloads.
     Preview,
+    /// Move them to Trash.
     Trash,
+    /// Move them to Trash if the list still equals this reviewed report.
     #[cfg(feature = "gui")]
     Reviewed(String),
 }
 
+/// Runs a release action and writes its report to `output`.
+///
+/// # Errors
+///
+/// Fails when the live release cannot be verified, an earlier release is unresolved, the
+/// publication is unknown or no longer kept, its files are damaged, or an upload fails.
 pub async fn manage(
     seed_file: &Path,
     root: &str,
@@ -1222,12 +1454,27 @@ pub async fn manage(
     Ok(())
 }
 
+/// Returns the current time in seconds since the Unix epoch.
+///
+/// # Errors
+///
+/// Fails when the clock is set before 1970.
 fn epoch_seconds() -> Result<u64> {
     Ok(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs())
 }
 
+/// Finds payloads used only by publications that stopped being kept at least seven days ago, and
+/// trashes them if `mode` says so. Returns a report.
+///
+/// The delay gives installers that are still downloading an older release time to finish. Manifests
+/// are always kept.
+///
+/// # Errors
+///
+/// Fails when the history has gaps, a manifest cannot be verified, or the live release or reviewed
+/// list changed.
 async fn cleanup(
     backend: &mut CliBackend,
     root: &str,
@@ -1251,6 +1498,8 @@ async fn cleanup(
         "release history is incomplete; cleanup cannot determine which files are safe"
     );
 
+    // Each payload maps to its size and to the latest time a release using it stopped being kept.
+    // None means it is still in use.
     let mut objects = BTreeMap::<String, (u64, Option<u64>)>::new();
     for release in &journal.history {
         let ReleaseState::Available {
@@ -1336,6 +1585,7 @@ async fn cleanup(
 mod tests {
     use super::*;
 
+    /// Staging needs room for two consecutive uploads, and reused or repeated payloads need none.
     #[test]
     fn staging_space_counts_adjacent_distinct_uploads_only() {
         let make_file = |digit: char, size_bytes| PackFile {
@@ -1360,6 +1610,7 @@ mod tests {
         assert_eq!(staging_space(&[], &files), 0);
     }
 
+    /// A staged copy and the operation beside it both finish.
     #[tokio::test]
     async fn staging_and_transfer_finish_together() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1383,6 +1634,7 @@ mod tests {
         Ok(())
     }
 
+    /// An abort stops a stuck upload, and the release can no longer go live.
     #[tokio::test]
     async fn abort_stops_an_in_flight_upload_before_finalizing() -> Result<()> {
         let control = PublishControl::default();
@@ -1402,6 +1654,7 @@ mod tests {
         Ok(())
     }
 
+    /// An abort after the release starts going live is ignored.
     #[test]
     fn abort_does_not_interrupt_finalizing_the_release() -> Result<()> {
         let control = PublishControl::default();
@@ -1411,6 +1664,7 @@ mod tests {
         Ok(())
     }
 
+    /// Totals count whole payloads, and speed is measured per payload.
     #[test]
     fn payload_progress_counts_completed_bytes_and_measures_each_upload() {
         let mut progress = PayloadProgress {
@@ -1433,6 +1687,8 @@ mod tests {
     use brahmin_core::backend::{RateLimiter, RemoteEntry};
     use std::{cell::RefCell, io::Write, path::PathBuf};
 
+    /// A backend that stores uploads but reports them as failed. Every download returns the last
+    /// upload.
     #[derive(Default)]
     struct LostReply(RefCell<Vec<u8>>);
 
@@ -1458,6 +1714,8 @@ mod tests {
         }
     }
 
+    /// A review sorts payloads into uploads, reuse, and removals. A damaged remote payload is
+    /// uploaded again.
     #[tokio::test]
     async fn preview_lists_upload_reuse_and_removed_destinations() -> Result<()> {
         use brahmin_core::pack::InstallRoot;
@@ -1523,6 +1781,7 @@ mod tests {
         Ok(())
     }
 
+    /// A release whose upload reply was lost is recognised as live and recorded once.
     #[tokio::test]
     async fn recognizes_accepted_promotion_with_lost_reply() -> Result<()> {
         let seed = [1; 32];

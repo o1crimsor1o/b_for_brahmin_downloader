@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-admin"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "anyhow",
  "brahmin-core",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-client"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "anyhow",
  "brahmin-core",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "brahmin-core"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "anyhow",
  "directories",

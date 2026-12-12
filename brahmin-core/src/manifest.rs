@@ -1,3 +1,9 @@
+//! The public mod catalog, `fallout76_mods_versions.json`.
+//!
+//! The publisher writes this file and the downloader trusts it only after [`Manifest::validate`].
+//! It names files that will be created on Windows and Linux, so its paths must be safe on both. The
+//! field names are a published format: see section 2A of `plan.md` before changing them.
+
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, ensure};
@@ -5,32 +11,50 @@ use serde::{Deserialize, Serialize};
 
 use crate::integrity::is_sha256;
 
+/// Name of the catalog file at the root of the share.
 pub const MANIFEST_FILENAME: &str = "fallout76_mods_versions.json";
 
+/// The published catalog of mods, apps, and presets.
+///
+/// Deserializing does not validate it. Call [`Manifest::validate`] before using any entry.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Manifest {
+    /// Format version. Only 1 is supported.
     pub schema_version: u32,
+    /// RFC 3339 time of the publish, used to detect a new catalog.
     pub last_updated: String,
+    /// Named mod selections, in display order.
     pub presets: Vec<Preset>,
+    /// B for Brahmin family apps.
     pub apps: Vec<App>,
+    /// Downloadable mods.
     pub mods: Vec<Mod>,
 }
 
+/// A named selection of mods.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Preset {
+    /// Stable ID. Renaming a preset keeps it.
     pub id: String,
+    /// Name shown to users.
     pub label: String,
     /// Explicit ordered membership. Older presets use per-mod tags or a built-in filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mod_ids: Option<Vec<String>>,
 }
 
+/// A B for Brahmin family app.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct App {
+    /// Stable ID.
     pub id: String,
+    /// Name shown to users.
     pub name: String,
+    /// Version label. Any text is allowed.
     pub version: String,
+    /// Project page.
     pub url: Option<String>,
+    /// One build per platform.
     pub files: Vec<AppFile>,
 }
 
@@ -44,31 +68,46 @@ impl App {
     }
 }
 
+/// A mod and every file it installs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Mod {
+    /// Stable ID.
     pub id: String,
+    /// Name shown to users.
     pub name: String,
+    /// Version label. Any text is allowed.
     pub version: String,
+    /// Nexus Mods page.
     pub nexus_url: Option<String>,
+    /// Whether the mod has adult content.
     pub nsfw: bool,
+    /// IDs of presets this mod belongs to, for presets without explicit membership.
     #[serde(default)]
     pub presets: Vec<String>,
+    /// IDs of mods this one needs. Shown to the user but not enforced.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Files installed together. Never empty in a valid manifest.
     pub files: Vec<ManifestFile>,
 }
 
+/// One platform's build of an app.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppFile {
+    /// Platform the build runs on.
     pub platform: Platform,
+    /// The downloadable file. Its fields sit beside `platform` in the JSON.
     #[serde(flatten)]
     pub file: ManifestFile,
 }
 
+/// An operating system that apps are built for.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
+    /// Linux.
     Linux,
+    /// Windows.
     Windows,
 }
 
@@ -82,6 +121,7 @@ impl Platform {
         }
     }
 
+    /// Returns the name shown to users.
     pub fn label(self) -> &'static str {
         match self {
             Self::Linux => "Linux",
@@ -90,23 +130,46 @@ impl Platform {
     }
 }
 
+/// A downloadable file.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManifestFile {
+    /// Slash-separated destination, relative to the mods directory for mods or the apps folder for
+    /// apps.
     pub filename: String,
+    /// Slash-separated path in the share. Treat it as opaque: the publisher may change its layout.
     pub path: String,
+    /// SHA-256 of the contents, in hexadecimal.
     pub sha256: String,
+    /// Exact size in bytes.
     pub size_bytes: u64,
+    /// What an update does with an existing local copy.
     pub update_policy: UpdatePolicy,
 }
 
+/// What an update does with an existing local copy of a file.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdatePolicy {
+    /// Replaces the local copy. Used for archives and app builds.
     Overwrite,
+    /// Keeps the local copy, which may hold the user's edits. Used for configs.
     InstallIfMissing,
 }
 
 /// Validates a slash-separated path that can be used on Linux and Windows.
+///
+/// Rejects absolute paths, `.` and `..`, and everything Windows cannot store: reserved characters,
+/// trailing spaces and dots, and device names.
+///
+/// # Examples
+///
+/// ```
+/// use brahmin_core::manifest::is_relative_path;
+///
+/// assert!(is_relative_path("configs/mod.json"));
+/// assert!(!is_relative_path("../mod.json"));
+/// assert!(!is_relative_path("NUL.json"));
+/// ```
 pub fn is_relative_path(path: &str) -> bool {
     path.split('/').all(|component| {
         !matches!(component, "" | "." | "..")
@@ -117,6 +180,10 @@ pub fn is_relative_path(path: &str) -> bool {
     })
 }
 
+/// Returns whether Windows would open a device instead of a file with this name.
+///
+/// Windows ignores the extension and trailing spaces, and accepts superscript digits for the `COM`
+/// and `LPT` ports.
 fn is_windows_device(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or_default();
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
@@ -134,6 +201,13 @@ fn is_windows_device(component: &str) -> bool {
         })
 }
 
+/// Checks that files with the given `(owner, filename)` pairs can all be installed side by side.
+/// Owners only identify entries in errors.
+///
+/// # Errors
+///
+/// Fails when a filename is unsafe or inside `.staging`, two filenames differ only by letter case,
+/// or one file is another's parent directory.
 pub fn validate_destinations<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<()> {
@@ -158,6 +232,8 @@ pub fn validate_destinations<'a>(
             );
         }
     }
+    // Every destination is recorded by now, so a file is caught whichever order it and its "child"
+    // were listed in.
     for (key, &(owner, filename)) in &seen {
         for (index, _) in key.match_indices('/') {
             if let Some(&(previous_owner, previous_filename)) = seen.get(&key[..index]) {
@@ -171,6 +247,13 @@ pub fn validate_destinations<'a>(
 }
 
 impl Manifest {
+    /// Checks every rule the apps rely on when they use catalog entries.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the schema version is unsupported, an ID is empty or repeated, a preset has no
+    /// label or names an unknown mod, an entry has no files, a path or hash is malformed, or mod
+    /// destinations collide.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.schema_version == 1,
@@ -213,6 +296,11 @@ impl Manifest {
     }
 }
 
+/// Checks that IDs are present and unique. `kind` names them in errors.
+///
+/// # Errors
+///
+/// Fails on the first empty or repeated ID.
 fn validate_ids<'a>(ids: impl IntoIterator<Item = &'a str>, kind: &str) -> Result<()> {
     let mut seen = HashSet::new();
     for id in ids {
@@ -222,6 +310,11 @@ fn validate_ids<'a>(ids: impl IntoIterator<Item = &'a str>, kind: &str) -> Resul
     Ok(())
 }
 
+/// Checks an entry's file list.
+///
+/// # Errors
+///
+/// Fails when the list is empty or a filename, share path, or hash is malformed.
 fn validate_files<'a>(id: &str, files: impl IntoIterator<Item = &'a ManifestFile>) -> Result<()> {
     let mut files = files.into_iter().peekable();
     ensure!(files.peek().is_some(), "entry {id:?} has no files");
@@ -249,6 +342,7 @@ fn validate_files<'a>(id: &str, files: impl IntoIterator<Item = &'a ManifestFile
 mod tests {
     use super::*;
 
+    /// Windows would write both files to the same path.
     #[test]
     fn rejects_case_insensitive_filename_collisions() {
         let error = validate_destinations([
@@ -259,6 +353,7 @@ mod tests {
         assert!(error.to_string().contains("filename collision"));
     }
 
+    /// A file cannot also be the directory another file needs.
     #[test]
     fn rejects_file_and_directory_collision() {
         assert!(
@@ -266,6 +361,7 @@ mod tests {
         );
     }
 
+    /// Traversal, absolute paths, device names, and trailing dots are refused on every platform.
     #[test]
     fn rejects_paths_unsafe_on_either_platform() {
         for path in [

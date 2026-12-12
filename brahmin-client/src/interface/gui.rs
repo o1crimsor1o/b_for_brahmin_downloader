@@ -1,3 +1,5 @@
+//! Draws the catalog window.
+
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
@@ -11,6 +13,11 @@ use brahmin_core::{
 
 use super::{Browser, HELP, Tab};
 
+/// Opens the window and returns when it is closed.
+///
+/// # Errors
+///
+/// Fails when the window cannot be opened.
 pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
     let icon = egui::IconData {
         rgba: startup::GUI_LOGO_RGBA.to_vec(),
@@ -45,10 +52,15 @@ pub fn run(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Result<()> {
     .map_err(|error| anyhow::anyhow!("opening the downloader window: {error}"))
 }
 
+/// The window's contents.
 struct Application {
+    /// State of the catalog.
     browser: Browser,
+    /// Logo in the header.
     logo: egui::TextureHandle,
+    /// Current screen.
     screen: Screen,
+    /// Animation above the status text.
     herd: Herd,
 }
 
@@ -284,6 +296,7 @@ impl crate::window::App for Application {
 }
 
 impl Application {
+    /// Draws the Apps tab.
     fn apps(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.browser.busy(), |ui| {
             ui.horizontal_wrapped(|ui| {

@@ -1,3 +1,16 @@
+//! Verified mod downloads, updates, and removal.
+//!
+//! Files are downloaded to `.staging` inside the mods folder and checked against the catalog's
+//! SHA-256. Nothing in the library changes until every file of a mod is verified.
+//!
+//! `.staging` holds:
+//!
+//! - `verified/`: complete files named by hash, kept so that a cancelled download can continue
+//! - `partial/`: files being downloaded, cleared at the next start
+//! - a journal of the install in progress, used to finish it after a crash
+//! - a record of what was installed, used for updates and removal
+//! - `client.lock`, held while an operation runs
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -27,14 +40,25 @@ use brahmin_core::{
 };
 use tempfile::{NamedTempFile, PathPersistError, TempPath};
 
+/// Largest catalog that is downloaded, in bytes.
 const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+/// Free space left over after a download, in bytes.
 pub(crate) const DISK_RESERVE: u64 = 512 * 1024 * 1024;
+/// Times a file is tried before its download fails.
 const ATTEMPTS: usize = 3;
+/// Waits between the tries.
 #[cfg(not(test))]
 const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// No waits in tests.
 #[cfg(test)]
 const RETRY_DELAYS: [Duration; ATTEMPTS - 1] = [Duration::ZERO; ATTEMPTS - 1];
 
+/// Downloads and validates the public catalog.
+///
+/// # Errors
+///
+/// Fails when the share has no catalog, it cannot be downloaded within a minute, or it is too large
+/// or invalid.
 pub async fn load_manifest(backend: &impl ProtonBackend, link: &str) -> Result<Manifest> {
     let mut bytes = Vec::new();
     let mut writer = LimitedWriter::new(&mut bytes, MANIFEST_BYTES);
@@ -73,27 +97,39 @@ impl fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 /// Shared between the download worker and the interface that displays it.
+///
+/// Progress of one download or queue.
 #[derive(Default)]
 pub struct Progress {
+    /// Bytes in the current set of files.
     total: AtomicU64,
+    /// Bytes done in the current set, downloaded or reused.
     done: AtomicU64,
+    /// Bytes downloaded across all sets, including failed tries.
     transferred: AtomicU64,
+    /// Whether the user cancelled.
     cancelled: AtomicBool,
+    /// What is happening now.
     detail: Mutex<String>,
+    /// Item of a longer job, or empty.
     step: Mutex<String>,
+    /// When the first byte arrived, for the average speed.
     first_byte: Mutex<Option<Instant>>,
 }
 
 impl Progress {
+    /// Asks the download to stop. It stops at the next write or wait.
     #[cfg(any(feature = "gui", test))]
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// Returns whether the user cancelled.
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    /// Sets the text for what is happening now.
     pub(crate) fn set_detail(&self, detail: String) {
         *self.detail.lock().unwrap_or_else(PoisonError::into_inner) = detail;
     }
@@ -110,10 +146,12 @@ impl Progress {
         self.total.store(total, Ordering::Relaxed);
     }
 
+    /// Counts bytes that did not have to be downloaded.
     fn add_reused(&self, bytes: u64) {
         self.done.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// Counts downloaded bytes.
     pub(crate) fn add_transferred(&self, bytes: u64) {
         self.first_byte
             .lock()
@@ -128,6 +166,7 @@ impl Progress {
         self.done.fetch_sub(bytes, Ordering::Relaxed);
     }
 
+    /// Returns the step and detail text.
     pub(crate) fn description(&self) -> String {
         let step = self
             .step
@@ -146,6 +185,7 @@ impl Progress {
         }
     }
 
+    /// Returns the bytes done and the total.
     #[cfg(feature = "gui")]
     pub(crate) fn counts(&self) -> (u64, u64) {
         (
@@ -154,6 +194,7 @@ impl Progress {
         )
     }
 
+    /// Returns one line with the text, the totals, and the average speed.
     pub fn summary(&self) -> String {
         let detail = self.description();
         let total = self.total.load(Ordering::Relaxed);
@@ -183,23 +224,32 @@ impl Progress {
     }
 }
 
+/// What an install did.
 #[derive(Default)]
 pub struct InstallResult {
+    /// Files placed.
     pub installed: usize,
+    /// Existing configs that were kept.
     pub preserved: usize,
+    /// Files that already had the right contents.
     pub unchanged: usize,
+    /// Files of the earlier version that were dropped.
     pub removed: Removal,
+    /// Message about an interrupted install that was finished first.
     pub recovered: Option<String>,
 }
 
 /// Old files of a mod: deleted, or kept because the user changed them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removal {
+    /// Files deleted.
     pub deleted: usize,
+    /// Files kept because they were changed.
     pub kept: usize,
 }
 
 impl Removal {
+    /// Adds another result to this one.
     fn add(&mut self, other: Self) {
         self.deleted += other.deleted;
         self.kept += other.kept;
@@ -219,7 +269,9 @@ impl fmt::Display for Removal {
 /// The result of uninstalling one or more mods.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Uninstalled {
+    /// IDs of the mods that were removed.
     pub mods: Vec<String>,
+    /// What happened to their files.
     pub removed: Removal,
 }
 
@@ -256,6 +308,10 @@ impl fmt::Display for InstallResult {
 }
 
 /// Names the mods whose install was interrupted before every file was placed.
+///
+/// # Errors
+///
+/// Fails when the journal cannot be read.
 #[cfg(any(feature = "gui", test))]
 pub fn interrupted_install(root: &Path) -> Result<Option<String>> {
     let journal = root.join(".staging").join(DOWNLOAD_QUEUE_FILENAME);
@@ -272,9 +328,12 @@ pub fn interrupted_install(root: &Path) -> Result<Option<String>> {
     ))
 }
 
+/// Verified files kept for later downloads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeptDownloads {
+    /// Number of files.
     pub files: usize,
+    /// Total size in bytes.
     pub bytes: u64,
 }
 
@@ -290,6 +349,10 @@ impl fmt::Display for KeptDownloads {
 }
 
 /// Counts the verified copies kept for later downloads without changing them.
+///
+/// # Errors
+///
+/// Fails when the folder cannot be read.
 #[cfg(any(feature = "gui", test))]
 pub fn kept_downloads(root: &Path) -> Result<KeptDownloads> {
     let mut kept = KeptDownloads::default();
@@ -302,6 +365,11 @@ pub fn kept_downloads(root: &Path) -> Result<KeptDownloads> {
 
 /// Deletes the verified copies kept for later downloads. Refuses while an
 /// interrupted install still needs them.
+///
+/// # Errors
+///
+/// Fails when an interrupted install needs the files, another downloader is running, or a file
+/// cannot be deleted.
 pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
     let root = root.canonicalize().context("opening the mods directory")?;
     if metadata(&root.join(".staging"))?.is_none() {
@@ -322,6 +390,10 @@ pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
 }
 
 /// The mods queued for download in `root`, in order. Empty when nothing is queued.
+///
+/// # Errors
+///
+/// Fails when the saved queue cannot be read or has an unknown schema version.
 #[cfg(any(feature = "gui", test))]
 pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".staging").join(QUEUED_MODS_FILENAME);
@@ -341,6 +413,10 @@ pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
 }
 
 /// Saves the download queue for `root`, or removes the file when the queue is empty.
+///
+/// # Errors
+///
+/// Fails when the queue cannot be saved or removed.
 #[cfg(any(feature = "gui", test))]
 pub fn save_queued_mods(root: &Path, ids: &[String]) -> Result<()> {
     let base = root.join(".staging");
@@ -366,12 +442,22 @@ pub fn save_queued_mods(root: &Path, ids: &[String]) -> Result<()> {
 }
 
 /// Reads what the downloader installed into `root`. An empty record when nothing was installed yet.
+///
+/// # Errors
+///
+/// Fails when the record cannot be read or has an unknown schema version.
 pub fn installed_mods(root: &Path) -> Result<InstalledMods> {
     read_installed(&root.join(".staging").join(INSTALLED_MODS_FILENAME))
 }
 
 /// Removes the files the downloader installed for each mod and forgets the mods. Files that another installed mod
 /// also uses, or that the user changed, stay.
+///
+/// # Errors
+///
+/// Fails when an interrupted install has to finish first, a mod was not installed by the
+/// downloader, another downloader is running, or a file cannot be deleted. Mods removed before the
+/// failure stay removed.
 pub fn uninstall(root: &Path, ids: &[String]) -> Result<Uninstalled> {
     let root = root.canonicalize().context("opening the mods directory")?;
     let (staging, _lock) = Staging::open(&root)?;
@@ -405,6 +491,11 @@ pub fn uninstall(root: &Path, ids: &[String]) -> Result<Uninstalled> {
     Ok(result)
 }
 
+/// Reads an install record, or returns an empty one when the file does not exist.
+///
+/// # Errors
+///
+/// Fails when the record cannot be read or has an unknown schema version.
 fn read_installed(path: &Path) -> Result<InstalledMods> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -428,6 +519,10 @@ fn read_installed(path: &Path) -> Result<InstalledMods> {
 
 /// Deletes each recorded file that `keep` (lowercase names) doesn't list and no other installed mod uses, if it
 /// still has the recorded contents.
+///
+/// # Errors
+///
+/// Fails when a path is unsafe or a file cannot be read or deleted.
 fn remove_unused(
     root: &Path,
     record: &InstalledMods,
@@ -456,6 +551,11 @@ fn remove_unused(
     Ok(removal)
 }
 
+/// Lists the files in the verified folder with their sizes. A missing folder counts as empty.
+///
+/// # Errors
+///
+/// Fails when the folder cannot be read.
 fn verified_files(directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -472,6 +572,15 @@ fn verified_files(directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
     Ok(files)
 }
 
+/// Installs or updates a mod in the folder `root`.
+///
+/// An interrupted install is finished first. Configs marked install-if-missing are kept when they
+/// exist. After a failure before the files are placed, the library is as it was.
+///
+/// # Errors
+///
+/// Fails when the mod is invalid, another downloader is running, space is short, or a file cannot
+/// be verified or placed. Returns [`Cancelled`] when the user cancels.
 pub async fn install(
     backend: &impl ProtonBackend,
     link: &str,
@@ -534,6 +643,13 @@ pub async fn install(
 
 /// Downloads and verifies every pending file, then places them and leaves the install record for
 /// [`Staging::clear_journal`].
+///
+/// # Errors
+///
+/// Fails when space is short, a destination is unsafe, or a file cannot be downloaded, verified, or
+/// placed. Returns [`Cancelled`] when the user cancels.
+///
+/// Returns the number of files installed and preserved.
 async fn download_and_place(
     backend: &impl ProtonBackend,
     link: &str,
@@ -577,13 +693,23 @@ async fn download_and_place(
 /// `.staging` keeps verified downloads under their SHA-256 so a cancelled or
 /// interrupted install resumes without downloading them again.
 struct Staging {
+    /// Complete files, named by lowercase SHA-256.
     verified: PathBuf,
+    /// Files being downloaded.
     partial: PathBuf,
+    /// Journal of an install in progress.
     journal: PathBuf,
+    /// Record of the installed mods.
     record: PathBuf,
 }
 
 impl Staging {
+    /// Opens the staging folder under its lock and clears partial downloads. The lock is held until
+    /// the returned file is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another downloader holds the lock, or the folder is unsafe or cannot be created.
     fn open(root: &Path) -> Result<(Self, File)> {
         let base = root.join(".staging");
         ensure_directory(&base, true)?;
@@ -617,6 +743,11 @@ impl Staging {
         Ok((staging, lock))
     }
 
+    /// Returns where a file's verified copy is kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the hash is malformed, because it becomes a file name.
     fn verified_path(&self, file: &ManifestFile) -> Result<PathBuf> {
         ensure!(
             is_sha256(&file.sha256),
@@ -626,11 +757,23 @@ impl Staging {
         Ok(self.verified.join(file.sha256.to_ascii_lowercase()))
     }
 
+    /// Returns whether a copy of the right size exists. Its hash is checked later.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is unsafe.
     fn has_candidate(&self, file: &ManifestFile) -> Result<bool> {
         let path = self.verified_path(file)?;
         Ok(existing_regular_file(&path)? && fs::symlink_metadata(&path)?.len() == file.size_bytes)
     }
 
+    /// Makes sure a file has a verified copy, downloading it if needed. `position` is its place in
+    /// the list, for display.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be downloaded or saved. Returns [`Cancelled`] when the user
+    /// cancels.
     async fn fetch(
         &self,
         backend: &impl ProtonBackend,
@@ -656,6 +799,11 @@ impl Staging {
         Ok(())
     }
 
+    /// Writes the journal before the first file is placed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the journal cannot be saved.
     fn write_journal(&self, entry: &Mod, files: &[ManifestFile]) -> Result<()> {
         let queue = DownloadQueue {
             schema_version: 1,
@@ -681,6 +829,10 @@ impl Staging {
     /// Deletes the files an earlier version of `entry` installed that this version no longer has, then records
     /// this version. A config the user kept (`kept_configs`) keeps its earlier recorded contents, so an uninstall
     /// still removes it only if the downloader installed it and nobody changed it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the record cannot be read or saved, or an old file cannot be deleted.
     fn record_install(
         &self,
         root: &Path,
@@ -738,11 +890,23 @@ impl Staging {
         Ok(removal)
     }
 
+    /// Deletes the journal once an install is complete.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be deleted.
     fn clear_journal(&self) -> Result<()> {
         fs::remove_file(&self.journal).context("removing the install record")
     }
 
     /// Places the remaining verified files of an install that stopped part way.
+    ///
+    /// Returns a message when there was one to finish.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the journal is invalid or a file cannot be placed. The journal is then kept for
+    /// another try.
     fn recover(&self, root: &Path, progress: &Progress) -> Result<Option<String>> {
         let Some(queue) = read_journal(&self.journal)? else {
             return Ok(None);
@@ -777,6 +941,12 @@ impl Staging {
 }
 
 /// Downloads `file` into a temporary file in `directory`, checking its size and SHA-256, with retries.
+///
+/// `position` is the file's place in the list, for display. The caller moves the file into place.
+///
+/// # Errors
+///
+/// Fails when every try failed. Returns [`Cancelled`] when the user cancels.
 pub(crate) async fn fetch_verified(
     backend: &impl ProtonBackend,
     link: &str,
@@ -817,6 +987,11 @@ pub(crate) async fn fetch_verified(
     unreachable!("the final attempt returns")
 }
 
+/// Tries a download once. The temporary file is deleted on failure.
+///
+/// # Errors
+///
+/// Fails when the transfer fails or the size or hash is wrong.
 async fn download_once(
     backend: &impl ProtonBackend,
     link: &str,
@@ -863,6 +1038,12 @@ async fn download_once(
 }
 
 /// Replaces `path` with `value` so a crash leaves either the old or the new file.
+///
+/// `action` describes the write in errors.
+///
+/// # Errors
+///
+/// Fails when the file cannot be written.
 pub(crate) fn write_json(path: &Path, json: &[u8], action: &str) -> Result<()> {
     let directory = path.parent().context("expected a staging directory")?;
     let mut temporary = NamedTempFile::new_in(directory).with_context(|| action.to_owned())?;
@@ -876,6 +1057,11 @@ pub(crate) fn write_json(path: &Path, json: &[u8], action: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads the journal, or returns `None` when no install was interrupted.
+///
+/// # Errors
+///
+/// Fails when it cannot be read or has an unknown schema version.
 fn read_journal(path: &Path) -> Result<Option<DownloadQueue>> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -894,6 +1080,13 @@ fn read_journal(path: &Path) -> Result<Option<DownloadQueue>> {
 
 /// Moves each verified file into place. A staged file is removed by its last
 /// use, so after an interruption a missing staged file was already placed.
+///
+/// Returns the number of files installed and preserved.
+///
+/// # Errors
+///
+/// Fails when a path is unsafe or a file cannot be moved. A verified copy that was not used is
+/// kept.
 fn place(root: &Path, staging: &Staging, files: &[ManifestFile]) -> Result<(usize, usize)> {
     let mut uses: HashMap<String, usize> = HashMap::new();
     for file in files {
@@ -957,10 +1150,21 @@ fn place(root: &Path, staging: &Staging, files: &[ManifestFile]) -> Result<(usiz
     Ok((installed, preserved))
 }
 
+/// Returns whether a file has the contents the catalog lists.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read.
 pub(crate) fn matches_file(path: &Path, file: &ManifestFile) -> Result<bool> {
     matches_contents(path, &file.sha256, file.size_bytes)
 }
 
+/// Returns whether a file has this size and SHA-256. The size is compared first, which avoids most
+/// hashing.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read.
 pub(crate) fn matches_contents(
     path: &Path,
     expected_sha256: &str,
@@ -975,6 +1179,11 @@ pub(crate) fn matches_contents(
     Ok(size == expected_size && sha256.eq_ignore_ascii_case(expected_sha256))
 }
 
+/// Waits, checking for cancellation five times a second.
+///
+/// # Errors
+///
+/// Returns [`Cancelled`] when the user cancels.
 async fn wait_unless_cancelled(delay: Duration, progress: &Progress) -> Result<()> {
     let deadline = Instant::now() + delay;
     loop {
@@ -989,9 +1198,13 @@ async fn wait_unless_cancelled(delay: Duration, progress: &Progress) -> Result<(
     }
 }
 
+/// A writer that reports progress and stops when the user cancels.
 struct ProgressWriter<'a, W> {
+    /// Destination of the bytes.
     inner: W,
+    /// Progress to update.
     progress: &'a Progress,
+    /// Bytes written so far.
     written: u64,
 }
 
@@ -1011,6 +1224,12 @@ impl<W: Write> Write for ProgressWriter<'_, W> {
     }
 }
 
+/// Returns the path of a catalog file below `root`. With `create`, missing folders are created.
+/// `filename` must already be validated.
+///
+/// # Errors
+///
+/// Fails when a folder on the way is a link or not a folder, or cannot be created.
 pub(crate) fn destination(root: &Path, filename: &str, create: bool) -> Result<PathBuf> {
     let mut components = filename.split('/').peekable();
     let mut path = root.to_owned();
@@ -1023,6 +1242,12 @@ pub(crate) fn destination(root: &Path, filename: &str, create: bool) -> Result<P
     Ok(path)
 }
 
+/// Checks that a path is a real folder, and with `create` creates it if missing. A missing folder
+/// is otherwise fine.
+///
+/// # Errors
+///
+/// Fails when the path is a link or not a folder, or cannot be created.
 pub(crate) fn ensure_directory(path: &Path, create: bool) -> Result<()> {
     let mut metadata = metadata(path)?;
     if metadata.is_none() && create {
@@ -1042,6 +1267,11 @@ pub(crate) fn ensure_directory(path: &Path, create: bool) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether a regular file exists at a path.
+///
+/// # Errors
+///
+/// Fails when something else is there, including a link.
 pub(crate) fn existing_regular_file(path: &Path) -> Result<bool> {
     if let Some(metadata) = metadata(path)? {
         ensure!(
@@ -1053,6 +1283,11 @@ pub(crate) fn existing_regular_file(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Returns a path's metadata without following links, or `None` when nothing is there.
+///
+/// # Errors
+///
+/// Fails when the path cannot be checked.
 fn metadata(path: &Path) -> Result<Option<Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -1061,10 +1296,13 @@ fn metadata(path: &Path) -> Result<Option<Metadata>> {
     }
 }
 
+/// Returns whether a path leads elsewhere: a reparse point such as a junction on Windows, or a
+/// symbolic link.
 fn is_redirect(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
+        /// Win32 flag for junctions, symbolic links, and other redirected paths.
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
@@ -1074,12 +1312,16 @@ fn is_redirect(metadata: &Metadata) -> bool {
     }
 }
 
+/// A writer that refuses to pass a size limit.
 struct LimitedWriter<W> {
+    /// Destination of the bytes.
     inner: W,
+    /// Bytes that may still be written.
     remaining: u64,
 }
 
 impl<W> LimitedWriter<W> {
+    /// Allows `remaining` bytes.
     fn new(inner: W, remaining: u64) -> Self {
         Self { inner, remaining }
     }
@@ -1117,11 +1359,16 @@ mod tests {
 
     use super::*;
 
+    /// An in-memory share that can fail or cancel a download.
     #[derive(Default)]
     struct FakeDrive {
+        /// Contents by share path.
         files: BTreeMap<String, Vec<u8>>,
+        /// Number of downloads that still have to fail, by path.
         failures: RefCell<BTreeMap<String, usize>>,
+        /// Downloaded paths, in order.
         downloads: RefCell<Vec<String>>,
+        /// Path whose download triggers a cancel.
         cancel_on: Option<(String, Arc<Progress>)>,
     }
 
@@ -1156,6 +1403,7 @@ mod tests {
         }
     }
 
+    /// A share without a catalog may be a pack share, so the error names the pack installer.
     #[tokio::test]
     async fn missing_catalog_points_pack_users_to_the_pack_installer() {
         let drive = FakeDrive::default();
@@ -1165,6 +1413,7 @@ mod tests {
         assert!(error.to_string().contains("open its pack installer"));
     }
 
+    /// Builds a mod and a share from names, contents, and update policies.
     fn bundle_of(contents: &[(&str, &[u8], UpdatePolicy)]) -> Result<(Mod, FakeDrive)> {
         let mut drive = FakeDrive::default();
         let mut files = Vec::new();
@@ -1195,6 +1444,7 @@ mod tests {
         ))
     }
 
+    /// Builds a mod with one archive and one config.
     fn bundle() -> Result<(Mod, FakeDrive)> {
         bundle_of(&[
             ("sample.ba2", b"archive", UpdatePolicy::Overwrite),
@@ -1206,10 +1456,12 @@ mod tests {
         ])
     }
 
+    /// Counts the kept copies.
     fn staged_count(root: &Path) -> Result<usize> {
         Ok(fs::read_dir(root.join(".staging/verified"))?.count())
     }
 
+    /// One file that never verifies keeps every other file of the mod from being installed.
     #[tokio::test]
     async fn a_bad_file_leaves_the_entire_bundle_uninstalled() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1229,6 +1481,7 @@ mod tests {
         Ok(())
     }
 
+    /// Files in subfolders install, edited configs stay, and staging ends up empty.
     #[tokio::test]
     async fn installs_nested_files_and_preserves_user_edits() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1257,6 +1510,7 @@ mod tests {
         Ok(())
     }
 
+    /// Failed tries are retried and do not inflate the progress.
     #[tokio::test]
     async fn retries_a_failed_transfer_and_counts_only_kept_bytes() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1275,6 +1529,7 @@ mod tests {
         Ok(())
     }
 
+    /// A cancelled download keeps its finished files, and the next one downloads only the rest.
     #[tokio::test]
     async fn cancelling_keeps_verified_files_for_the_next_download() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1301,6 +1556,7 @@ mod tests {
         Ok(())
     }
 
+    /// An install interrupted between two files is finished from local copies.
     #[tokio::test]
     async fn finishes_an_interrupted_install_without_downloading() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1326,6 +1582,7 @@ mod tests {
         Ok(())
     }
 
+    /// One payload used by two files is downloaded once and placed twice.
     #[tokio::test]
     async fn installs_identical_files_at_several_destinations() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1341,6 +1598,7 @@ mod tests {
         Ok(())
     }
 
+    /// Kept copies can be counted and cleared, except while the journal needs them.
     #[tokio::test]
     async fn clears_kept_downloads_unless_an_install_needs_them() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1379,6 +1637,8 @@ mod tests {
         Ok(())
     }
 
+    /// An update deletes files the new version dropped, unless the user changed them or another mod
+    /// has them.
     #[tokio::test]
     async fn an_update_removes_dropped_files_unless_changed_or_shared() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1434,6 +1694,7 @@ mod tests {
         Ok(())
     }
 
+    /// Uninstalling keeps a changed config and removes the mod from the record.
     #[tokio::test]
     async fn uninstall_keeps_changed_configs_and_forgets_the_mod() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1458,6 +1719,7 @@ mod tests {
         Ok(())
     }
 
+    /// An unedited config left in place by an update is still deleted when the mod is uninstalled.
     #[tokio::test]
     async fn a_kept_config_keeps_its_installed_contents_in_the_record() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1483,6 +1745,7 @@ mod tests {
         Ok(())
     }
 
+    /// Uninstalling is refused until an interrupted install is finished.
     #[tokio::test]
     async fn uninstall_waits_for_an_interrupted_install() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1501,6 +1764,7 @@ mod tests {
         Ok(())
     }
 
+    /// A symbolic link inside the mods folder cannot redirect an install elsewhere.
     #[cfg(unix)]
     #[tokio::test]
     async fn rejects_redirected_destination_directories() -> Result<()> {

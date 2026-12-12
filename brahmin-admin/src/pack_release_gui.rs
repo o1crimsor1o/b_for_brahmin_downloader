@@ -1,3 +1,11 @@
+//! The Mod packs screens.
+//!
+//! The home screen builds installers and manages releases. Opening a Manager draft switches to the
+//! review screen, where an update is previewed and published.
+//!
+//! Slow work runs on a worker thread, one task at a time, and reports back through a channel. Any
+//! change to the settings discards reviews and cleanup previews made with the old ones.
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -17,35 +25,65 @@ use crate::{
     },
 };
 
+/// State of the Mod packs screens.
 #[derive(Default)]
 pub struct PackReleases {
+    /// Pack ID.
     pack: String,
+    /// Authenticated path of the pack's Drive folder.
     root: String,
+    /// Path of the signing seed file.
     seed: String,
+    /// Contents of the publication number field.
     publication: String,
+    /// Result of the last action.
     report: String,
+    /// Cleanup report the user can approve.
     cleanup_preview: Option<String>,
+    /// Action waiting for confirmation.
     confirm: Option<ReleaseAction>,
+    /// Path of the Downloader source checkout.
     source: String,
+    /// Folder for manual recovery backups.
     backup_folder: String,
+    /// The running task. The window stays open until it ends.
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
+    /// Latest progress of a preview or publish.
     progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
+    /// Abort switch of a running publish.
     publish_control: Option<Arc<PublishControl>>,
+    /// The open draft. The review screen is shown while it is set.
     draft: Option<PathBuf>,
+    /// Install paths in the open draft.
     draft_destinations: Vec<String>,
+    /// Review waiting for approval.
     draft_review: Option<PublishReview>,
+    /// Install paths of the executables approved in this review.
     approved_executables: BTreeSet<String>,
 }
 
+/// Result of a finished task.
 enum TaskReport {
-    Release { preview: bool, text: String },
+    /// A finished release action.
+    Release {
+        /// Whether this is a cleanup preview.
+        preview: bool,
+        /// The report.
+        text: String,
+    },
+    /// Message about a built installer.
     Installer(String),
+    /// Message about a recovery backup.
     Backup(String),
+    /// A finished review.
     DraftReview(PublishReview),
+    /// Message about a published update.
     Published(String),
 }
 
 impl PackReleases {
+    /// Creates the screens with defaults from the environment. `drive` is the Drive folder used
+    /// when `BRAHMIN_PACK_DRIVE_ROOT` is not set.
     pub fn new(drive: &str) -> Self {
         Self {
             pack: "fallout76".into(),
@@ -63,6 +101,7 @@ impl PackReleases {
         }
     }
 
+    /// Opens a draft for review. A draft that cannot be read is reported on the home screen.
     pub fn open_draft(&mut self, path: PathBuf) {
         self.draft = None;
         self.draft_destinations.clear();
@@ -84,10 +123,13 @@ impl PackReleases {
         }
     }
 
+    /// Returns whether a task is running.
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }
 
+    /// Applies changed Drive settings. The pack folder follows the main folder while the two are
+    /// the same.
     pub fn update_settings(&mut self, previous_drive: &str, drive: &str) {
         if self.root == previous_drive {
             self.root = drive.into();
@@ -99,6 +141,8 @@ impl PackReleases {
         self.report.clear();
     }
 
+    /// Collects a finished task and draws the current screen. Closing the window is refused while a
+    /// task runs.
     pub fn show(&mut self, ui: &mut egui::Ui, access: &ShareAccess) {
         if let Some(task) = &self.task {
             match task.try_recv() {
@@ -155,6 +199,7 @@ impl PackReleases {
         }
     }
 
+    /// Draws the home screen.
     fn show_home(&mut self, ui: &mut egui::Ui, access: &ShareAccess) {
         presentation::gui_heading(ui, "Mod packs");
         let busy = self.busy();
@@ -297,6 +342,7 @@ impl PackReleases {
         }
     }
 
+    /// Draws the pack folder and seed fields, shared by both screens.
     fn release_settings(&mut self, ui: &mut egui::Ui) {
         let label = ui.label("Pack folder in Proton Drive");
         let changed = ui
@@ -315,6 +361,7 @@ impl PackReleases {
         }
     }
 
+    /// Draws the signing seed field and its buttons. Returns whether the seed changed.
     fn signing_seed_field(&mut self, ui: &mut egui::Ui) -> bool {
         let label = ui.label("Signing seed file");
         let edited = ui
@@ -376,6 +423,7 @@ impl PackReleases {
         changed
     }
 
+    /// Draws the review screen for a draft.
     fn show_draft(&mut self, ui: &mut egui::Ui, access: &ShareAccess, draft: &Path) {
         presentation::gui_heading(ui, "Review mod pack");
         ui.label(
@@ -580,6 +628,7 @@ impl PackReleases {
         }
     }
 
+    /// Starts a publish of `review`, or a new review when it is `None`.
     fn start_draft(
         &mut self,
         ui: &egui::Ui,
@@ -645,6 +694,7 @@ impl PackReleases {
         });
     }
 
+    /// Starts a release action.
     fn start(&mut self, ui: &egui::Ui, access: &ShareAccess, action: ReleaseAction) {
         let pack = self.pack.trim().to_owned();
         let root = self.root.trim().to_owned();
@@ -678,6 +728,7 @@ impl PackReleases {
         });
     }
 
+    /// Starts a recovery backup.
     fn backup(&mut self, ui: &egui::Ui, access: &ShareAccess) {
         let seed = PathBuf::from(self.seed.trim());
         let folder = PathBuf::from(self.backup_folder.trim());
@@ -697,6 +748,8 @@ impl PackReleases {
         });
     }
 
+    /// Asks where to save the installer, then builds it. The live pack is checked first, so an
+    /// installer is never built for a wrong link or key.
     fn save_installer(&mut self, ui: &egui::Ui, access: &ShareAccess) {
         if self.pack.trim().is_empty() || self.seed.trim().is_empty() || access.link.is_empty() {
             self.report =
@@ -752,6 +805,7 @@ impl PackReleases {
     }
 }
 
+/// Returns a file's install path with its root folder, for display.
 fn install_path(file: &brahmin_core::pack::PackFile) -> String {
     use brahmin_core::pack::InstallRoot;
 
@@ -762,6 +816,8 @@ fn install_path(file: &brahmin_core::pack::PackFile) -> String {
     format!("{root}/{}", file.destination)
 }
 
+/// Returns whether Windows can run a file with this extension. These files need approval before
+/// publishing.
 fn executable(destination: &str) -> bool {
     Path::new(destination)
         .extension()
@@ -777,6 +833,7 @@ fn executable(destination: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Opening a draft lists its files and keeps the pack settings, without starting a task.
     #[test]
     fn opens_a_pack_and_lists_install_paths_before_contacting_proton() -> Result<()> {
         let directory = tempfile::tempdir()?;

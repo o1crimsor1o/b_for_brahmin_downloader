@@ -20,11 +20,16 @@ use crate::download::{
     write_json,
 };
 
+/// Lock file that keeps two downloaders from saving apps to one folder.
 const LOCK_FILENAME: &str = ".brahmin-apps.lock";
 
+/// Result of saving an app.
 pub struct AppInstalled {
+    /// App name.
     pub name: String,
+    /// Version that is now saved.
     pub version: String,
+    /// Path of the saved build.
     pub path: PathBuf,
     /// False when the folder already had this build.
     pub downloaded: bool,
@@ -54,6 +59,10 @@ impl fmt::Display for AppInstalled {
 }
 
 /// The app builds this downloader saved into `directory`. Empty when there are none yet.
+///
+/// # Errors
+///
+/// Fails when the record cannot be read or has an unknown schema version.
 pub fn installed_apps(directory: &Path) -> Result<InstalledApps> {
     let path = directory.join(INSTALLED_APPS_FILENAME);
     let file = match File::open(&path) {
@@ -78,6 +87,11 @@ pub fn installed_apps(directory: &Path) -> Result<InstalledApps> {
 
 /// Downloads this platform's build of `app` into `directory` and verifies it before it replaces anything. A file
 /// with the same name is replaced only if it is this app's earlier build, unchanged since it was saved.
+///
+/// # Errors
+///
+/// Fails when there is no build for this platform, another downloader uses the folder, an unrelated
+/// file is in the way, space is short, or the download fails or is cancelled.
 pub async fn install_app(
     backend: &impl ProtonBackend,
     link: &str,

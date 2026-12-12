@@ -1,3 +1,12 @@
+//! B for Brahmin Downloader, and the pack installer built from the same source.
+//!
+//! A build with the three `BRAHMIN_INSTALLER_*` values set is a pack installer for that one pack.
+//! Without arguments it opens [`pack_gui`], and so does the plain Downloader. The catalog of single
+//! mods opens with `catalog-gui`. Every other command runs in the terminal.
+//!
+//! Windows GUI builds have no console. Errors appear in a message box, and terminal commands attach
+//! to the console they were started from.
+
 #![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 mod apps;
@@ -31,6 +40,7 @@ use brahmin_core::{
     share_settings::ShareAccess,
 };
 
+/// Help text, also shown for invalid arguments.
 const HELP: &str = "Usage:
   brahmin-client-gui
   brahmin-pack-installer
@@ -68,6 +78,12 @@ app saves this platform's build of a B for Brahmin app in the apps folder:
 --apps-dir, else BRAHMIN_APPS_DIR, else \"B-for-Brahmin apps\" in Downloads.
 When the share can't be reached, list shows the last catalog it loaded.";
 
+/// Runs the command and removes share secrets from any error. Desktop launches on Windows also show
+/// the error in a message box.
+///
+/// # Errors
+///
+/// Returns the redacted error from [`run`].
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -106,11 +122,13 @@ async fn main() -> Result<()> {
     })
 }
 
+/// Removes the catalog's and the pack's share secrets from an error message.
 fn redact_error(error: &str) -> String {
     let message = ShareAccess::for_interactive_settings().redact(error);
     pack_check::share_access().redact(&message)
 }
 
+/// Shows an error in a Windows message box and waits until it is closed.
 #[cfg(all(windows, feature = "gui"))]
 fn show_windows_error(message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
@@ -135,6 +153,11 @@ fn show_windows_error(message: &str) {
     };
 }
 
+/// Parses the arguments and runs one command.
+///
+/// # Errors
+///
+/// Fails on invalid arguments, and returns any error from the command.
 async fn run(mut args: Vec<OsString>) -> Result<()> {
     if args.len() == 1 && args[0] == "pack-help" {
         help::print_pack()?;
@@ -503,6 +526,11 @@ fn take_flag(args: &mut Vec<OsString>, flag: &str) -> Result<Option<PathBuf>> {
     Ok(Some(PathBuf::from(value)))
 }
 
+/// Returns the B for Brahmin mod library.
+///
+/// # Errors
+///
+/// Fails when the library is not found.
 fn detected_root() -> Result<PathBuf> {
     detect_mod_directory()?.context("B for Brahmin library was not detected; pass --mods-dir")
 }
@@ -517,12 +545,24 @@ fn split_mods_dir(args: &[OsString]) -> (&[OsString], Option<PathBuf>) {
     }
 }
 
+/// Returns the folder for pack installer data.
+///
+/// # Errors
+///
+/// Fails when the folder is unknown.
 #[cfg(feature = "gui")]
 fn pack_desktop_data() -> Result<PathBuf> {
     brahmin_core::detection::pack_data_directory()
         .context("could not locate the pack installer's data directory")
 }
 
+/// Opens the installer for the built-in pack, else for a pack saved by an earlier version, else a
+/// window that says to use the publisher's installer.
+///
+/// # Errors
+///
+/// Fails when only some of the built-in values were set, the data folder is unknown, or the window
+/// cannot be opened.
 #[cfg(feature = "gui")]
 fn open_desktop_pack() -> Result<()> {
     match (

@@ -1,3 +1,9 @@
+//! The mod catalog window.
+//!
+//! [`Browser`] holds the state and does not depend on egui. The `gui` submodule draws it. Downloads
+//! run on one worker thread at a time: [`Browser::start`] begins a task, and [`Browser::poll`]
+//! collects the result at the start of each frame.
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -26,6 +32,7 @@ mod gui;
 #[cfg(feature = "gui")]
 pub use gui::run as gui;
 
+/// Help topics as title and text. Keep the button names in step with the window.
 const HELP: &[(&str, &str)] = &[
     (
         "Did someone send you a pack?",
@@ -65,50 +72,82 @@ const HELP: &[(&str, &str)] = &[
     ),
 ];
 
+/// State of the catalog window.
 pub struct Browser {
+    /// Viewer link and password for this session.
     access: ShareAccess,
+    /// Mods folder, when one is set. It may not exist.
     root: Option<PathBuf>,
+    /// Errors recorded this session.
     errors: ErrorLog,
+    /// The loaded catalog, saved or fresh.
     catalog: Option<Arc<Manifest>>,
+    /// Index of the active preset.
     preset: usize,
+    /// Catalog indices of the mods in the active preset, in order.
     visible: Vec<usize>,
+    /// Position of the selected mod in `visible`.
     selected: usize,
+    /// Text in the status bar.
     status: String,
+    /// Name and result channel of the running task.
     pending: Option<(&'static str, mpsc::Receiver<Result<Outcome>>)>,
+    /// Progress of the running download.
     progress: Option<Arc<Progress>>,
+    /// Action waiting for confirmation.
     confirm: Option<Confirm>,
+    /// Mods installed in the mods folder.
     installed: InstalledMods,
+    /// Tab in front.
     tab: Tab,
+    /// IDs of the queued mods, in order.
     queue: Vec<String>,
+    /// Folder that apps are saved in, when known.
     apps_dir: Option<PathBuf>,
+    /// Apps saved in that folder.
     saved_apps: InstalledApps,
+    /// Index of the selected app.
     app_selected: usize,
 }
 
+/// A tab of the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    /// Mods.
     Mods,
+    /// Apps.
     Apps,
 }
 
+/// Result of a finished task.
 enum Outcome {
+    /// A freshly loaded catalog.
     Catalog(Arc<Manifest>),
+    /// ID of an installed mod and what its install did.
     Installed(String, InstallResult),
+    /// Mods that were removed.
     Uninstalled(Uninstalled),
+    /// A finished or cancelled queue.
     Queue(QueueReport),
+    /// A saved app.
     AppSaved(AppInstalled),
 }
 
 /// What one run of the download queue did.
 #[derive(Default)]
 struct QueueReport {
+    /// Mods in the queue when it started.
     total: usize,
+    /// Mods installed.
     installed: usize,
+    /// Name and error of each mod that failed.
     failed: Vec<(String, anyhow::Error)>,
+    /// Whether the user cancelled.
     cancelled: bool,
 }
 
 impl QueueReport {
+    /// Returns the result for the status bar.
     fn summary(&self) -> String {
         let total = self.total;
         let installed = self.installed;
@@ -127,11 +166,14 @@ impl QueueReport {
 
 /// An action that waits for the user to confirm it.
 enum Confirm {
+    /// Delete the kept downloads.
     ClearKept(KeptDownloads),
+    /// Uninstall the mods with these IDs.
     Uninstall(Vec<String>),
 }
 
 impl Browser {
+    /// Creates the state, shows the saved catalog, and starts a refresh.
     fn new(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Self {
         let mut browser = Self {
             access: ShareAccess::for_interactive_settings(),
@@ -162,6 +204,7 @@ impl Browser {
         browser
     }
 
+    /// Builds the settings screen from the current settings.
     fn settings(&self) -> Screen {
         Screen::Settings(SettingsForm::new(
             self.access.clone(),
@@ -173,6 +216,8 @@ impl Browser {
         ).show_viewer_link())
     }
 
+    /// Applies the settings form and refreshes the catalog. Returns whether the settings were
+    /// valid.
     fn apply_settings(&mut self, form: &mut SettingsForm) -> bool {
         let result = form.validate().and_then(|()| {
             let directory = form.directory.trim();
@@ -231,6 +276,7 @@ impl Browser {
         }
     }
 
+    /// Adds a note about an interrupted install to a status text.
     fn with_interrupted_install_notice(&mut self, status: String) -> String {
         let Some(root) = &self.root else {
             return status;
@@ -271,6 +317,7 @@ impl Browser {
         });
     }
 
+    /// Rereads the apps saved in the apps folder.
     fn reload_saved_apps(&mut self) {
         let record = match self
             .apps_dir
@@ -286,11 +333,14 @@ impl Browser {
         });
     }
 
+    /// Returns whether a mod is queued.
     fn queued(&self, entry: &Mod) -> bool {
         self.queue.contains(&entry.id)
     }
 
     /// Replaces the queue and saves it in the mods directory.
+    ///
+    /// Returns whether it was saved. Opens the settings screen when there is no mods folder.
     fn set_queue(&mut self, queue: Vec<String>, screen: &mut Screen) -> bool {
         let Some(root) = self.existing_root("Download queue", screen) else {
             return false;
@@ -309,6 +359,7 @@ impl Browser {
         }
     }
 
+    /// Adds the selected mod to the queue or takes it out.
     fn toggle_queued(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
@@ -359,6 +410,7 @@ impl Browser {
         }
     }
 
+    /// Takes every mod out of the queue.
     fn empty_queue(&mut self, screen: &mut Screen) {
         if self.busy() || self.queue.is_empty() {
             return;
@@ -388,6 +440,8 @@ impl Browser {
         )
     }
 
+    /// Downloads the queue in order. Mods that are no longer published are dropped first. A mod
+    /// leaves the queue once it is installed, and one that fails stays.
     fn download_queue(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
@@ -475,14 +529,17 @@ impl Browser {
         }
     }
 
+    /// Returns the apps in the catalog.
     fn apps(&self) -> &[App] {
         self.catalog.as_deref().map_or(&[], |catalog| &catalog.apps)
     }
 
+    /// Returns the selected app.
     fn selected_app(&self) -> Option<&App> {
         self.apps().get(self.app_selected)
     }
 
+    /// Returns an app's row text, with its state on this platform.
     fn app_label(&self, app: &App) -> String {
         let platform = Platform::current();
         let state = if app.build(platform).is_none() {
@@ -497,6 +554,7 @@ impl Browser {
         format!("{}  •  {}{state}", app.name, app.version)
     }
 
+    /// Returns the apps folder for display.
     fn apps_folder(&self) -> String {
         self.apps_dir.as_deref().map_or_else(
             || "Unknown. Set BRAHMIN_APPS_DIR to choose one.".into(),
@@ -504,6 +562,7 @@ impl Browser {
         )
     }
 
+    /// Downloads the selected app.
     fn install_app(&mut self) {
         if self.busy() {
             return;
@@ -544,6 +603,7 @@ impl Browser {
         }
     }
 
+    /// Returns whether a mod is installed and current.
     fn install_state(&self, entry: &Mod) -> InstallState {
         self.installed.state(entry)
     }
@@ -576,6 +636,8 @@ impl Browser {
             .collect()
     }
 
+    /// Returns the mods folder if it exists. Otherwise records an error for `operation` and opens
+    /// the settings screen.
     fn existing_root(&mut self, operation: &str, screen: &mut Screen) -> Option<PathBuf> {
         let root = self.root.clone().filter(|path| path.is_dir());
         if root.is_none() {
@@ -587,6 +649,7 @@ impl Browser {
         root
     }
 
+    /// Asks for confirmation to delete the kept downloads.
     fn request_clear_kept(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
@@ -605,6 +668,7 @@ impl Browser {
         }
     }
 
+    /// Asks for confirmation to uninstall the selected mod.
     fn request_uninstall_selected(&mut self, screen: &mut Screen) {
         let Some(id) = self
             .selected_mod()
@@ -619,6 +683,7 @@ impl Browser {
         }
     }
 
+    /// Asks for confirmation to uninstall all unpublished mods.
     fn request_remove_unpublished(&mut self, screen: &mut Screen) {
         let ids = self.unpublished();
         if ids.is_empty() {
@@ -630,6 +695,7 @@ impl Browser {
         }
     }
 
+    /// Shows a confirmation.
     fn ask(&mut self, confirm: Confirm) {
         self.confirm = Some(confirm);
         if let Some(question) = self.confirm_question() {
@@ -650,6 +716,7 @@ impl Browser {
         })
     }
 
+    /// Runs the confirmed action.
     fn accept_confirm(&mut self) {
         let (Some(confirm), Some(root)) = (self.confirm.take(), self.root.clone()) else {
             return;
@@ -671,6 +738,7 @@ impl Browser {
         }
     }
 
+    /// Drops the action that was waiting for confirmation.
     fn cancel_confirm(&mut self) {
         if let Some(confirm) = self.confirm.take() {
             self.status = match confirm {
@@ -681,10 +749,12 @@ impl Browser {
         }
     }
 
+    /// Returns whether a download is running.
     fn downloading(&self) -> bool {
         self.progress.is_some()
     }
 
+    /// Asks the running download to stop.
     fn cancel_download(&mut self) {
         if let Some(progress) = &self.progress {
             progress.cancel();
@@ -692,10 +762,13 @@ impl Browser {
         }
     }
 
+    /// Returns whether a task is running.
     fn busy(&self) -> bool {
         self.pending.is_some()
     }
 
+    /// Loads the catalog from Proton Drive. Returns false when the settings are invalid, so the
+    /// caller can open them.
     fn refresh(&mut self) -> bool {
         if self.busy() {
             return true;
@@ -714,6 +787,7 @@ impl Browser {
         true
     }
 
+    /// Downloads the selected mod.
     fn install(&mut self, screen: &mut Screen) {
         if self.busy() {
             return;
@@ -751,6 +825,8 @@ impl Browser {
         }
     }
 
+    /// Runs `work` on a worker thread. `operation` names the task in the error log. Callers check
+    /// [`Self::busy`] first.
     fn start(
         &mut self,
         operation: &'static str,
@@ -771,6 +847,7 @@ impl Browser {
         }
     }
 
+    /// Collects the running task's result and updates the window.
     fn poll(&mut self) {
         let Some((operation, pending)) = &self.pending else {
             return;
@@ -844,6 +921,7 @@ impl Browser {
         };
     }
 
+    /// Returns the rows for the About screen.
     fn about_details(&self) -> [(&str, String); 5] {
         let catalog = self.catalog.as_deref();
         [
@@ -872,6 +950,7 @@ impl Browser {
         ]
     }
 
+    /// Shows a catalog, keeping the selected preset, mod, and app by ID. Returns a status text.
     fn update_catalog(&mut self, catalog: Arc<Manifest>) -> String {
         if self.catalog.as_deref() == Some(catalog.as_ref()) {
             return "Catalog is up to date".into();
@@ -900,10 +979,12 @@ impl Browser {
         }
     }
 
+    /// Returns the active preset.
     fn active_preset(&self) -> Option<&Preset> {
         self.catalog.as_ref()?.presets.get(self.preset)
     }
 
+    /// Activates a preset and selects its first mod.
     fn select_preset(&mut self, index: usize) {
         let Some(catalog) = &self.catalog else {
             return;
@@ -921,6 +1002,7 @@ impl Browser {
             ids.iter()
                 .filter_map(|id| by_id.get(id.as_str()).copied())
                 .collect()
+        // Catalogs from before presets listed their mods match by tag instead.
         } else {
             catalog
                 .mods
@@ -938,18 +1020,25 @@ impl Browser {
         };
     }
 
+    /// Iterates over the mods in the active preset.
     fn visible_mods(&self) -> impl Iterator<Item = &Mod> {
         self.catalog
             .iter()
             .flat_map(|catalog| self.visible.iter().map(|&index| &catalog.mods[index]))
     }
 
+    /// Returns the selected mod.
     fn selected_mod(&self) -> Option<&Mod> {
         let &index = self.visible.get(self.selected)?;
         self.catalog.as_ref()?.mods.get(index)
     }
 }
 
+/// Creates the async runtime for a worker thread.
+///
+/// # Errors
+///
+/// Fails when the runtime cannot be started.
 fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -961,6 +1050,7 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 mod tests {
     use super::*;
 
+    /// A refresh keeps the selected preset and mod even when the catalog was reordered and renamed.
     #[test]
     fn refresh_keeps_selection_by_id_when_preset_order_and_label_change() -> Result<()> {
         let mut browser = Browser {

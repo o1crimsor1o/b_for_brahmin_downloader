@@ -1,3 +1,9 @@
+//! Windows pack installer builds.
+//!
+//! The installer is compiled per pack, with its pack ID, public signing key, and Viewer link built
+//! in. This module runs the Downloader's own `make` targets in a source checkout, so the publishing
+//! machine needs the Windows cross-compile tools.
+
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -6,15 +12,20 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use brahmin_core::share_settings::ShareAccess;
 
+/// Build output folder inside the source checkout.
 const TARGET_DIR: &str = "target/pack-installers";
+/// File name of the built installer.
 pub const INSTALLER_EXE: &str = "brahmin-pack-installer.exe";
 
+/// Authenticode settings. The installer is signed when all of them are set.
 const SIGNING_VARIABLES: [&str; 3] = [
     "BRAHMIN_AUTHENTICODE_P12",
     "BRAHMIN_AUTHENTICODE_PASSWORD_FILE",
     "BRAHMIN_AUTHENTICODE_TIMESTAMP_URL",
 ];
 
+/// Returns `BRAHMIN_INSTALLER_SOURCE`, or the nearest source checkout above the running program or
+/// the current folder.
 pub fn default_source() -> Option<PathBuf> {
     std::env::var_os("BRAHMIN_INSTALLER_SOURCE")
         .filter(|path| !path.is_empty())
@@ -32,12 +43,22 @@ pub fn default_source() -> Option<PathBuf> {
         })
 }
 
+/// Returns whether a folder looks like a Downloader source checkout.
 fn installer_source(folder: &Path) -> bool {
     folder.join("Makefile").is_file()
         && folder.join("scripts/sign-pack-installer.sh").is_file()
         && folder.join("brahmin-client/Cargo.toml").is_file()
 }
 
+/// Builds the installer and returns a message with its path.
+///
+/// `source` falls back to [`default_source`]. With a `destination`, the installer is also saved
+/// there. One build runs at a time per checkout.
+///
+/// # Errors
+///
+/// Fails when the Viewer link is invalid or has a separate password, the pack ID or key is invalid,
+/// no checkout is found, or the build or save fails.
 pub fn build(
     source: Option<&Path>,
     pack: &str,
@@ -105,6 +126,11 @@ pub fn build(
     Ok(message)
 }
 
+/// Saves the installer in one step, so a failure keeps any file already at the destination.
+///
+/// # Errors
+///
+/// Fails when the copy or rename fails.
 fn save_installer(source: &Path, destination: &Path) -> Result<()> {
     let parent = destination
         .parent()
@@ -116,6 +142,11 @@ fn save_installer(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs a `make` target with the pack's settings in its environment.
+///
+/// # Errors
+///
+/// Fails when `make` cannot start or fails. The error ends with its last eight lines of output.
 fn run_make(
     source: &Path,
     target: &str,
@@ -127,6 +158,8 @@ fn run_make(
     make.current_dir(source)
         .arg(target)
         .arg(format!("TARGET_DIR={TARGET_DIR}"))
+        // The makefile takes the link from BRAHMIN_INSTALLER_VIEWER_LINK. A build script has no use
+        // for the publisher's own copies.
         .env_remove("BRAHMIN_SHARE_URL")
         .env_remove("BRAHMIN_SHARE_PASSWORD");
     for (name, value) in [
@@ -152,6 +185,7 @@ mod tests {
 
     use super::*;
 
+    /// The installer is saved where the user chose, and a failed rebuild keeps the earlier one.
     #[test]
     fn saves_installer_at_selected_path_and_preserves_it_if_rebuild_fails() -> Result<()> {
         let source = tempfile::tempdir()?;

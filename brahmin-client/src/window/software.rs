@@ -1,3 +1,8 @@
+//! The Windows window, drawn without a GPU.
+//!
+//! Winit supplies the window and its events, [`raster`] turns egui's output into pixels, and
+//! softbuffer puts them on screen. Frames are drawn only when input arrives or egui asks for one.
+
 mod raster;
 
 use std::{num::NonZeroU32, rc::Rc, time::Instant};
@@ -13,6 +18,11 @@ use winit::{
 
 use super::App;
 
+/// Opens a window and returns when it is closed. `create` runs once, before the first frame.
+///
+/// # Errors
+///
+/// Fails when the window cannot be opened, `create` fails, or a frame cannot be drawn.
 pub fn run<A: App>(
     title: &str,
     viewport: egui::ViewportBuilder,
@@ -38,12 +48,19 @@ pub fn run<A: App>(
     host.error.map_or(Ok(()), Err)
 }
 
+/// Event loop state.
 struct Host<A, Create> {
+    /// Window settings.
     viewport: egui::ViewportBuilder,
+    /// The egui context.
     context: egui::Context,
+    /// Builds the app. Taken when the window opens.
     create: Option<Create>,
+    /// The open window.
     window: Option<Desktop<A>>,
+    /// Time of the next requested frame.
     next_frame: Option<Instant>,
+    /// Error that ended the event loop, for [`run`] to return.
     error: Option<anyhow::Error>,
 }
 
@@ -117,16 +134,28 @@ impl<A: App, Create: FnOnce(&egui::Context) -> Result<A>> ApplicationHandler<Ins
     }
 }
 
+/// An open window and everything needed to draw it.
 struct Desktop<A> {
+    /// The winit window.
     window: Rc<Window>,
+    /// Pixel surface of the window.
     surface: Surface<Rc<Window>, Rc<Window>>,
+    /// Converts winit events to egui input.
     input: egui_winit::State,
+    /// Window state that egui reads, including close requests.
     viewport: egui::ViewportInfo,
+    /// Software renderer.
     raster: raster::Raster,
+    /// The window's contents.
     app: A,
 }
 
 impl<A: App> Desktop<A> {
+    /// Creates the window, its surface, and the app.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of them cannot be created.
     fn open(
         event_loop: &ActiveEventLoop,
         context: &egui::Context,
@@ -155,6 +184,11 @@ impl<A: App> Desktop<A> {
         })
     }
 
+    /// Draws a frame. Returns whether the window should close.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the frame cannot be shown.
     fn paint(&mut self, event_loop: &ActiveEventLoop, context: &egui::Context) -> Result<bool> {
         let size = self.window.inner_size();
         let (Some(width), Some(height)) =
@@ -180,6 +214,7 @@ impl<A: App> Desktop<A> {
         );
         if let Some(viewport) = output.viewport_output.get(&egui::ViewportId::ROOT) {
             if viewport.commands.contains(&egui::ViewportCommand::Close)
+                // The app can refuse to close while a download or install is running.
                 || (was_closed
                     && !viewport
                         .commands

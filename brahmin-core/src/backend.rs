@@ -1,3 +1,12 @@
+//! Proton Drive access behind one trait.
+//!
+//! [`ProtonBackend`] is the only way either app reads or writes Proton Drive, so the transport can
+//! be replaced without touching the workflows. [`PublicLinkBackend`] serves anonymous reads through
+//! a Viewer link. The publisher's `drive::CliBackend` adds authenticated writes.
+//!
+//! Requests identify themselves as `external-drive-brahmin@<version>`. Proton's API rejects clients
+//! without the `external-drive-` prefix.
+
 use std::{
     collections::{BTreeMap, HashMap, btree_map::Entry},
     future::Future,
@@ -10,13 +19,20 @@ use proton_drive_rs::{Node, NodeKind, ProtonDrivePublicLinkClient};
 use proton_sdk::{config::ProtonClientConfiguration, ids::NodeUid};
 use tokio::sync::OnceCell;
 
+/// A file found in a shared folder.
 #[derive(Debug)]
 pub struct RemoteEntry {
+    /// Slash-separated path relative to the shared folder.
     pub path: String,
+    /// Proton node ID in `<volume>~<link>` form.
     pub uid: String,
+    /// Decrypted size the uploader claimed, when present. It is not verified.
     pub plaintext_size: Option<u64>,
 }
 
+/// A path that does not exist in the share.
+///
+/// This is a distinct type so callers can tell a missing file from a failed request by downcasting.
 #[derive(Debug)]
 pub struct SharedPathNotFound;
 
@@ -28,19 +44,42 @@ impl std::fmt::Display for SharedPathNotFound {
 
 impl std::error::Error for SharedPathNotFound {}
 
+/// What an upload does when the destination file exists.
 #[derive(Clone, Copy, Debug)]
 pub enum ConflictStrategy {
+    /// Moves the existing file to Trash and uploads the new one.
     Replace,
 }
 
+/// A hook called with the size of each chunk before it is written.
+///
+/// It may block to limit the transfer rate, or return an error to stop the transfer.
 pub type RateLimiter<'a> = dyn FnMut(usize) -> io::Result<()> + 'a;
 
+/// Proton Drive operations used by the apps.
+///
+/// `share_url` is always the full Viewer link, including its `#` fragment. Paths are
+/// slash-separated and relative to the shared folder unless stated otherwise.
+// Callers await these futures on the thread that made them, so no Send bound is needed.
 #[allow(async_fn_in_trait)]
 pub trait ProtonBackend {
+    /// Lists every file below the shared folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be opened or listed, or holds two files with the same path.
     fn list_shared_folder(&self, share_url: &str)
     -> impl Future<Output = Result<Vec<RemoteEntry>>>;
 
-    /// The optional limiter is called with the chunk size before each write.
+    /// Decrypts a shared file into `dest_writer`.
+    ///
+    /// The bytes are not verified here, so hash them before use. The optional limiter is called
+    /// with the chunk size before each write.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is missing, the transfer fails, or the writer or limiter returns an
+    /// error.
     fn download_file_stream(
         &self,
         share_url: &str,
@@ -49,6 +88,14 @@ pub trait ProtonBackend {
         rate_limiter: Option<&mut RateLimiter<'_>>,
     ) -> impl Future<Output = Result<()>>;
 
+    /// Decrypts a pack payload whose node ID is already known from a listing.
+    ///
+    /// The default ignores the ID and looks the file up by path. Backends that can open a node
+    /// directly should override it, because each path lookup lists every parent folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::download_file_stream`].
     async fn download_pack_payload(
         &self,
         share_url: &str,
@@ -60,6 +107,11 @@ pub trait ProtonBackend {
             .await
     }
 
+    /// Uploads a local file to an authenticated remote path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the backend is read-only, which is the default, or the upload fails.
     async fn upload_file(
         &self,
         _local_path: &Path,
@@ -69,17 +121,26 @@ pub trait ProtonBackend {
         bail!("this backend does not support uploads")
     }
 
+    /// Moves a file between authenticated remote paths.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the backend is read-only, which is the default, or the move fails.
     async fn move_file(&self, _remote_src: &str, _remote_dst: &str) -> Result<()> {
         bail!("this backend does not support moving files")
     }
 }
 
+/// Anonymous, read-only access through a Viewer link.
 pub struct PublicLinkBackend {
+    /// Separate share password, when the link has one.
     password: Option<String>,
+    /// Cached session with the link it was opened for, when reuse is enabled.
     session: Option<OnceCell<(String, ProtonDrivePublicLinkClient, Node)>>,
 }
 
 impl PublicLinkBackend {
+    /// Creates a backend that opens a new session for each operation.
     pub fn new(password: Option<String>) -> Self {
         Self {
             password,
@@ -87,11 +148,20 @@ impl PublicLinkBackend {
         }
     }
 
+    /// Keeps the first opened session for later calls with the same link.
+    ///
+    /// A reused session can return a stale root, so use this for one batch of work rather than a
+    /// long-lived client.
     pub fn with_session_reuse(mut self) -> Self {
         self.session = Some(OnceCell::new());
         self
     }
 
+    /// Opens the share, or returns the cached session when it matches `url`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be opened.
     async fn open_folder(&self, url: &str) -> Result<(ProtonDrivePublicLinkClient, Node)> {
         if let Some(session) = &self.session {
             let (cached_url, client, root) = session
@@ -107,6 +177,11 @@ impl PublicLinkBackend {
         self.connect(url).await
     }
 
+    /// Starts a new anonymous session and reads the share's root folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the link, password, or network is unusable, or the link shares a single file.
     async fn connect(&self, url: &str) -> Result<(ProtonDrivePublicLinkClient, Node)> {
         let config = ProtonClientConfiguration::new(concat!(
             "external-drive-brahmin@",
@@ -114,6 +189,7 @@ impl PublicLinkBackend {
         ));
         let client = ProtonDrivePublicLinkClient::open(config, url, self.password.as_deref())
             .await
+            // The SDK error can contain the link, so it is replaced rather than wrapped.
             .map_err(|_| {
                 anyhow::anyhow!(
                     "could not open the Proton Drive share; check the URL, password, and network"
@@ -124,16 +200,31 @@ impl PublicLinkBackend {
         Ok((client, root))
     }
 
+    /// Returns the node ID of the shared folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be opened.
     pub async fn shared_folder_id(&self, url: &str) -> Result<String> {
         let (_, root) = self.open_folder(url).await?;
         Ok(root.uid.to_string())
     }
 
+    /// Returns the node ID of a shared file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be opened or the path is not one existing file.
     pub async fn shared_file_id(&self, share_url: &str, relative_path: &str) -> Result<String> {
         let (_, node) = self.open_file(share_url, relative_path).await?;
         Ok(node.uid.to_string())
     }
 
+    /// Finds a file by path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is missing, ambiguous, or a folder.
     async fn open_file(
         &self,
         share_url: &str,
@@ -144,12 +235,26 @@ impl PublicLinkBackend {
         Ok((client, node))
     }
 
+    /// Returns the node ID of a folder inside the share.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be opened or the path is not one existing folder.
     pub async fn shared_directory_id(&self, share_url: &str, path: &str) -> Result<String> {
         let (_, node) = self.open_path(share_url, path).await?;
         ensure!(node.is_folder(), "expected a shared folder at {path:?}");
         Ok(node.uid.to_string())
     }
 
+    /// Decrypts a file by node ID after checking it is still the expected file.
+    ///
+    /// `parent_uid` and `name` describe where the file was listed. Checking them stops a moved or
+    /// renamed node from standing in for the expected path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the ID is malformed, the node moved, was renamed or trashed, or the transfer
+    /// fails.
     pub async fn download_file_by_id(
         &self,
         share_url: &str,
@@ -186,6 +291,12 @@ impl PublicLinkBackend {
             .context("streaming the shared file")
     }
 
+    /// Walks from the shared folder to a path, listing one folder per component.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`SharedPathNotFound`] for a missing path. Also fails for an invalid or ambiguous
+    /// path, or when a listing fails.
     async fn open_path(
         &self,
         share_url: &str,
@@ -218,6 +329,12 @@ impl PublicLinkBackend {
         Ok((client, node))
     }
 
+    /// Lists every file in the share by path. Skips trashed nodes and names that are unsafe as a
+    /// path component.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the share cannot be listed or two files have the same path.
     async fn list_files(&self, url: &str) -> Result<BTreeMap<String, Node>> {
         let (client, root) = self.open_folder(url).await?;
         let nodes = client
@@ -294,8 +411,11 @@ impl ProtonBackend for PublicLinkBackend {
     }
 }
 
+/// Calls the rate limiter before each write to the destination.
 struct RateLimitedWriter<'a, 'b, 'c> {
+    /// Where the bytes go.
     dest_writer: &'a mut dyn Write,
+    /// Limiter to call, if any.
     rate_limiter: Option<&'b mut RateLimiter<'c>>,
 }
 
@@ -312,10 +432,15 @@ impl Write for RateLimitedWriter<'_, '_, '_> {
     }
 }
 
+/// Returns whether a path is a safe relative path inside a share.
+///
+/// This follows Proton's naming rules. Local install paths need the stricter
+/// [`crate::manifest::is_relative_path`].
 pub fn is_share_path(path: &str) -> bool {
     path.split('/').all(valid_component)
 }
 
+/// Returns whether a name is a single safe path component.
 fn valid_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\', ':'])

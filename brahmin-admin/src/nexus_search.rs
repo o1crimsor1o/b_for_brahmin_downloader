@@ -1,3 +1,8 @@
+//! Nexus Mods search for the mod editor.
+//!
+//! Searches the public GraphQL API, which works without a key. `NEXUS_MODS_API_KEY` is sent when it
+//! is set. The browser search is a fallback for when the API is unavailable.
+
 use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -5,40 +10,63 @@ use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::json;
 
+/// One search result.
 pub struct Hit {
+    /// Mod name.
     pub title: String,
+    /// URL of the mod's page.
     pub url: String,
+    /// Version listed on Nexus Mods, if any.
     pub version: Option<String>,
 }
 
+/// GraphQL response.
 #[derive(Deserialize)]
 struct Response {
+    /// Missing when the query failed.
     data: Option<Data>,
 }
 
+/// GraphQL `data` field.
 #[derive(Deserialize)]
 struct Data {
+    /// Page of matching mods.
     mods: ModPage,
 }
 
+/// One page of results.
 #[derive(Deserialize)]
 struct ModPage {
+    /// The mods on it.
     nodes: Vec<Mod>,
 }
 
+/// A mod as the API returns it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Mod {
+    /// Number in the mod's URL.
     mod_id: u64,
+    /// Mod name.
     name: String,
+    /// Version label.
     version: Option<String>,
 }
 
+/// What a search did.
 pub enum Outcome {
+    /// Results from Nexus Mods, possibly none.
     Results(Vec<Hit>),
+    /// A browser was opened, so there are no results to show.
     BrowserOpened,
 }
 
+/// Searches for a Fallout 76 mod by name, on Nexus Mods or in the browser.
+///
+/// # Errors
+///
+/// Fails when the name is empty, the API request fails or returns no data, or the browser cannot be
+/// opened.
 pub async fn search(name: &str, in_browser: bool) -> Result<Outcome> {
     let name = name.trim();
     ensure!(!name.is_empty(), "Enter a mod name before searching.");
@@ -49,6 +77,7 @@ pub async fn search(name: &str, in_browser: bool) -> Result<Outcome> {
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
+        // A redirect could send the API key to another host.
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("B-for-Brahmin/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -87,6 +116,11 @@ pub async fn search(name: &str, in_browser: bool) -> Result<Outcome> {
     Ok(Outcome::Results(nexus_hits(data.mods.nodes)))
 }
 
+/// Opens a DuckDuckGo search limited to Fallout 76 mods.
+///
+/// # Errors
+///
+/// Fails when `xdg-open` fails or takes more than ten seconds.
 async fn open_browser(name: &str) -> Result<()> {
     let mut url = Url::parse("https://duckduckgo.com/")?;
     url.query_pairs_mut().append_pair(
@@ -98,6 +132,7 @@ async fn open_browser(name: &str) -> Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
+        // The browser inherits this environment, so leave the secrets out.
         .env_remove("BRAHMIN_SHARE_URL")
         .env_remove("BRAHMIN_SHARE_PASSWORD")
         .env_remove("NEXUS_MODS_API_KEY")
@@ -114,6 +149,7 @@ async fn open_browser(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Converts API results to at most six distinct hits.
 fn nexus_hits(mods: Vec<Mod>) -> Vec<Hit> {
     let mut seen = HashSet::new();
     mods.into_iter()
@@ -134,6 +170,7 @@ fn nexus_hits(mods: Vec<Mod>) -> Vec<Hit> {
 mod tests {
     use super::*;
 
+    /// Invalid and repeated mods are dropped, and blank versions become `None`.
     #[test]
     fn keeps_six_distinct_mods_in_api_order() -> Result<()> {
         let payload: Response = serde_json::from_value(json!({

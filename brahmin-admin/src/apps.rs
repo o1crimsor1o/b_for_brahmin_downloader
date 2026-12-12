@@ -15,14 +15,22 @@ use crate::store;
 /// Changes to one app. Fields left `None` keep their current value. A file replaces the build for its platform.
 #[derive(Default)]
 pub struct AppChange {
+    /// Name shown to users.
     pub name: Option<String>,
+    /// Version label.
     pub version: Option<String>,
     /// `Some("")` removes the URL.
     pub url: Option<String>,
+    /// Platform and local path of each new build.
     pub files: Vec<(Platform, PathBuf)>,
 }
 
 /// Adds or updates an app, hashes the given builds, and marks it shared.
+///
+/// # Errors
+///
+/// Fails when the ID has an unsupported character, a new app lacks a name, version, or build, the
+/// URL is not `https`, a build cannot be read, or the catalog cannot be saved.
 pub fn set(catalog_path: &std::path::Path, id: &str, change: AppChange) -> Result<CatalogApp> {
     ensure!(
         !id.is_empty()
@@ -39,6 +47,12 @@ pub fn set(catalog_path: &std::path::Path, id: &str, change: AppChange) -> Resul
     Ok(app)
 }
 
+/// Applies a change to the catalog in memory and marks the app shared. `private_catalog` is the
+/// catalog's own path, which is refused as a build.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`set`], apart from saving.
 fn apply(
     catalog: &mut AdminCatalog,
     id: &str,
@@ -89,6 +103,12 @@ fn apply(
     Ok(app)
 }
 
+/// Hashes a build and records its canonical path.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, is not a regular file, is the private catalog, or has a name
+/// Windows cannot store.
 fn scan(
     platform: Platform,
     path: &std::path::Path,
@@ -127,6 +147,10 @@ fn scan(
 }
 
 /// Stops publishing an app. Its entry stays, so the next publish removes it from the public catalog.
+///
+/// # Errors
+///
+/// Fails when the app is not in the catalog or the catalog cannot be saved.
 pub fn unshare(catalog_path: &std::path::Path, id: &str) -> Result<()> {
     let _lock = store::lock_catalog(catalog_path)?;
     let mut catalog = store::load_or_create_catalog(catalog_path)?;
@@ -138,6 +162,7 @@ pub fn unshare(catalog_path: &std::path::Path, id: &str) -> Result<()> {
     store::save_catalog(catalog_path, &catalog)
 }
 
+/// Describes an app and its builds for the terminal.
 pub fn describe(id: &str, app: &CatalogApp) -> String {
     let mut lines = vec![format!(
         "{id}: {} {}{}{}",
@@ -166,6 +191,7 @@ mod tests {
 
     use super::*;
 
+    /// Builds an empty catalog.
     fn empty() -> AdminCatalog {
         AdminCatalog {
             schema_version: 1,
@@ -176,6 +202,8 @@ mod tests {
         }
     }
 
+    /// Builds are replaced per platform, omitted fields keep their values, and incomplete or
+    /// insecure changes are refused.
     #[test]
     fn sets_builds_per_platform_and_keeps_unchanged_fields() -> Result<()> {
         let folder = tempfile::tempdir()?;

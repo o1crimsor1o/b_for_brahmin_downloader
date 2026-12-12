@@ -1,17 +1,24 @@
 //! Resolve the executable and user INI for each Fallout 76 storefront.
+//!
+//! Steam and the Xbox app install Fallout 76 with different executables, folder layouts, and INI
+//! names. Other modules use [`Game`] so they do not need to know the difference.
 use std::{
     collections::BTreeSet,
     fs,
     path::{Component, Path, PathBuf},
 };
 
+/// A store that sells Fallout 76 on Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Storefront {
+    /// Steam, also under Proton on Linux.
     Steam,
+    /// The Xbox app, including Game Pass.
     Xbox,
 }
 
 impl Storefront {
+    /// Returns the store's name for the installer.
     #[cfg(feature = "gui")]
     pub fn label(self) -> &'static str {
         match self {
@@ -20,6 +27,7 @@ impl Storefront {
         }
     }
 
+    /// Returns the name of the INI file the game reads user settings from.
     pub fn config_name(self) -> &'static str {
         match self {
             Self::Steam => "Fallout76Custom.ini",
@@ -28,12 +36,17 @@ impl Storefront {
     }
 }
 
+/// An installed copy of Fallout 76.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
+    /// Folder with the executable and `Data`.
     pub root: PathBuf,
+    /// Store the copy came from.
     pub storefront: Storefront,
 }
 
+/// Identifies the game in a folder or in its `Content` folder, where Xbox installs put it. Returns
+/// `None` when there is no executable, or when both stores' executables are in one folder.
 pub fn identify(root: &Path) -> Option<Game> {
     for directory in [root.to_path_buf(), root.join("Content")] {
         let steam = directory.join("Fallout76.exe").is_file();
@@ -51,6 +64,11 @@ pub fn identify(root: &Path) -> Option<Game> {
     None
 }
 
+/// Finds installed copies, without duplicates.
+///
+/// `steam_roots` are Steam's own folders, whose library lists are read too. `drives` are drive
+/// roots to check for Xbox installs, and `xbox_locations` are install folders that Windows
+/// reported. Unreadable files are skipped.
 #[cfg_attr(not(any(feature = "gui", test)), allow(dead_code))]
 pub fn discover(
     steam_roots: impl IntoIterator<Item = PathBuf>,
@@ -118,6 +136,8 @@ pub fn discover(
         .collect()
 }
 
+/// Reads the Xbox games folder of a drive from its `.GamingRoot` file. The file is `RGBX`, four
+/// bytes, and a UTF-16 path relative to the drive.
 fn gaming_root(drive: &Path) -> Option<PathBuf> {
     let bytes = fs::read(drive.join(".GamingRoot")).ok()?;
     if bytes.len() > 4096 || bytes.len() < 10 || &bytes[..4] != b"RGBX" {
@@ -139,6 +159,8 @@ fn gaming_root(drive: &Path) -> Option<PathBuf> {
         .then(|| drive.join(path))
 }
 
+/// Iterates over the quoted key and value pairs of a Steam VDF file. Nesting is ignored, because
+/// the needed keys can be told apart without it.
 fn fields(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
     text.lines().filter_map(|line| {
         let mut chars = line.trim_start().chars().peekable();
@@ -167,6 +189,7 @@ fn fields(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
 mod tests {
     use super::*;
 
+    /// A Steam game in a second library and an Xbox game on another drive are both found.
     #[test]
     fn finds_steam_library_and_game_pass_on_another_drive() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

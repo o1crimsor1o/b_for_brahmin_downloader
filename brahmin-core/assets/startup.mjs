@@ -1,3 +1,22 @@
+/**
+ * The `<brahmin-startup>` loading screen: a two-headed Brahmin that looks around while the app
+ * starts, then faces the user and fades out.
+ *
+ * Mount one element per cold launch, set `status` as startup progresses, listen for
+ * `startup-complete`, then call `ready()`. The file has no imports because it is embedded in the
+ * binary as `startup::COMPONENT_JS`. Colors come from the custom properties in `themes.css`.
+ *
+ * @module
+ */
+
+/**
+ * Draws one head.
+ *
+ * @param {"left" | "right"} side Class that gives each head its own animation timing.
+ * @param {number} x Horizontal position in the SVG.
+ * @param {number} y Vertical position in the SVG.
+ * @returns {string} SVG markup.
+ */
 const head = (side, x, y) => `
   <g transform="translate(${x} ${y})">
     <g class="head ${side}">
@@ -15,6 +34,7 @@ const head = (side, x, y) => `
     </g>
   </g>`;
 
+/** Shadow DOM content: styles, the Brahmin, the live status line, and the skip button. */
 const markup = `
   <style>
     :host {
@@ -61,14 +81,32 @@ const markup = `
   <p role="status"></p>
   <button type="button" hidden>Continue</button>`;
 
+/**
+ * The startup screen element.
+ *
+ * @fires startup-complete Once, after the fade, when the main screen can be shown.
+ * @example
+ * const startup = document.createElement("brahmin-startup");
+ * document.body.append(startup);
+ * startup.status = "Loading catalog...";
+ * startup.addEventListener("startup-complete", showMainScreen);
+ * startup.ready();
+ */
 export class BrahminStartup extends HTMLElement {
+  /** Live status line. */
   #status;
+  /** Continue button, hidden until startup is ready. */
   #button;
+  /** Creation time in milliseconds, for the minimum display time. */
   #started = performance.now();
+  /** Whether startup has finished and skipping is allowed. */
   #ready = false;
+  /** The pending transition step, if any. */
   #timer;
+  /** Whether the fade has started. */
   #leaving = false;
 
+  /** Builds the shadow DOM and wires up skipping by click, Escape, or Space. */
   constructor() {
     super();
     const root = this.attachShadow({ mode: "open" });
@@ -85,14 +123,26 @@ export class BrahminStartup extends HTMLElement {
     });
   }
 
+  /** Cancels the pending transition when the element is removed. */
   disconnectedCallback() {
     clearTimeout(this.#timer);
   }
 
+  /**
+   * Sets the text shown under the Brahmin.
+   *
+   * @param {string} value
+   */
   set status(value) {
     this.#status.textContent = value;
   }
 
+  /**
+   * Starts the transition to the main screen. Later calls do nothing.
+   *
+   * The heads keep moving until the screen has been up for 800 ms, so a fast start does not flash.
+   * They then face the user for 500 ms before the fade.
+   */
   ready() {
     if (this.#ready) return;
     this.#ready = true;
@@ -104,6 +154,7 @@ export class BrahminStartup extends HTMLElement {
     }, Math.max(0, 800 - (performance.now() - this.#started)));
   }
 
+  /** Fades out and reports completion. Does nothing before `ready()` or once the fade has started. */
   #finish() {
     if (!this.#ready || this.#leaving) return;
     this.#leaving = true;

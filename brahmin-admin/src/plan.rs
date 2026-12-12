@@ -1,3 +1,8 @@
+//! Public manifest generation and local checks.
+//!
+//! Everything here works from local files and an already downloaded manifest, so it never touches
+//! the network. [`crate::publish`] uses it to work out what a publish must write.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -16,6 +21,11 @@ use brahmin_core::{
 
 use crate::extra;
 
+/// Prints what publishing would change compared with `previous`.
+///
+/// # Errors
+///
+/// Fails when a local file is missing or changed, or the resulting manifest is invalid.
 pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>) -> Result<()> {
     let root = mods_root
         .canonicalize()
@@ -82,6 +92,8 @@ pub fn show(catalog: &AdminCatalog, mods_root: &Path, previous: Option<Manifest>
 }
 
 /// Published mod files keyed by mod ID and install filename.
+///
+/// Both keys together are unique because validation rejects repeated filenames.
 pub fn published_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestFile> {
     manifest
         .mods
@@ -96,6 +108,8 @@ pub fn published_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestF
 }
 
 /// Published app files keyed by app ID and filename.
+///
+/// Both keys together identify one build.
 pub fn published_app_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &ManifestFile> {
     manifest
         .apps
@@ -109,8 +123,10 @@ pub fn published_app_files(manifest: &Manifest) -> BTreeMap<(&str, &str), &Manif
         .collect()
 }
 
-/// New and changed files get a path named by their SHA-256, so an upload never
-/// overwrites a file that the live catalog references.
+/// Returns the share path for a new or changed mod file.
+///
+/// The path is named by the file's SHA-256, so an upload never overwrites a file that the live
+/// catalog references.
 pub fn remote_path(sha256: &str, filename: &str) -> String {
     format!("mods/{}/{filename}", sha256.to_ascii_lowercase())
 }
@@ -122,6 +138,10 @@ pub fn app_remote_path(sha256: &str, filename: &str) -> String {
 
 /// Builds the published `apps` from the catalog's shared apps. A catalog without apps keeps the previously
 /// published ones, so publishing mods never drops apps an earlier publisher version published.
+///
+/// # Errors
+///
+/// Fails when a shared app has no version or no build.
 fn prepare_apps(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Vec<App>> {
     if catalog.apps.is_empty() {
         return Ok(previous
@@ -174,6 +194,10 @@ fn prepare_apps(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<V
 }
 
 /// The local build behind a published app file.
+///
+/// # Errors
+///
+/// Fails when the catalog has no such build.
 pub fn app_source<'a>(catalog: &'a AdminCatalog, id: &str, filename: &str) -> Result<&'a Path> {
     catalog
         .apps
@@ -183,6 +207,11 @@ pub fn app_source<'a>(catalog: &'a AdminCatalog, id: &str, filename: &str) -> Re
         .with_context(|| format!("Missing local build for app {id:?}/{filename}"))
 }
 
+/// Returns the library path behind a published mod file.
+///
+/// # Errors
+///
+/// Fails when the catalog has no such file or its source path is unsafe.
 pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -> Result<&'a str> {
     let file = catalog
         .mods
@@ -194,6 +223,13 @@ pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -
     Ok(path)
 }
 
+/// Checks that every local source still has the contents the manifest promises. `root` must be
+/// canonical.
+///
+/// # Errors
+///
+/// Fails when a source is missing, changed, not a regular file, or reached through a link that
+/// leaves the library.
 pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path) -> Result<()> {
     ensure!(root.is_dir(), "local mods root must be a directory");
     for entry in &manifest.mods {
@@ -247,6 +283,13 @@ pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path
 
 /// Builds the public manifest from the catalog selection. Files whose content
 /// is unchanged since `previous` keep their published path.
+///
+/// `last_updated` is left empty for the caller to set.
+///
+/// # Errors
+///
+/// Fails when the catalog, `previous`, or the result is invalid, or a shared mod or app has no
+/// version.
 pub fn prepare(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Manifest> {
     ensure!(
         catalog.schema_version == 1,
@@ -318,6 +361,10 @@ pub fn prepare(catalog: &AdminCatalog, previous: Option<&Manifest>) -> Result<Ma
     Ok(candidate)
 }
 
+/// Builds the public presets from the catalog's mod lists.
+///
+/// The `all` preset always comes first and lists everything, unless a mod list with that ID defines
+/// it. Only mods in `public_ids` are included, so private mods are never named.
 pub fn catalog_presets<'a>(
     catalog: &AdminCatalog,
     public_ids: impl IntoIterator<Item = &'a str>,
@@ -349,6 +396,8 @@ pub fn catalog_presets<'a>(
     presets
 }
 
+/// Keeps earlier presets that have no explicit members and are missing from `presets`. They were
+/// published before presets listed their mods and still work through mod tags.
 pub fn retain_legacy_presets(presets: &mut Vec<Preset>, previous: &[Preset]) {
     for preset in previous {
         if preset.mod_ids.is_none() && !presets.iter().any(|entry| entry.id == preset.id) {
@@ -357,6 +406,12 @@ pub fn retain_legacy_presets(presets: &mut Vec<Preset>, previous: &[Preset]) {
     }
 }
 
+/// Checks that all files in the share can have their own path.
+///
+/// # Errors
+///
+/// Fails when a path is unsafe, repeated, inside another file's path, or the same as the
+/// manifest's.
 pub fn validate_remote_paths(manifest: &Manifest) -> Result<()> {
     let mods = manifest.mods.iter().flat_map(|entry| {
         entry

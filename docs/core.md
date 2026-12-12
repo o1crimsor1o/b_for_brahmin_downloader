@@ -1,6 +1,6 @@
 # Shared Rust core
 
-This page is for people working on the apps. The shared code reads the list of files, checks downloads, and keeps track of what was installed. If you just want to install a pack, use the [player guide](mod-packs.md#install-or-update-a-pack).
+This page is for people working on the apps. Every module and item also has rustdoc. Run `cargo doc --workspace --no-deps --document-private-items --open` to read it. The shared code reads the list of files, checks downloads, and keeps track of what was installed. If you just want to install a pack, use the [player guide](mod-packs.md#install-or-update-a-pack).
 
 ## Published manifest
 
@@ -58,7 +58,22 @@ Keep `admin_catalog.json` private because it includes unshared entries.
 publisher upload and move operations. The probe exercises `PublicLinkBackend`
 for public reads. A download caller can supply a per-write rate limiter and
 wrap its destination in `HashingWriter` for integrity checking. The
-authenticated CLI implementation belongs to the publisher milestone.
+authenticated implementation is `CliBackend` in `brahmin-admin/src/drive.rs`,
+which runs the `proton-drive` CLI.
+
+## Mod packs
+
+`pack` defines the curated pack: `PackManifest`, its files, and the archive
+lists for the game's INI. `PackManifest::validate` checks paths and hashes
+before anything is installed, and `select` returns the manifest for the chosen
+optional mods. `release` defines the signed `current.json` record. It holds the
+pack ID, a publication number that only goes up, and the path and hash of the
+manifest. Verify the signature before using any field. `size` formats byte
+counts for both apps.
+
+A rollback gets a higher publication number and points to an older version.
+Installers can therefore refuse every record with a lower number than they have
+already seen.
 
 ## Local downloader state
 
@@ -93,6 +108,7 @@ the caller.
 
 ## Startup assets
 
+These are for the planned Tauri apps. The current native apps do not load them.
 The shared WebView component and B for Brahmin theme palettes are in
 `brahmin-core/assets` and embedded in `startup::COMPONENT_JS` and
 `startup::THEMES_CSS`. The assets are self-contained.

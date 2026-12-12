@@ -1,25 +1,39 @@
 //! Shared native status bars and About content for the publisher and downloader.
+//!
+//! Everything here needs the `gui` feature. Both apps call these helpers so that their windows stay
+//! consistent. The look itself is described in `docs/core.md`.
 
 use std::time::Instant;
 
 use crate::palette;
 
+/// Width of one sprite frame in pixels.
 const WIDTH: usize = 64;
+/// Height of one sprite frame in pixels.
 const HEIGHT: usize = 32;
+/// Frames in the walk cycle.
 const FRAMES: usize = 8;
+/// Size of one RGBA frame.
 const FRAME_BYTES: usize = WIDTH * HEIGHT * 4;
 // Walking sprite reused from the MIT-licensed B-for-Brahmin mod manager.
+/// Eight frames stacked vertically, as unmultiplied RGBA facing right.
 const WALK: &[u8; FRAMES * FRAME_BYTES] = include_bytes!("../assets/brahmin-walk.rgba");
+/// Source repository linked from About.
 const REPOSITORY: &str = "https://github.com/o1crimsor1o/b_for_brahmin_downloader";
+/// Mod manager repository linked from About.
 const FAMILY: &str = "https://github.com/o1crimsor1o/b_for_brahmin";
 
+/// Animation state for the walking Brahmins.
 pub struct Herd {
+    /// Start of the animation, so motion follows time rather than frame rate.
     started: Instant,
+    /// Sprite sheet, uploaded the first time it is drawn.
     #[cfg(feature = "gui")]
     texture: Option<egui::TextureHandle>,
 }
 
 impl Herd {
+    /// Starts the animation now.
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
@@ -28,6 +42,8 @@ impl Herd {
         }
     }
 
+    /// Returns each walker's sprite frame, track position from 0 to 1, and whether it faces left.
+    /// `offsets` spaces the walkers along a two-unit round trip.
     fn steps<const N: usize>(&self, offsets: [f64; N]) -> [(usize, f32, bool); N] {
         let seconds = self.started.elapsed().as_secs_f64();
         offsets.map(|offset| {
@@ -45,6 +61,7 @@ impl Default for Herd {
     }
 }
 
+/// Describes this build in one line. `interface` names how it runs, such as `Desktop`.
 pub fn build(interface: &str) -> String {
     format!(
         "Version {} · {interface} · {} / {}",
@@ -54,6 +71,7 @@ pub fn build(interface: &str) -> String {
     )
 }
 
+/// Returns the labeled build details captured by `build.rs`.
 fn build_details() -> [(&'static str, &'static str); 5] {
     [
         ("Build target", env!("BRAHMIN_BUILD_TARGET")),
@@ -73,6 +91,8 @@ fn build_details() -> [(&'static str, &'static str); 5] {
     ]
 }
 
+/// Returns this process's resident memory for display, or `None` when the platform does not report
+/// it.
 pub fn memory() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -113,6 +133,7 @@ pub fn memory() -> Option<String> {
     }
 }
 
+/// Converts a palette color for egui.
 #[cfg(feature = "gui")]
 pub fn color32((r, g, b): palette::Rgb) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
@@ -241,6 +262,7 @@ pub fn gui_heading(ui: &mut egui::Ui, title: impl AsRef<str>) {
     );
 }
 
+/// Draws the bottom status bar: two walking Brahmins above the status text.
 #[cfg(feature = "gui")]
 pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
     egui::Panel::bottom("brahmin_status")
@@ -251,11 +273,13 @@ pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
         });
 }
 
+/// Draws the downloader's larger herd of three walking Brahmins.
 #[cfg(feature = "gui")]
 pub fn gui_downloader_herd(ui: &mut egui::Ui, herd: &mut Herd) {
     gui_walk(ui, herd, 32.0, [0.0, 0.68, 1.36]);
 }
 
+/// Draws walking Brahmins across the available width and keeps the animation repainting.
 #[cfg(feature = "gui")]
 fn gui_walk<const N: usize>(ui: &mut egui::Ui, herd: &mut Herd, height: f32, offsets: [f64; N]) {
     use egui::{Color32, Pos2, Rect, Vec2};
@@ -288,6 +312,7 @@ fn gui_walk<const N: usize>(ui: &mut egui::Ui, herd: &mut Herd, height: f32, off
     }
 }
 
+/// Draws the About view. `details` adds the app's own rows below the build details.
 #[cfg(feature = "gui")]
 pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
     egui::ScrollArea::vertical().show(ui, |ui| {

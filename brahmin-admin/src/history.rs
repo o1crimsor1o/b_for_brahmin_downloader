@@ -1,3 +1,8 @@
+//! Saved copies of earlier public catalogs.
+//!
+//! Each publish first saves the outgoing public catalog to the private archive. A rollback
+//! republishes one of these copies.
+
 use std::{fs, io::Read};
 
 use anyhow::{Context, Result, ensure};
@@ -8,11 +13,16 @@ use brahmin_core::{
 
 use crate::{backup, drive::CliBackend, plan, store};
 
+/// Start of every saved catalog's file name.
 const PREFIX: &str = "fallout76_mods_versions-";
+/// End of every saved catalog's file name.
 const SUFFIX: &str = ".json";
+/// Largest saved catalog that is read, in bytes.
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The private archive folder that holds catalog backups and saved public catalogs.
+///
+/// Reads `BRAHMIN_PRIVATE_DIR` and falls back to [`backup::DEFAULT_PRIVATE_DIR`].
 pub fn private_dir() -> String {
     std::env::var("BRAHMIN_PRIVATE_DIR")
         .ok()
@@ -22,6 +32,10 @@ pub fn private_dir() -> String {
 }
 
 /// Names a saved catalog after its `last_updated` stamp so names sort by age.
+///
+/// # Errors
+///
+/// Fails when the timestamp is blank or longer than 64 characters.
 pub fn file_name(last_updated: &str) -> Result<String> {
     let stamp: String = last_updated
         .trim()
@@ -35,6 +49,7 @@ pub fn file_name(last_updated: &str) -> Result<String> {
     Ok(format!("{PREFIX}{stamp}{SUFFIX}"))
 }
 
+/// Returns whether a file name is one that [`file_name`] could have made.
 pub fn is_saved_catalog(name: &str) -> bool {
     name.len() > PREFIX.len() + SUFFIX.len()
         && name.starts_with(PREFIX)
@@ -44,6 +59,12 @@ pub fn is_saved_catalog(name: &str) -> bool {
 }
 
 /// Saves the outgoing public catalog privately so it can be restored later.
+///
+/// Returns the saved file's name.
+///
+/// # Errors
+///
+/// Fails when the archive is inside the public share or has shared access, or the upload fails.
 pub async fn save(private: &str, shared: &str, last_updated: &str, bytes: &[u8]) -> Result<String> {
     let name = file_name(last_updated)?;
     backup::ensure_outside_share(shared, private, &name)?;
@@ -59,6 +80,10 @@ pub async fn save(private: &str, shared: &str, last_updated: &str, bytes: &[u8])
 }
 
 /// Lists saved catalogs, newest first.
+///
+/// # Errors
+///
+/// Fails when the archive cannot be listed.
 pub async fn list(private: &str) -> Result<Vec<String>> {
     let mut names: Vec<_> = CliBackend::list_private_files(private)
         .await
@@ -70,6 +95,12 @@ pub async fn list(private: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Downloads and checks a saved catalog.
+///
+/// # Errors
+///
+/// Fails when the name is not a saved catalog, the download fails, or the catalog is too large or
+/// invalid.
 pub async fn load(private: &str, name: &str) -> Result<Manifest> {
     ensure!(
         is_saved_catalog(name),
@@ -103,6 +134,7 @@ pub async fn load(private: &str, name: &str) -> Result<Manifest> {
 mod tests {
     use super::*;
 
+    /// Names sort by age and can be told apart from other files in the archive.
     #[test]
     fn names_saved_catalogs_by_timestamp() -> Result<()> {
         let name = file_name("2026-12-01T19:52:00Z")?;

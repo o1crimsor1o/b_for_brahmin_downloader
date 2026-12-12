@@ -13,9 +13,15 @@ use brahmin_core::{
 };
 use tempfile::NamedTempFile;
 
+/// Largest saved catalog that is read, in bytes. Matches the download limit.
 const CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The saved catalog for `link`, or `None` when there isn't a readable one.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, is too large, or is not a valid catalog. A missing file is
+/// not an error.
 pub fn load(link: &str) -> Result<Option<Manifest>> {
     match downloader_cache_directory() {
         Some(directory) => load_in(&directory, link),
@@ -24,17 +30,31 @@ pub fn load(link: &str) -> Result<Option<Manifest>> {
 }
 
 /// Saves `catalog` as the last one loaded from `link`.
+///
+/// # Errors
+///
+/// Fails when there is no cache folder or the file cannot be written.
 pub fn save(link: &str, catalog: &Manifest) -> Result<()> {
     let directory =
         downloader_cache_directory().context("the cache folder could not be determined")?;
     save_in(&directory, link, catalog)
 }
 
+/// Returns the cache file for a link.
+///
+/// # Errors
+///
+/// Fails when hashing fails.
 fn path(directory: &Path, link: &str) -> Result<PathBuf> {
     let (sha256, _) = hash_reader(link.as_bytes())?;
     Ok(directory.join(format!("catalog-{}.json", &sha256[..32])))
 }
 
+/// Loads a link's catalog from a given folder.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`load`].
 fn load_in(directory: &Path, link: &str) -> Result<Option<Manifest>> {
     let path = path(directory, link)?;
     let file = match File::open(&path) {
@@ -57,6 +77,11 @@ fn load_in(directory: &Path, link: &str) -> Result<Option<Manifest>> {
     Ok(Some(catalog))
 }
 
+/// Saves a link's catalog in a given folder, creating the folder if needed.
+///
+/// # Errors
+///
+/// Fails when the folder or file cannot be written.
 fn save_in(directory: &Path, link: &str, catalog: &Manifest) -> Result<()> {
     fs::create_dir_all(directory).with_context(|| format!("creating {directory:?}"))?;
     let path = path(directory, link)?;
@@ -73,6 +98,7 @@ fn save_in(directory: &Path, link: &str, catalog: &Manifest) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Each link has its own file, and no file name reveals the link.
     #[test]
     fn keeps_one_catalog_per_link_without_storing_the_link() -> Result<()> {
         let folder = tempfile::tempdir()?;
