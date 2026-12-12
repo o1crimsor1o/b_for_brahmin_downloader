@@ -41,7 +41,7 @@ impl ShareAccess {
         if access.link.is_empty() {
             // This link ships in every build, so anyone with the app or the source can read that
             // catalog.
-            access.link = "https://drive.proton.me/urls/EXAMPLE#EXAMPLE".into();
+            access.link = "https://drive.proton.me/urls/XXN36H14M8#nolEn1CTJmhN".into();
         }
         access
     }
