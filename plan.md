@@ -353,6 +353,8 @@ This file lives at the root of the shared Proton Drive folder alongside the uplo
 
 * **Strongly Recommended Field:** `mods[].files[].kind` (`"archive" | "config" | "other"`), used by `brahmin-admin` to default `update_policy` (`"config"` -> `"install_if_missing"`, `"archive"`/`"other"` -> `"overwrite"`).
 
+* **`mods[].nsfw`:** Manager 0.40.3 and later always writes `true` or `false`. A missing value counts as unknown, and the publisher warns because the public catalog cannot express that.
+
 * **Optional Fields (Omit or `null` when unknown):** `source_app`, `source_app_version`, `exported_at`, `profile_name`, `mods[].version`, `mods[].load_order`, `mods[].ini_list`, `mods[].nexusmods_url`, `mods[].nsfw`, `mods[].tags`, `mods[].requires`. Exporters must use `null` rather than empty strings for unknown metadata so `brahmin-admin` preserves manually entered overrides.
 
 * **No Pre-Hashing Required in Export:** B-for-Brahmin does not need to compute SHA-256 hashes or `size_bytes`; `brahmin-admin` hashes and sizes the files on disk from `mods_root_dir` during import.
@@ -577,9 +579,9 @@ Provide an **"Import from B-for-Brahmin JSON"** action (file picker, drag-and-dr
 
    * Match incoming mods against existing entries in `admin_catalog.json` by stable `id`. If an incoming `id` is new but its `files[].relative_path` matches an existing manually-created catalog entry, surface a match suggestion so the maintainer can link them instead of duplicating.
 
-   * **Preserve Manual Overrides:** Never overwrite existing non-empty fields in `admin_catalog.json` (`nexus_url`, `version`, `nsfw`, custom preset tags, or per-file `update_policy`) when the incoming export field is `null` or omitted.
+   * **Preserve Manual Overrides:** Never overwrite existing non-empty fields in `admin_catalog.json` (`nexus_url`, `version`, `nsfw`, custom preset tags, or per-file `update_policy`) when the incoming export field is `null` or omitted. An incoming `nsfw: false` does not clear an existing `nsfw: true`; only the maintainer can, in Edit mod.
 
-   * **Preserve Visibility State:** Existing mods keep their current `shared: true/false` state on re-import. Newly imported mods default to `shared: true` (for `enabled: true`) or `shared: false` (for `enabled: false`), editable in the import preview before applying.
+   * **Preserve Visibility State:** Existing mods keep their current `shared: true/false` state on re-import. Newly imported mods default to `shared: true` (for `enabled: true`) and disabled ones are skipped without reading their files. Choose files to share after applying to change this.
 
    * **Auto-Policy Mapping:** For newly added files, map `kind == "config"` -> `"update_policy": "install_if_missing"`, and `kind == "archive"` / `"other"` (or omitted) -> `"update_policy": "overwrite"` (falling back to extension heuristics `.json`/`.ini` -> `install_if_missing` when `kind` is omitted).
 

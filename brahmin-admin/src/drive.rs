@@ -8,12 +8,17 @@
 //! Such a path is called pinned here.
 
 use std::{
-    collections::BTreeMap, io::Write, path::Path, process::Stdio, sync::Mutex, time::Duration,
+    collections::BTreeMap,
+    io::Write,
+    path::Path,
+    process::Stdio,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::backend::{
-    ConflictStrategy, ProtonBackend, PublicLinkBackend, RateLimiter, RemoteEntry,
+    ConflictStrategy, ProtonBackend, PublicLinkBackend, RateLimiter, RemoteEntry, RemoteNode,
 };
 use serde::Deserialize;
 use tokio::process::Command;
@@ -84,6 +89,34 @@ fn pinned_path(path: &str, uid: &str) -> Result<String> {
     Ok(format!("{parent}/{uid}"))
 }
 
+/// Returns the node ID of the folder called `name`, or `None` when nothing has that name.
+///
+/// # Errors
+///
+/// Fails when names differ only by letter case, or the name belongs to a file.
+fn find_folder(children: &[DriveNode], name: &str) -> Result<Option<String>> {
+    let mut matching = children.iter().filter(|child| {
+        child.name.ok
+            && child
+                .name
+                .value
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case(name))
+    });
+    let Some(child) = matching.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        matching.next().is_none() && child.name.value.as_deref() == Some(name),
+        "ambiguous public folder {name:?}"
+    );
+    ensure!(
+        child.kind == "folder",
+        "public path component {name:?} is not a folder"
+    );
+    Ok(Some(child.uid.clone()))
+}
+
 /// Writes through the CLI and reads through the Viewer link.
 ///
 /// Call [`Self::verify_publish_destination`] before uploading to the public share. It pins the
@@ -97,6 +130,9 @@ pub struct CliBackend {
     payload_directory_id: tokio::sync::OnceCell<(String, String)>,
     /// Pinned paths of share folders already resolved, keyed by their readable path.
     publish_directories: Mutex<BTreeMap<String, String>>,
+    /// Contents of share folders already listed, keyed by pinned path. `mods` holds a folder for
+    /// every published file, so listing it again for each upload would dominate a large publish.
+    folder_children: Mutex<BTreeMap<String, Vec<DriveNode>>>,
 }
 
 impl CliBackend {
@@ -107,6 +143,7 @@ impl CliBackend {
             payload_directory_id: tokio::sync::OnceCell::new(),
             publication: None,
             publish_directories: Mutex::new(BTreeMap::new()),
+            folder_children: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -142,6 +179,10 @@ impl CliBackend {
         self.publication = Some(verified.clone());
         self.payload_directory_id.take();
         self.publish_directories
+            .get_mut()
+            .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
+            .clear();
+        self.folder_children
             .get_mut()
             .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
             .clear();
@@ -226,6 +267,17 @@ impl CliBackend {
             .collect())
     }
 
+    /// Locks the cache of folder contents.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another thread panicked while holding it.
+    fn children(&self) -> Result<MutexGuard<'_, BTreeMap<String, Vec<DriveNode>>>> {
+        self.folder_children
+            .lock()
+            .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))
+    }
+
     /// Returns the pinned path of an upload folder inside the verified share, creating missing
     /// folders.
     ///
@@ -272,36 +324,36 @@ impl CliBackend {
                 pinned = cached;
                 continue;
             }
-            let children: Vec<DriveNode> =
-                serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
-                    .context("reading public Drive folder entries")?;
-            let mut matching = children.iter().filter(|child| {
-                child.name.ok
-                    && child
-                        .name
-                        .value
-                        .as_deref()
-                        .is_some_and(|value| value.eq_ignore_ascii_case(component))
-            });
-            let created;
-            let child = if let Some(child) = matching.next() {
-                ensure!(
-                    matching.next().is_none() && child.name.value.as_deref() == Some(component),
-                    "ambiguous public folder {component:?}"
-                );
-                child
+            if !self.children()?.contains_key(&pinned) {
+                let listed =
+                    serde_json::from_value(Self::filesystem("list", &[pinned.as_ref()]).await?)
+                        .context("reading public Drive folder entries")?;
+                self.children()?.insert(pinned.clone(), listed);
+            }
+            let existing = self
+                .children()?
+                .get(&pinned)
+                .map(|children| find_folder(children, component))
+                .transpose()?
+                .flatten();
+            pinned = if let Some(uid) = existing {
+                pinned_path(&format!("{pinned}/{component}"), &uid)?
             } else {
                 Self::filesystem("create-folder", &[pinned.as_ref(), component.as_ref()])
                     .await
                     .with_context(|| format!("creating public folder {component:?}"))?;
-                created = Self::node_info(&format!("{pinned}/{component}")).await?;
-                &created
+                let created = Self::node_info(&format!("{pinned}/{component}")).await?;
+                ensure!(
+                    created.kind == "folder",
+                    "public path component {component:?} is not a folder"
+                );
+                let path = pinned_path(&format!("{pinned}/{component}"), &created.uid)?;
+                let mut folders = self.children()?;
+                folders.entry(pinned).or_default().push(created);
+                // A folder made just now is empty, so it never needs listing.
+                folders.insert(path.clone(), Vec::new());
+                path
             };
-            ensure!(
-                child.kind == "folder",
-                "public path component {component:?} is not a folder"
-            );
-            pinned = pinned_path(&format!("{pinned}/{component}"), &child.uid)?;
             self.publish_directories
                 .lock()
                 .map_err(|_| anyhow::anyhow!("publisher directory cache is unavailable"))?
@@ -396,25 +448,35 @@ impl CliBackend {
             .context("reading Proton Drive node metadata")
     }
 
-    /// Uploads a pack payload into the verified share and returns its node ID.
+    /// Uploads a file into the verified share and returns its node IDs.
     ///
     /// # Errors
     ///
     /// Fails when the destination is outside the share, the upload fails, or the uploaded file
     /// cannot be found.
-    pub async fn upload_pack_payload(&self, local: &Path, directory: &str) -> Result<String> {
+    pub async fn upload_public_file(&self, local: &Path, directory: &str) -> Result<RemoteNode> {
+        ensure!(
+            self.publication.is_some(),
+            "verify the share before uploading"
+        );
         let directory = self.destination_for_upload(directory).await?;
         Self::upload_to_directory(local, &directory).await?;
         let name = local
             .file_name()
             .and_then(|name| name.to_str())
-            .context("invalid payload name")?;
+            .context("invalid upload name")?;
         let node = Self::node_info(&format!("{directory}/{name}")).await?;
         ensure!(
             node.kind == "file" && node.name.ok && node.name.value.as_deref() == Some(name),
-            "the uploaded payload did not resolve to the expected file"
+            "the uploaded file did not resolve to the expected name"
         );
-        Ok(node.uid)
+        let (_, parent_uid) = directory
+            .rsplit_once('/')
+            .context("expected a pinned upload folder")?;
+        Ok(RemoteNode {
+            uid: node.uid,
+            parent_uid: parent_uid.to_owned(),
+        })
     }
 
     /// Uploads a file into a remote folder under its local name, replacing a file of that name.
@@ -528,6 +590,31 @@ impl ProtonBackend for CliBackend {
             .await
     }
 
+    async fn download_node(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        node: &RemoteNode,
+        writer: &mut dyn Write,
+    ) -> Result<()> {
+        let name = relative_path.rsplit('/').next().unwrap_or(relative_path);
+        self.public
+            .download_file_by_id(share_url, &node.uid, &node.parent_uid, name, writer)
+            .await
+    }
+
+    async fn upload_file_node(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        conflict_strategy: ConflictStrategy,
+    ) -> Result<Option<RemoteNode>> {
+        let ConflictStrategy::Replace = conflict_strategy;
+        self.upload_public_file(local_path, remote_path)
+            .await
+            .map(Some)
+    }
+
     async fn upload_file(
         &self,
         local_path: &Path,
@@ -559,5 +646,30 @@ mod tests {
             .await
             .expect_err("a leading dash must be rejected before running the CLI");
         assert!(error.to_string().contains("cannot start with '-'"));
+    }
+
+    /// A folder is reused only when its exact name is unique, and a file is never used as one.
+    #[test]
+    fn finds_only_unambiguous_folders() -> Result<()> {
+        let node = |name: &str, kind: &str| DriveNode {
+            uid: format!("volume~{name}"),
+            kind: kind.into(),
+            name: NodeName {
+                ok: true,
+                value: Some(name.into()),
+            },
+            direct_role: "admin".into(),
+            is_shared: false,
+            is_shared_by_url: None,
+        };
+        let children = [node("mods", "folder"), node("notes", "file")];
+        assert_eq!(
+            find_folder(&children, "mods")?.as_deref(),
+            Some("volume~mods")
+        );
+        assert_eq!(find_folder(&children, "apps")?, None);
+        assert!(find_folder(&children, "Mods").is_err());
+        assert!(find_folder(&children, "notes").is_err());
+        Ok(())
     }
 }

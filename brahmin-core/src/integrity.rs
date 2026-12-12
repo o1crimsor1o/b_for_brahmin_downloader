@@ -3,13 +3,40 @@
 //! Files can be many gigabytes, so nothing here buffers a whole file. Digests are returned as
 //! lowercase hexadecimal. Verify a download with these before it replaces anything.
 
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 
 use sha2::{Digest, Sha256};
+
+/// Bytes read at a time. The 8 KiB of [`io::copy`] costs a noticeable share of the hashing time in
+/// system calls.
+const BUFFER_SIZE: usize = 256 * 1024;
 
 /// Returns whether `value` is 64 hexadecimal digits, in either letter case.
 pub fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Copies everything from `reader` to `writer` in large blocks and returns the byte count.
+///
+/// Use this instead of [`io::copy`] for mod files.
+///
+/// # Errors
+///
+/// Returns any error from reading or writing, except an interrupted read, which is retried.
+pub fn copy(mut reader: impl Read, mut writer: impl Write) -> io::Result<u64> {
+    let mut buffer = vec![0; BUFFER_SIZE];
+    let mut total = 0;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(total),
+            Ok(size) => {
+                writer.write_all(&buffer[..size])?;
+                total += size as u64;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Returns the SHA-256 and exact byte count from one streaming pass.
@@ -17,9 +44,9 @@ pub fn is_sha256(value: &str) -> bool {
 /// # Errors
 ///
 /// Returns any error from reading `reader`.
-pub fn hash_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
+pub fn hash_reader(reader: impl Read) -> io::Result<(String, u64)> {
     let mut writer = HashingWriter::new(io::sink());
-    let size = io::copy(&mut reader, &mut writer)?;
+    let size = copy(reader, &mut writer)?;
     Ok((writer.finish(), size))
 }
 

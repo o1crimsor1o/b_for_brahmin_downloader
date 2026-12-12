@@ -18,6 +18,7 @@ use brahmin_core::{
     catalog::{AdminCatalog, ExtraFile},
     integrity::{hash_reader, is_sha256},
     manifest::{is_relative_path, validate_destinations},
+    parallel,
 };
 
 use crate::store;
@@ -104,8 +105,9 @@ pub fn apply_selection(
     if !selected.is_empty() {
         let root = root.canonicalize().context("opening the mods directory")?;
         let private_catalog = catalog_path.canonicalize().ok();
-        for name in selected {
-            let (source, mut file) = scan(&root, name)?;
+        let names: Vec<_> = selected.iter().collect();
+        let scans = parallel::try_map(&names, |name| scan(&root, name))?;
+        for (name, (source, mut file)) in names.into_iter().zip(scans) {
             ensure!(
                 private_catalog.as_ref() != Some(&source),
                 "the private admin catalog cannot be shared"
@@ -182,24 +184,21 @@ pub fn prepare(catalog: &AdminCatalog, mods_root: &Path) -> Result<Vec<Upload>> 
     let root = mods_root
         .canonicalize()
         .context("opening the mods directory")?;
-    catalog
-        .extra_files
-        .iter()
-        .map(|(name, expected)| {
-            let (source, actual) = scan(&root, &source_name(name, expected))?;
-            ensure!(
-                actual.sha256.eq_ignore_ascii_case(&expected.sha256)
-                    && actual.size_bytes == expected.size_bytes,
-                "extra file {name:?} changed since selection; review and save it again"
-            );
-            Ok(Upload {
-                source,
-                remote_path: format!("extra/{name}"),
-                sha256: actual.sha256,
-                size_bytes: actual.size_bytes,
-            })
+    let entries: Vec<_> = catalog.extra_files.iter().collect();
+    parallel::try_map(&entries, |(name, expected)| {
+        let (source, actual) = scan(&root, &source_name(name, expected))?;
+        ensure!(
+            actual.sha256.eq_ignore_ascii_case(&expected.sha256)
+                && actual.size_bytes == expected.size_bytes,
+            "extra file {name:?} changed since selection; review and save it again"
+        );
+        Ok(Upload {
+            source,
+            remote_path: format!("extra/{name}"),
+            sha256: actual.sha256,
+            size_bytes: actual.size_bytes,
         })
-        .collect()
+    })
 }
 
 /// Hashes one file. `root` must be canonical. Returns its canonical path and an entry without a

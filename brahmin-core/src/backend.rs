@@ -26,8 +26,19 @@ pub struct RemoteEntry {
     pub path: String,
     /// Proton node ID in `<volume>~<link>` form.
     pub uid: String,
+    /// Node ID of the folder that holds the file.
+    pub parent_uid: String,
     /// Decrypted size the uploader claimed, when present. It is not verified.
     pub plaintext_size: Option<u64>,
+}
+
+/// Node IDs that open a file without looking up its path.
+#[derive(Clone, Debug)]
+pub struct RemoteNode {
+    /// Node ID of the file.
+    pub uid: String,
+    /// Node ID of the folder that holds it.
+    pub parent_uid: String,
 }
 
 /// A path that does not exist in the share.
@@ -105,6 +116,42 @@ pub trait ProtonBackend {
     ) -> Result<()> {
         self.download_file_stream(share_url, relative_path, writer, None)
             .await
+    }
+
+    /// Decrypts a file whose node IDs are known from a listing or an upload.
+    ///
+    /// The default ignores the IDs and looks the file up by path. Backends that can open a node
+    /// directly should override it, because each path lookup lists every parent folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::download_file_stream`].
+    async fn download_node(
+        &self,
+        share_url: &str,
+        relative_path: &str,
+        _node: &RemoteNode,
+        writer: &mut dyn Write,
+    ) -> Result<()> {
+        self.download_file_stream(share_url, relative_path, writer, None)
+            .await
+    }
+
+    /// Like [`Self::upload_file`], and returns the uploaded file's node IDs for
+    /// [`Self::download_node`]. The default returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::upload_file`].
+    async fn upload_file_node(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        conflict_strategy: ConflictStrategy,
+    ) -> Result<Option<RemoteNode>> {
+        self.upload_file(local_path, remote_path, conflict_strategy)
+            .await?;
+        Ok(None)
     }
 
     /// Uploads a local file to an authenticated remote path.
@@ -382,6 +429,11 @@ impl ProtonBackend for PublicLinkBackend {
             .map(|(path, node)| RemoteEntry {
                 path,
                 uid: node.uid.to_string(),
+                parent_uid: node
+                    .parent_uid
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
                 plaintext_size: match node.kind {
                     NodeKind::File { claimed_size, .. } => {
                         claimed_size.and_then(|size| u64::try_from(size).ok())

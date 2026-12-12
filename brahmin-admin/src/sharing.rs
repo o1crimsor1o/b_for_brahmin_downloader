@@ -10,7 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
 };
 
 use anyhow::{Context, Result};
@@ -65,7 +65,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Import a saved profile",
-        "In Manager, export the saved profile for Publisher. In Publisher, open Advanced → Legacy Mod Catalog, choose Import saved profile, enter the path to the JSON file Manager saved, and choose Preview import. Check the preset order and resolve any missing files or matches. Save profile to catalog updates the private catalog. Preview catalog update leads to publishing the public one.",
+        "In Manager, export the saved profile for Publisher. In Publisher, open Advanced → Legacy Mod Catalog, choose Import saved profile, enter the path to the JSON file Manager saved, and choose Preview import. Disabled mods that are new to the catalog are skipped. Check the preset order, resolve any missing files or matches, and check the list of mods without an NSFW setting. Edit mod changes that setting. Save profile to catalog updates the private catalog. Preview catalog update leads to publishing the public one.",
     ),
     (
         "Manage downloader presets",
@@ -139,7 +139,12 @@ struct Sharing {
     setup_results: Option<[String; 3]>,
     /// Name and result channel of the running task.
     task: Option<(&'static str, mpsc::Receiver<Result<TaskOutput>>)>,
+    /// Latest progress message of the running task that has not been shown yet.
+    progress: Arc<Mutex<Option<String>>>,
 }
+
+/// Name of the task that saves a picker. Its errors belong in the picker, which stays open.
+const SAVE_PICKER: &str = "Save mod or upload selection";
 
 /// A shared catalog screen.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +169,8 @@ enum TaskOutput {
     Status(String),
     /// Nexus Mods results for the mod editor.
     NexusSearch(nexus_search::Outcome),
+    /// A profile import to approve.
+    ProfilePreview(Box<profile_import::Proposal>),
     /// A plan to approve.
     PublishPreview(Box<publish::PublishPlan>),
     /// File names of the saved catalogs.
@@ -174,6 +181,8 @@ enum TaskOutput {
     Remote(remote::Inventory),
     /// How many files moved to Trash, and the inventory reloaded afterwards.
     Trashed(usize, Result<remote::Inventory>),
+    /// The private catalog after the open picker was saved.
+    Saved(AdminCatalog),
     /// Results of the setup checks.
     Setup([setup::Check; 3]),
 }
@@ -234,6 +243,8 @@ struct Picker {
     version: String,
     /// Contents of the Nexus Mods URL field.
     nexus_url: String,
+    /// Whether the NSFW box is checked.
+    nsfw: bool,
     /// Search results. The result list replaces the editor while there are any.
     nexus_hits: Vec<nexus_search::Hit>,
     /// Text in the status bar while the picker is open.
@@ -425,6 +436,7 @@ impl Sharing {
             status: String::new(),
             setup_results: None,
             task: None,
+            progress: Arc::default(),
         })
     }
 
@@ -441,6 +453,7 @@ impl Sharing {
         let mut name = String::new();
         let mut version = "1.0.0".to_owned();
         let mut nexus_url = String::new();
+        let mut nsfw = false;
         let mut attachments = Vec::new();
         match &mode {
             PickerMode::Upload => {
@@ -460,6 +473,7 @@ impl Sharing {
                 name.clone_from(&entry.name);
                 version = entry.version.clone().unwrap_or_default();
                 nexus_url = entry.nexus_url.clone().unwrap_or_default();
+                nsfw = entry.nsfw.unwrap_or(false);
                 let upload = self.picker.as_ref().and_then(|picker| picker.mods.get(id));
                 for (path, file) in &entry.files {
                     attachments.push(path.clone());
@@ -508,6 +522,7 @@ impl Sharing {
             name,
             version,
             nexus_url,
+            nsfw,
             nexus_hits: Vec::new(),
             status,
         };
@@ -538,16 +553,20 @@ impl Sharing {
         self.picker = self.upload_picker.take();
     }
 
-    /// Saves the picker's choices to the private catalog. The picker stays open after a failure.
+    /// Saves the picker's choices to the private catalog. Newly chosen files are hashed, so this runs
+    /// as a task. The picker stays open after a failure.
     fn save(&mut self) {
-        let Some(picker) = &mut self.picker else {
+        let Some(picker) = &self.picker else {
             return;
         };
-        let edited_id = match &picker.mode {
-            PickerMode::Edit(id) => Some(id.clone()),
-            _ => None,
-        };
-        let result = if picker.is_mod() {
+        let (catalog, root) = (self.catalog.clone(), self.root.clone());
+        let files = picker.files.clone();
+        let message = "Saving and checking the selected files…";
+        if picker.is_mod() {
+            let edited_id = match &picker.mode {
+                PickerMode::Edit(id) => Some(id.clone()),
+                _ => None,
+            };
             let name = if picker.name.trim().is_empty() && edited_id.is_none() {
                 picker
                     .files
@@ -555,47 +574,70 @@ impl Sharing {
                     .and_then(|path| Path::new(path).file_stem())
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
+                    .to_owned()
             } else {
-                &picker.name
+                picker.name.clone()
             };
-            selection::save_mod(
-                &self.catalog,
-                &self.root,
-                selection::ModEdit {
-                    existing_id: edited_id.as_deref(),
-                    name,
-                    version: &picker.version,
-                    nexus_url: &picker.nexus_url,
-                    files: &picker.files,
-                },
-            )
+            let (version, nexus_url, nsfw) = (
+                picker.version.clone(),
+                picker.nexus_url.clone(),
+                picker.nsfw,
+            );
+            self.start(SAVE_PICKER, message, move || {
+                selection::save_mod(
+                    &catalog,
+                    &root,
+                    selection::ModEdit {
+                        existing_id: edited_id.as_deref(),
+                        name: &name,
+                        version: &version,
+                        nexus_url: &nexus_url,
+                        nsfw,
+                        files: &files,
+                    },
+                )
+                .map(TaskOutput::Saved)
+            });
         } else {
-            selection::save(&self.catalog, &self.root, &picker.mods, &picker.files)
-        };
-        match result {
-            Ok(state) => {
-                self.state = state;
-                self.status = if picker.is_mod() {
-                    "Saved mod".into()
-                } else {
-                    "Saved upload selection".into()
-                };
-                self.cancel_picker();
-                if let Some(id) = edited_id
-                    && let Some(upload) = &mut self.picker
-                {
-                    let mut updated = selection::UploadMod::from(&self.state.mods[&id]);
-                    updated.shared = upload.mods[&id].shared;
-                    upload.mods.insert(id, updated);
-                    upload.rebuild(&self.state);
-                }
-            }
-            Err(error) => {
-                picker.status =
-                    self.errors
-                        .record("Save mod or upload selection", &error, &self.access)
-            }
+            let mods = picker.mods.clone();
+            self.start(SAVE_PICKER, message, move || {
+                selection::save(&catalog, &root, &mods, &files).map(TaskOutput::Saved)
+            });
         }
+        if let Some(picker) = &mut self.picker {
+            picker.status.clone_from(&self.status);
+        }
+    }
+
+    /// Closes the picker after its choices were saved and returns a message. An upload selection
+    /// that the mod editor was opened from shows the edited mod's new files.
+    fn finish_save(&mut self, catalog: AdminCatalog) -> String {
+        self.state = catalog;
+        let Some(picker) = &self.picker else {
+            return "Saved".into();
+        };
+        let edited_id = match &picker.mode {
+            PickerMode::Edit(id) => Some(id.clone()),
+            _ => None,
+        };
+        let status = if picker.is_mod() {
+            "Saved mod"
+        } else {
+            "Saved upload selection"
+        };
+        self.cancel_picker();
+        if let Some(id) = edited_id
+            && let Some(upload) = &mut self.picker
+            && let Some(entry) = self.state.mods.get(&id)
+        {
+            let mut updated = selection::UploadMod::from(entry);
+            if let Some(previous) = upload.mods.get(&id) {
+                updated.shared = previous.shared;
+            }
+            upload.mods.insert(id, updated);
+            upload.rebuild(&self.state);
+        }
+        status.into()
     }
 
     /// Searches for the name in the mod editor.
@@ -724,32 +766,26 @@ impl Sharing {
         self.view = View::ProfileImport;
     }
 
-    /// Reads the chosen profile and shows its preview.
+    /// Reads the chosen profile for its preview. This hashes every enabled mod, so it runs as a task.
     fn preview_profile(&mut self) {
         if self.profile_path.trim().is_empty() {
             self.status = "Enter the path to the profile JSON file saved by Manager.".into();
             return;
         }
-        self.profile_preview = match profile_import::Proposal::read(
-            &self.catalog,
-            Path::new(self.profile_path.trim()),
-            &self.root,
-        ) {
-            Ok(proposal) => {
-                self.status = if proposal.can_apply() {
-                    "Review the preview, then apply to save to your private catalog.".into()
-                } else {
-                    "Fix the listed issues, then preview the import again.".into()
-                };
-                Some(proposal)
-            }
-            Err(error) => {
-                self.status = self
-                    .errors
-                    .record("Preview profile import", &error, &self.access);
-                None
-            }
-        };
+        self.profile_preview = None;
+        let (catalog, profile, root) = (
+            self.catalog.clone(),
+            PathBuf::from(self.profile_path.trim()),
+            self.root.clone(),
+        );
+        self.start(
+            "Preview profile import",
+            "Reading the profile and checking its mod files…",
+            move || {
+                let proposal = profile_import::Proposal::read(&catalog, &profile, &root)?;
+                Ok(TaskOutput::ProfilePreview(Box::new(proposal)))
+            },
+        );
     }
 
     /// Saves the previewed import, keeping unrelated preset edits.
@@ -1002,10 +1038,16 @@ impl Sharing {
             self.access.clone(),
             self.presets.pending().cloned(),
         );
+        let updates = Arc::clone(&self.progress);
         self.start(
             "Publish catalog update",
             "Uploading the previewed changes and verifying public copies…",
             move || {
+                let mut report = |message| {
+                    if let Ok(mut latest) = updates.lock() {
+                        *latest = Some(message);
+                    }
+                };
                 let _lock = draft.as_ref().map(|_| store::lock_catalog(&path)).transpose()?;
                 let mut catalog = store::load_or_create_catalog(&path)?;
                 if let Some(draft) = &draft {
@@ -1015,7 +1057,7 @@ impl Sharing {
                     &catalog == plan.catalog(),
                     "The private catalog changed after the preview. Preview again before publishing."
                 );
-                publisher_runtime()?.block_on(publish::execute(&plan, &access))?;
+                publisher_runtime()?.block_on(publish::execute(&plan, &access, &mut report))?;
                 if draft.is_some() {
                     store::save_catalog(&path, &catalog)
                         .context("The public catalog was uploaded, but saving the private preset lists failed. Retry to save the draft.")?;
@@ -1157,6 +1199,15 @@ impl Sharing {
                 self.view = View::Rollback;
                 status
             }
+            Ok(Ok(TaskOutput::ProfilePreview(proposal))) => {
+                let status = if proposal.can_apply() {
+                    "Review the preview, then apply to save to your private catalog."
+                } else {
+                    "Fix the listed issues, then preview the import again."
+                };
+                self.profile_preview = Some(*proposal);
+                status.into()
+            }
             Ok(Ok(TaskOutput::PublishPreview(plan))) => {
                 self.publish_preview = Some(*plan);
                 self.view = View::PublishPreview;
@@ -1185,6 +1236,7 @@ impl Sharing {
                     moved_files(count)
                 )
             }
+            Ok(Ok(TaskOutput::Saved(catalog))) => self.finish_save(catalog),
             Ok(Ok(TaskOutput::Setup(checks))) => {
                 let mut labels = setup::LABELS.into_iter();
                 let mut passed = true;
@@ -1207,13 +1259,28 @@ impl Sharing {
                     "Proton Drive setup needs attention. See Error log for details.".into()
                 }
             }
-            Ok(Err(error)) => self.errors.record(operation, &error, &self.access),
+            Ok(Err(error)) => {
+                let status = self.errors.record(operation, &error, &self.access);
+                if operation == SAVE_PICKER
+                    && let Some(picker) = &mut self.picker
+                {
+                    picker.status.clone_from(&status);
+                }
+                status
+            }
             Err(mpsc::TryRecvError::Disconnected) => self.errors.record(
                 operation,
                 &anyhow::anyhow!("The worker stopped unexpectedly"),
                 &self.access,
             ),
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Ok(mut progress) = self.progress.lock()
+                    && let Some(message) = progress.take()
+                {
+                    self.status = message;
+                }
+                return;
+            }
         };
         if operation == "Search Nexus Mods"
             && let Some(picker) = &mut self.picker
@@ -1222,6 +1289,8 @@ impl Sharing {
         }
         self.status = status;
         self.task = None;
+        // Drop a message that arrived after the last check, so the next task does not show it.
+        self.progress = Arc::default();
     }
 }
 
@@ -1424,6 +1493,12 @@ impl eframe::App for Desktop {
         }
         if *show_packs {
             pack_releases.show(ui, &app.access);
+            if let Some(path) = pack_releases.take_profile() {
+                *show_packs = false;
+                app.open_profile_import();
+                app.profile_path = path.to_string_lossy().into_owned();
+                app.preview_profile();
+            }
             return;
         }
         match app.view {
@@ -1432,8 +1507,11 @@ impl eframe::App for Desktop {
                 ui.label("Import a saved Manager profile into the private mod catalog.");
                 ui.label(format!("Mods directory: {}", app.root.display()));
                 let label = ui.label("Manager JSON file");
+                // The path must stay the one that a running preview was started with.
+                let idle = app.task.is_none();
                 if ui
-                    .add(
+                    .add_enabled(
+                        idle,
                         presentation::gui_text_input(&mut app.profile_path)
                             .hint_text("b_for_brahmin_export.json")
                             .desired_width(ui.available_width().min(720.0)),
@@ -1450,7 +1528,7 @@ impl eframe::App for Desktop {
                         app.view = View::Upload;
                         app.profile_preview = None;
                     }
-                    if ui.button("Browse…").clicked()
+                    if ui.add_enabled(idle, egui::Button::new("Browse…")).clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .set_title("Choose a Manager export")
                             .add_filter("Manager JSON", &["json"])
@@ -1465,7 +1543,7 @@ impl eframe::App for Desktop {
                     }
                     if ui
                         .add_enabled(
-                            !app.profile_path.trim().is_empty(),
+                            idle && !app.profile_path.trim().is_empty(),
                             egui::Button::new("Preview import"),
                         )
                         .clicked()
@@ -1720,6 +1798,7 @@ impl eframe::App for Desktop {
                             ui.end_row();
                         }
                     });
+                ui.checkbox(&mut picker.nsfw, "NSFW (adult content)");
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(
@@ -2013,6 +2092,14 @@ impl eframe::App for Desktop {
 mod tests {
     use super::*;
 
+    /// Waits for the running task and applies its result.
+    fn finish_task(app: &mut Sharing) {
+        while app.task.is_some() {
+            app.poll();
+            std::thread::yield_now();
+        }
+    }
+
     /// Previewing a profile saves nothing, applying it adds the preset, and the export file is not
     /// changed.
     #[test]
@@ -2038,6 +2125,7 @@ mod tests {
         app.profile_path = profile.to_string_lossy().into_owned();
 
         app.preview_profile();
+        finish_task(&mut app);
         assert!(
             app.profile_preview
                 .as_ref()
@@ -2122,6 +2210,7 @@ mod tests {
         picker.name = "Example Mod".into();
         picker.files.insert("example.ba2".into());
         app.save();
+        finish_task(&mut app);
 
         let id = app
             .upload_mods()
@@ -2136,6 +2225,7 @@ mod tests {
         picker.name = "Updated Mod".into();
         picker.version = "2.0".into();
         app.save();
+        finish_task(&mut app);
 
         let (updated_id, entry) = app.upload_mods().next().context("missing updated mod")?;
         assert_eq!(updated_id, id);
@@ -2161,6 +2251,7 @@ mod tests {
                 name: "Mod",
                 version: "1.0",
                 nexus_url: "",
+                nsfw: false,
                 files: &paths,
             },
         )?;

@@ -9,7 +9,7 @@
 //! one untouched. Maintainer choices such as sharing and update policies survive a re-import.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     integrity::hash_reader,
     manifest::{Platform, UpdatePolicy, is_relative_path, validate_destinations},
+    parallel,
 };
 
 /// A mod list exported by the B for Brahmin mod manager. See section 2B of `plan.md`.
@@ -256,6 +257,13 @@ pub struct ImportPreview {
     pub updated: Vec<String>,
     /// IDs of mods the import leaves as they are.
     pub unchanged: Vec<String>,
+    /// Export IDs of disabled mods left out because the catalog does not have them yet.
+    pub skipped_disabled: Vec<String>,
+    /// Mod ID and path of each catalog file that was dropped because it is in neither the export nor
+    /// the library.
+    pub dropped_files: Vec<(String, String)>,
+    /// IDs of mods that stay marked as adult content although the export says otherwise.
+    pub kept_nsfw: Vec<String>,
     /// Export mod ID and path of each file missing from the library.
     pub missing_files: Vec<(String, String)>,
     /// Export mod ID and path of each official Bethesda archive left out.
@@ -271,7 +279,8 @@ impl BrahminExport {
     ///
     /// Pass `override_root` when the library is at a different path on this computer. An export mod
     /// updates the catalog mod with the same ID, or else the only one with the same name and a
-    /// shared destination.
+    /// shared destination. A disabled mod that the catalog does not have is skipped and its files are
+    /// not read, because it would not be shared.
     ///
     /// # Errors
     ///
@@ -329,12 +338,16 @@ impl BrahminExport {
             added: Vec::new(),
             updated: Vec::new(),
             unchanged: Vec::new(),
+            skipped_disabled: Vec::new(),
+            dropped_files: Vec::new(),
+            kept_nsfw: Vec::new(),
             missing_files: Vec::new(),
             skipped_archives: Vec::new(),
             match_suggestions: BTreeMap::new(),
             matched: BTreeMap::new(),
         };
         let mut targets = HashSet::new();
+        let mut merges = Vec::new();
         for entry in &self.mods {
             let mut matching = catalog.mods.iter().filter(|(_, candidate)| {
                 candidate.name.eq_ignore_ascii_case(&entry.name)
@@ -352,14 +365,34 @@ impl BrahminExport {
             {
                 preview.matched.insert(entry.id.clone(), id.clone());
                 id.as_str()
-            } else {
+            } else if entry.enabled {
                 entry.id.as_str()
+            } else {
+                preview.skipped_disabled.push(entry.id.clone());
+                continue;
             };
             ensure!(
                 targets.insert(target),
                 "multiple imported mods match {target:?}"
             );
-            preview.merge_mod(catalog, &root, entry, target)?;
+            merges.push((entry, target));
+        }
+
+        let paths: Vec<_> = merges
+            .iter()
+            .flat_map(|(entry, _)| &entry.files)
+            .filter(|file| !is_base_archive(file.destination()))
+            .map(|file| file.relative_path.as_str())
+            .collect();
+        let scans = parallel::try_map(&paths, |path| scan_file(&root, path))?;
+        let scans: HashMap<_, _> = paths.into_iter().zip(scans).collect();
+        for (entry, target) in merges {
+            preview.merge_mod(catalog, &scans, entry, target);
+        }
+        // Only a library that holds every exported file is trusted to show what is gone. In an
+        // incomplete or wrong folder, everything else would look gone and the catalog would empty.
+        if !scans.is_empty() && preview.missing_files.is_empty() {
+            preview.drop_vanished_files(&root)?;
         }
         Ok(preview)
     }
@@ -487,18 +520,52 @@ impl ImportPreview {
         )
     }
 
-    /// Merges one export mod into the candidate catalog under the ID `target`.
+    /// Removes files from the candidate catalog whose library file is gone.
+    ///
+    /// A mod update often renames its archive. The old entry could never be published again and would
+    /// stop every later publish. The mod's record stays, even without files.
     ///
     /// # Errors
     ///
-    /// Fails when a file cannot be read or resolves outside the library.
+    /// Fails when the library cannot be read.
+    fn drop_vanished_files(&mut self, root: &Path) -> Result<()> {
+        for (id, entry) in &mut self.catalog.mods {
+            let mut vanished = Vec::new();
+            for (name, file) in &entry.files {
+                let path = root.join(file.source.as_deref().unwrap_or(name));
+                if !path
+                    .try_exists()
+                    .with_context(|| format!("checking {path:?}"))?
+                {
+                    vanished.push(name.clone());
+                }
+            }
+            if vanished.is_empty() {
+                continue;
+            }
+            for name in vanished {
+                entry.files.remove(&name);
+                self.dropped_files.push((id.clone(), name));
+            }
+            self.unchanged.retain(|unchanged| unchanged != id);
+            if !self.added.contains(id) && !self.updated.contains(id) {
+                self.updated.push(id.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Merges one export mod into the candidate catalog under the ID `target`.
+    ///
+    /// `scans` holds the result of [`scan_file`] by library path. A path without one counts as
+    /// missing.
     fn merge_mod(
         &mut self,
         catalog: &AdminCatalog,
-        root: &Path,
+        scans: &HashMap<&str, Option<(String, u64)>>,
         entry: &ExportMod,
         target: &str,
-    ) -> Result<()> {
+    ) {
         let existing = catalog.mods.get(target);
         let mut merged = existing.cloned().unwrap_or_else(|| CatalogMod {
             name: entry.name.clone(),
@@ -523,7 +590,13 @@ impl ImportPreview {
         merge_text(&mut merged.version, &entry.version);
         merge_text(&mut merged.nexus_url, &entry.nexusmods_url);
         merge_text(&mut merged.ini_list, &entry.ini_list);
-        merged.nsfw = entry.nsfw.or(merged.nsfw);
+        // Publishing adult content as safe is the worse mistake, so only the maintainer can clear
+        // the mark.
+        if entry.nsfw == Some(false) && merged.nsfw == Some(true) {
+            self.kept_nsfw.push(target.to_owned());
+        } else {
+            merged.nsfw = entry.nsfw.or(merged.nsfw);
+        }
         merged.load_order = entry.load_order.or(merged.load_order);
         if let Some(tags) = &entry.tags {
             merged.tags.clone_from(tags);
@@ -553,7 +626,9 @@ impl ImportPreview {
                 }
             }
 
-            let Some((sha256, size_bytes)) = scan_file(root, &file.relative_path)? else {
+            let Some((sha256, size_bytes)) =
+                scans.get(file.relative_path.as_str()).cloned().flatten()
+            else {
                 self.missing_files
                     .push((entry.id.clone(), file.relative_path.clone()));
                 continue;
@@ -590,7 +665,6 @@ impl ImportPreview {
             Some(_) => self.updated.push(target.to_owned()),
         }
         self.catalog.mods.insert(target.to_owned(), merged);
-        Ok(())
     }
 }
 
@@ -667,7 +741,59 @@ impl ExportFile {
 mod tests {
     use super::*;
 
-    /// A re-import keeps sharing, links, and update policies, and leaves Bethesda archives out.
+    /// A renamed archive replaces the old entry, a file kept by hand stays, and nothing is dropped
+    /// while the library is incomplete.
+    #[test]
+    fn reimport_drops_files_that_left_the_library() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let export = |file: &str| -> Result<BrahminExport> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "schema_version": 1,
+                "mods_root_dir": root.path(),
+                "mods": [{
+                    "id": "example", "name": "Example", "enabled": true,
+                    "files": [{"relative_path": file}]
+                }]
+            }))?)
+        };
+        for name in ["v1.ba2", "manual.ba2"] {
+            fs::write(root.path().join(name), name)?;
+        }
+        let empty = serde_json::from_value(serde_json::json!({"schema_version": 1, "mods": {}}))?;
+        let mut catalog = export("v1.ba2")?.preview_import(&empty, None)?.catalog;
+        let entry = catalog.mods.get_mut("example").unwrap();
+        entry
+            .files
+            .insert("manual.ba2".into(), entry.files["v1.ba2"].clone());
+        fs::remove_file(root.path().join("v1.ba2"))?;
+
+        let incomplete = export("v2.ba2")?.preview_import(&catalog, None)?;
+        assert_eq!(incomplete.missing_files.len(), 1);
+        assert!(incomplete.dropped_files.is_empty());
+
+        let mut nothing_to_check = export("v2.ba2")?;
+        nothing_to_check.mods.clear();
+        let unproven = nothing_to_check.preview_import(&catalog, None)?;
+        assert!(unproven.dropped_files.is_empty());
+
+        fs::write(root.path().join("v2.ba2"), b"v2")?;
+        let updated = export("v2.ba2")?.preview_import(&catalog, None)?;
+        assert_eq!(
+            updated.dropped_files,
+            [("example".to_owned(), "v1.ba2".to_owned())]
+        );
+        assert_eq!(updated.updated, ["example"]);
+        assert!(
+            updated.catalog.mods["example"]
+                .files
+                .keys()
+                .eq(["manual.ba2", "v2.ba2"])
+        );
+        Ok(())
+    }
+
+    /// A re-import keeps sharing, links, update policies, and adult-content marks. Bethesda archives
+    /// and disabled mods that are new to the catalog are left out.
     #[test]
     fn reimport_keeps_private_mods_and_file_overrides() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -727,6 +853,25 @@ mod tests {
         let reimport = export.preview_import(&catalog, None)?;
         assert_eq!(reimport.unchanged, ["example"]);
         assert_eq!(reimport.catalog.mods, catalog.mods);
+
+        export.mods[0].nsfw = Some(true);
+        let marked = export.preview_import(&catalog, None)?.catalog;
+        assert_eq!(marked.mods["example"].nsfw, Some(true));
+        export.mods[0].nsfw = Some(false);
+        let cleared = export.preview_import(&marked, None)?;
+        assert_eq!(cleared.kept_nsfw, ["example"]);
+        assert_eq!(cleared.catalog.mods["example"].nsfw, Some(true));
+
+        export.mods[0].enabled = false;
+        assert!(
+            export
+                .preview_import(&catalog, None)?
+                .skipped_disabled
+                .is_empty()
+        );
+        let skipped = export.preview_import(&empty, None)?;
+        assert_eq!(skipped.skipped_disabled, ["example"]);
+        assert!(skipped.catalog.mods.is_empty());
         Ok(())
     }
 }

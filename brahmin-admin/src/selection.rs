@@ -112,6 +112,8 @@ pub struct ModEdit<'a> {
     pub version: &'a str,
     /// Nexus Mods URL. May be blank.
     pub nexus_url: &'a str,
+    /// Whether the mod has adult content.
+    pub nsfw: bool,
     /// Selected files, relative to the mods folder. Other files already in the mod are kept but not
     /// uploaded.
     pub files: &'a BTreeSet<String>,
@@ -176,6 +178,7 @@ pub fn save_mod(catalog_path: &Path, root: &Path, edit: ModEdit<'_>) -> Result<A
         files: BTreeMap::new(),
     });
     entry.name = name.to_owned();
+    entry.nsfw = Some(edit.nsfw);
     entry.version = (!version.is_empty()).then(|| version.to_owned());
     entry.nexus_url = (!nexus_url.is_empty()).then(|| nexus_url.to_owned());
     for (path, file) in &mut entry.files {
@@ -297,6 +300,7 @@ mod tests {
                 name: "Example Mod",
                 version: "1.0",
                 nexus_url: "",
+                nsfw: false,
                 files: &files,
             },
         )?;
@@ -318,6 +322,7 @@ mod tests {
                 name: "Renamed Mod",
                 version: "2.0",
                 nexus_url: "https://www.nexusmods.com/fallout76/mods/123",
+                nsfw: true,
                 files: &files,
             },
         )?;
@@ -325,6 +330,7 @@ mod tests {
         let entry = &manifest.mods[0];
         assert_eq!(entry.id, "example-mod");
         assert_eq!(entry.version, "2.0");
+        assert!(entry.nsfw);
         assert_eq!(
             entry.nexus_url.as_deref(),
             Some("https://www.nexusmods.com/fallout76/mods/123")

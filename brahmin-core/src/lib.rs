@@ -14,6 +14,7 @@ pub mod integrity;
 pub mod manifest;
 pub mod pack;
 pub mod palette;
+pub mod parallel;
 #[cfg(feature = "gui")]
 pub mod presentation;
 pub mod release;
