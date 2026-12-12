@@ -6,10 +6,10 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 
 ## B for Brahmin
 
-- Replace Share and Export on the Mods screen with **Make mod pack** (now **Publish Mod Pack** in the GUI) in the Linux GUI and TUI. Save an **NSFW** toggle and **Pack Files** settings per mod across restarts and profiles. Existing mods start unmarked. Capture currently installed and enabled mods in the manager's master load order, resolving deployment aliases to real archive names and preserving each archive's list assignment.
+- Replace Share and Export on the Mods screen with **Make mod pack** (now **Save Mod Pack JSON…** in the GUI) in the Linux GUI and TUI. Save an **NSFW** toggle and **Pack Files** settings per mod across restarts and profiles. Existing mods start unmarked. Capture currently installed and enabled mods in the manager's master load order, resolving deployment aliases to real archive names and preserving each archive's list assignment.
 - In **Pack Files**, show managed archives, **Add File** for mod-specific configs, and **Add Dependency** for shared bundles. Confirm install destinations. For example, attach the VATS Priority JSON to its mod and link the reusable xScal loader and address-library bundle. Preview consumers of each dependency.
 - Discover candidate xScal files in the configured game folder and offer browsing. Identify dxgi.dll before treating it as xScal. Save explicit bundles of plugins, signatures, configs, and data. Exclude logs, cache, saved state, and authentication data by default.
-- Reopen the saved publishing setup, refresh the enabled mod selection, and show changes since publication. Preview default and NSFW selections, download sizes, archive lists and their length checks, sources, destinations, and dependencies. Link issues to **Pack Files**. Offer **Open Publisher Setup** if Proton checks fail. Keep routine publishing in Make mod pack.
+- Manager only saves the pack JSON. Publisher opens it and owns the Proton setup, signing, change preview, executable approvals, and uploads.
 
 ## Incremental Linux publishing
 
@@ -50,7 +50,7 @@ Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it 
 
 The publisher CLI journals promotions, supports history, rollback and retirement, and previews or trashes eligible payloads after the seven-day grace period.
 
-Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer previews releases, occupied destinations, removals, and download size before applying. Manager previews new uploads, reusable files, removals, and local staging space. The Publisher GUI can build a signed EXE. ReShade and xScal use the ordinary pack-file workflow, including xScal's loadorder.txt. Continue with live release verification.
+Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer previews releases, occupied destinations, removals, and download size before applying. Publisher previews new uploads, reusable files, removals, and local staging space. The Publisher GUI can build a signed EXE. ReShade and xScal use the ordinary pack-file workflow, including xScal's loadorder.txt. Continue with live release verification.
 
 ## Remaining release work
 

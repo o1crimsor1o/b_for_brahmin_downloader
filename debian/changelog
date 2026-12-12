@@ -1,3 +1,9 @@
+b-for-brahmin-downloader (0.38.1+local1) unstable; urgency=medium
+
+  * Describe publishing a pack from the JSON file that Manager saves.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 14:42:31 -0500
+
 b-for-brahmin-downloader (0.38.0+local1) unstable; urgency=medium
 
   * Rebuild the pack's Windows installer after every pack publish, from

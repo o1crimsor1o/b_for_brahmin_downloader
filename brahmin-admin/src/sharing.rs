@@ -33,7 +33,7 @@ use crate::{
 const HELP: &[(&str, &str)] = &[
     (
         "Send a mod pack to friends",
-        "In Manager, choose Publish Mod Pack to review and publish. In Publisher, open Mod packs to manage releases and save the Windows installer. Players reopen the same installer for updates.",
+        "In Manager, choose Save Mod Pack JSON and save the file. In Publisher, open Mod packs, choose Open mod-pack JSON, and pick that file. Choose Preview pack update, approve any executables, then choose Publish pack. Mod packs also manages releases and saves the Windows installer. Players reopen the same installer for updates.",
     ),
     (
         "Set up your Proton Drive folder",

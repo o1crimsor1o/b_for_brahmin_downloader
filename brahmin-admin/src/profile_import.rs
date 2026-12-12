@@ -49,7 +49,7 @@ impl Proposal {
             store::read_json(export_path).context("Read the saved profile JSON file")?;
         ensure!(
             !is_pack_draft(&document),
-            "This JSON is a mod pack draft. To publish the pack, use Manager → Make mod pack → Publish pack. For this screen, export a saved profile from Manager → Profiles → More → Export for Publisher profile import."
+            "This JSON is a mod pack draft. To publish the pack, open it with Mod packs → Open mod-pack JSON. For this screen, export a saved profile from Manager → Profiles → More → Export for Publisher profile import."
         );
         let export: BrahminExport =
             serde_json::from_value(document).context("Read the saved profile JSON file")?;
