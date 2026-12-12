@@ -6,7 +6,7 @@
 
 pkgname=b-for-brahmin-downloader-git
 _repo=b_for_brahmin_downloader
-pkgver=0.37.3
+pkgver=0.37.4
 pkgrel=1
 pkgdesc='B for Brahmin Publisher: share Fallout 76 mods and mod packs'
 arch=('x86_64')

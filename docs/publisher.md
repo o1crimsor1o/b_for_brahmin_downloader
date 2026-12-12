@@ -18,12 +18,6 @@ and the shared catalog is under **Advanced → Legacy Mod Catalog**. The
 **Catalog tools** menu there holds the Drive checks, backups, the remote file
 view, and rollback.
 
-> **Known problems in 0.37.3.** The window doesn't show saved catalogs under
-> **Restore an earlier public catalog…**, and **View remote catalog files**
-> always says that the list has not loaded. Use the
-> [`rollback` command](#roll-back-the-public-catalog) for the first. Use the
-> Proton Drive website to look at files or move them to Trash.
-
 ## Status and About
 
 The full-width bottom bar shows the current publisher task, its result,

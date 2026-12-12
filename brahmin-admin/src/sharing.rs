@@ -914,12 +914,13 @@ impl Sharing {
         );
     }
 
-    /// Records an inventory's manifest error, if any.
+    /// Shows an inventory and records its manifest error, if any.
     fn apply_inventory(&mut self, mut inventory: remote::Inventory) {
         if let Some(error) = inventory.manifest_error.take() {
             self.errors
                 .record("Read remote catalog", &error, &self.access);
         }
+        self.remote = Some(inventory);
     }
 
     /// Returns whether there are presets to publish.
@@ -1152,6 +1153,7 @@ impl Sharing {
                 } else {
                     format!("{} saved catalogs. Choose one to preview.", names.len())
                 };
+                self.saved_catalogs = names;
                 self.view = View::Rollback;
                 status
             }
@@ -1448,18 +1450,17 @@ impl eframe::App for Desktop {
                         app.view = View::Upload;
                         app.profile_preview = None;
                     }
-                    if ui.button("Browse…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
+                    if ui.button("Browse…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
                             .set_title("Choose a Manager export")
                             .add_filter("Manager JSON", &["json"])
                             .pick_file()
-                        {
-                            if let Some(path) = path.to_str() {
-                                app.profile_path = path.to_owned();
-                                preview_selected = true;
-                            } else {
-                                app.status = "The profile path must be valid UTF-8.".into();
-                            }
+                    {
+                        if let Some(path) = path.to_str() {
+                            app.profile_path = path.to_owned();
+                            preview_selected = true;
+                        } else {
+                            app.status = "The profile path must be valid UTF-8.".into();
                         }
                     }
                     if ui
@@ -2055,6 +2056,57 @@ mod tests {
             ["example"]
         );
         assert_eq!(std::fs::read(&profile)?, contents);
+        Ok(())
+    }
+
+    /// Delivers a finished background task to the app.
+    fn finish(app: &mut Sharing, output: TaskOutput) -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Ok(output))
+            .ok()
+            .context("the receiver is open")?;
+        app.task = Some(("Test", receiver));
+        app.poll();
+        Ok(())
+    }
+
+    /// The rollback screen lists the saved catalogs that were loaded.
+    #[test]
+    fn lists_loaded_saved_catalogs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = Sharing::open(&temp.path().join("admin_catalog.json"), temp.path())?;
+        let names = vec!["fallout76_mods_versions-2026-12-01T19-52-00Z.json".to_owned()];
+
+        finish(&mut app, TaskOutput::SavedCatalogs(names.clone()))?;
+
+        assert_eq!(app.saved_catalogs, names);
+        assert!(matches!(app.view, View::Rollback));
+        Ok(())
+    }
+
+    /// The remote view keeps a loaded inventory, also after files were moved to Trash.
+    #[test]
+    fn keeps_the_loaded_remote_inventory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = Sharing::open(&temp.path().join("admin_catalog.json"), temp.path())?;
+        let inventory = |summary: &str| remote::Inventory {
+            summary: summary.into(),
+            rows: Vec::new(),
+            manifest_error: None,
+        };
+
+        finish(&mut app, TaskOutput::Remote(inventory("loaded")))?;
+        assert_eq!(
+            app.remote.as_ref().map(|remote| remote.summary.as_str()),
+            Some("loaded")
+        );
+
+        finish(&mut app, TaskOutput::Trashed(1, Ok(inventory("reloaded"))))?;
+        assert_eq!(
+            app.remote.as_ref().map(|remote| remote.summary.as_str()),
+            Some("reloaded")
+        );
         Ok(())
     }
 

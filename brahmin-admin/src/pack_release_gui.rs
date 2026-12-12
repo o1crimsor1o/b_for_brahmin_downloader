@@ -76,7 +76,7 @@ enum TaskReport {
     /// Message about a recovery backup.
     Backup(String),
     /// A finished review.
-    DraftReview(PublishReview),
+    DraftReview(Box<PublishReview>),
     /// Message about a published update.
     Published(String),
 }
@@ -160,7 +160,7 @@ impl PackReleases {
                     self.task = None;
                 }
                 Ok(Ok(TaskReport::DraftReview(review))) => {
-                    self.draft_review = Some(review);
+                    self.draft_review = Some(*review);
                     self.approved_executables.clear();
                     self.report.clear();
                     self.task = None;
@@ -685,7 +685,7 @@ impl PackReleases {
                             &access,
                             &mut progress,
                         ))
-                        .map(TaskReport::DraftReview),
+                        .map(|review| TaskReport::DraftReview(Box::new(review))),
                 }
             })()
             .map_err(|error| access.redact(&format!("{error:#}")));
