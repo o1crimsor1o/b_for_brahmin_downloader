@@ -2,9 +2,9 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.37.8**.
+Current workspace version **0.38.0**.
 
-**Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, publish to Proton Drive, then choose **Save Windows installer…**. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
+**Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, then publish to Proton Drive. Publisher builds the Windows installer after each publish. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
 
 **Windows Downloader.** Open the EXE from the publisher to download the pack, install files at the recorded paths, and apply the Fallout 76 config or view it for manual setup. Keep the same EXE for updates. [Player workflow](docs/mod-packs.md#install-or-update-a-pack)
 
@@ -22,7 +22,7 @@ Open **Mod packs** in Publisher. Set the pack's Viewer link in **Advanced → Pr
 
 Use **Mod packs → Back up publishing keys and release history** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 
-After publishing, choose **Save Windows installer…** in Publisher and choose where to save `brahmin-pack-installer.exe`. Send players that file. It installs future updates to the same pack. Publisher signs the EXE when Authenticode is configured.
+Each publish rebuilds `brahmin-pack-installer.exe` and shows where it was saved. Send players that file. It installs future updates to the same pack. Use **Save Windows installer…** in Publisher to save a copy elsewhere. Publisher signs the EXE when Authenticode is configured.
 
 For a distribution build, install `osslsigncode` and run `make windows-pack-installer-signed` with the same installer settings plus these environment variables.
 

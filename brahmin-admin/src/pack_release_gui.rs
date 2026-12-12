@@ -640,7 +640,8 @@ impl PackReleases {
         }
     }
 
-    /// Starts a publish of `review`, or a new review when it is `None`.
+    /// Starts a publish of `review`, or a new review when it is `None`. A publish also rebuilds the
+    /// pack's Windows installer.
     fn start_draft(
         &mut self,
         ui: &egui::Ui,
@@ -651,6 +652,7 @@ impl PackReleases {
         let draft = draft.to_owned();
         let seed = PathBuf::from(self.seed.trim());
         let root = self.root.trim().to_owned();
+        let source = PathBuf::from(self.source.trim());
         let access = access.clone();
         let ctx = ui.ctx().clone();
         let (send, receive) = mpsc::channel();
@@ -679,8 +681,9 @@ impl PackReleases {
                     .enable_all()
                     .build()?;
                 match review {
-                    Some(review) => runtime
-                        .block_on(pack_publish::publish_review(
+                    Some(review) => {
+                        let pack = review.manifest.pack_id.clone();
+                        let message = runtime.block_on(pack_publish::publish_review(
                             &draft,
                             review,
                             &seed,
@@ -688,8 +691,14 @@ impl PackReleases {
                             &access,
                             &mut progress,
                             control.as_deref().context("missing publish control")?,
-                        ))
-                        .map(TaskReport::Published),
+                        ))?;
+                        progress(PublishProgress::stage(
+                            "The pack is live. Building its Windows installer…",
+                        ));
+                        let installer =
+                            pack_artifacts::after_publish(Some(&source), &pack, &seed, &access);
+                        Ok(TaskReport::Published(format!("{message}\n{installer}")))
+                    }
                     None => runtime
                         .block_on(pack_publish::prepare_review(
                             &draft,

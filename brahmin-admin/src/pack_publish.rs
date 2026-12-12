@@ -13,6 +13,9 @@
 //! A [`Journal`] beside the signing seed records each publication, and is written before the live
 //! record is replaced. If the reply to that upload is lost, the next run can tell whether it
 //! arrived.
+//!
+//! After a publish, the CLI and the GUI rebuild the pack's Windows installer. A failed build does not
+//! affect the release.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,7 +40,7 @@ use brahmin_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{drive::CliBackend, pack_manifest, snapshot::VerifiedSnapshot, store};
+use crate::{drive::CliBackend, pack_artifacts, pack_manifest, snapshot::VerifiedSnapshot, store};
 
 /// A pack update waiting for approval.
 #[derive(Serialize, Deserialize)]
@@ -80,7 +83,7 @@ pub(crate) struct PublishProgress {
 
 impl PublishProgress {
     /// Creates an update without upload totals.
-    fn stage(message: impl Into<String>) -> Self {
+    pub(crate) fn stage(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             payloads: None,
@@ -257,6 +260,16 @@ enum Reviewed {
     /// Only a manifest, as `pack-manifest` prints it. The changes were not reviewed, so they are
     /// not compared.
     Manifest(PackManifest),
+}
+
+impl Reviewed {
+    /// Returns the approved manifest.
+    fn manifest(&self) -> &PackManifest {
+        match self {
+            Self::Incremental(review) => &review.manifest,
+            Self::Manifest(manifest) => manifest,
+        }
+    }
 }
 
 /// The pack's current state on Drive.
@@ -468,7 +481,7 @@ pub(crate) async fn prepare_review(
     Ok(PublishReview { manifest, changes })
 }
 
-/// Publishes a reviewed draft from the CLI.
+/// Publishes a reviewed draft from the CLI, then rebuilds the pack's Windows installer.
 ///
 /// # Errors
 ///
@@ -480,19 +493,23 @@ pub async fn run(
     root: &str,
 ) -> Result<()> {
     let access = ShareAccess::from_env();
-    let reviewed = store::read_json(reviewed_path)?;
+    let reviewed: Reviewed = store::read_json(reviewed_path)?;
+    let pack = reviewed.manifest().pack_id.clone();
+    let message = publish(
+        draft_path,
+        reviewed,
+        seed_file,
+        root,
+        &access,
+        &mut |_| {},
+        &PublishControl::default(),
+    )
+    .await?;
+    // Printed before the build, which can take minutes, so the result is known if it is interrupted.
+    println!("{message}");
     println!(
         "{}",
-        publish(
-            draft_path,
-            reviewed,
-            seed_file,
-            root,
-            &access,
-            &mut |_| {},
-            &PublishControl::default()
-        )
-        .await?
+        pack_artifacts::after_publish(None, &pack, seed_file, &access)
     );
     Ok(())
 }
@@ -547,9 +564,10 @@ async fn publish(
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set the pack's Viewer link in Publisher settings.")?;
     let draft = pack_manifest::Draft::read(draft_path)?;
-    let (approved, approved_changes) = match &reviewed {
-        Reviewed::Incremental(review) => (&review.manifest, Some(&review.changes)),
-        Reviewed::Manifest(manifest) => (manifest, None),
+    let approved = reviewed.manifest();
+    let approved_changes = match &reviewed {
+        Reviewed::Incremental(review) => Some(&review.changes),
+        Reviewed::Manifest(_) => None,
     };
     approved.validate()?;
     let seed = crate::read_pack_seed(seed_file)?;

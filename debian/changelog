@@ -1,3 +1,12 @@
+b-for-brahmin-downloader (0.38.0+local1) unstable; urgency=medium
+
+  * Rebuild the pack's Windows installer after every pack publish, from
+    Publisher, Manager, or the command line.
+  * Remember the Downloader source folder of the last successful installer
+    build.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 14:25:39 -0500
+
 b-for-brahmin-downloader (0.37.8+local1) unstable; urgency=medium
 
   * Open a profile export from the Mod packs screen in the profile import

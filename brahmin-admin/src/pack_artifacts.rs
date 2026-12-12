@@ -3,6 +3,10 @@
 //! The installer is compiled per pack, with its pack ID, public signing key, and Viewer link built
 //! in. This module runs the Downloader's own `make` targets in a source checkout, so the publishing
 //! machine needs the Windows cross-compile tools.
+//!
+//! [`after_publish`] rebuilds the installer after each publish, so the saved copy always matches the
+//! checkout and the pack's current settings. The checkout of the last successful build is
+//! remembered, because an installed Publisher has none near it.
 
 use std::{
     path::{Path, PathBuf},
@@ -10,10 +14,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use brahmin_core::share_settings::ShareAccess;
+use brahmin_core::{manifest::is_relative_path, share_settings::ShareAccess};
 
 /// Build output folder inside the source checkout.
 const TARGET_DIR: &str = "target/pack-installers";
+/// Folder inside the source checkout for the installers built after a publish, one folder per pack.
+const READY_DIR: &str = "target/pack-installers/ready-to-share";
+/// File in Publisher's data folder with the checkout of the last successful build.
+const SOURCE_FILE: &str = "installer-source.json";
 /// File name of the built installer.
 pub const INSTALLER_EXE: &str = "brahmin-pack-installer.exe";
 
@@ -24,8 +32,8 @@ const SIGNING_VARIABLES: [&str; 3] = [
     "BRAHMIN_AUTHENTICODE_TIMESTAMP_URL",
 ];
 
-/// Returns `BRAHMIN_INSTALLER_SOURCE`, or the nearest source checkout above the running program or
-/// the current folder.
+/// Returns `BRAHMIN_INSTALLER_SOURCE`, the nearest source checkout above the running program or the
+/// current folder, or the checkout of the last successful build.
 pub fn default_source() -> Option<PathBuf> {
     std::env::var_os("BRAHMIN_INSTALLER_SOURCE")
         .filter(|path| !path.is_empty())
@@ -41,6 +49,29 @@ pub fn default_source() -> Option<PathBuf> {
                         .map(Path::to_path_buf)
                 })
         })
+        .or_else(|| {
+            // A missing or damaged file only means that there is nothing to remember.
+            crate::store::read_json::<PathBuf>(&source_file()?)
+                .ok()
+                .filter(|folder| installer_source(folder))
+        })
+}
+
+/// Returns the path of [`SOURCE_FILE`], or `None` when the platform data folder is unknown.
+fn source_file() -> Option<PathBuf> {
+    directories::ProjectDirs::from("org", "B-for-Brahmin", "brahmin-admin")
+        .map(|dirs| dirs.data_local_dir().join(SOURCE_FILE))
+}
+
+/// Saves the checkout for later runs of [`default_source`].
+///
+/// # Errors
+///
+/// Fails when the data folder is unknown or the file cannot be written.
+fn remember_source(source: &Path) -> Result<()> {
+    let file = source_file().context("the user data folder is unknown")?;
+    std::fs::create_dir_all(file.parent().context("missing data folder")?)?;
+    crate::store::write_json(&file, &source, true)
 }
 
 /// Returns whether a folder looks like a Downloader source checkout.
@@ -50,7 +81,7 @@ fn installer_source(folder: &Path) -> bool {
         && folder.join("brahmin-client/Cargo.toml").is_file()
 }
 
-/// Builds the installer and returns a message with its path.
+/// Builds the installer, remembers the checkout, and returns a message with the installer's path.
 ///
 /// `source` falls back to [`default_source`]. With a `destination`, the installer is also saved
 /// there. One build runs at a time per checkout.
@@ -66,6 +97,92 @@ pub fn build(
     access: &ShareAccess,
     destination: Option<&Path>,
 ) -> Result<String> {
+    let source = resolve_source(source)?;
+    let mut message = build_in(&source, pack, public_key, access, destination)?;
+    if let Err(error) = remember_source(&source) {
+        message.push_str(&format!(
+            "\nCould not remember the source folder: {error:#}"
+        ));
+    }
+    Ok(message)
+}
+
+/// Rebuilds the pack's installer after a publish and returns a message about the result.
+///
+/// The installer is saved in [`READY_DIR`] under the pack ID. The release is already live, so a
+/// failure becomes part of the message and not an error. An earlier installer is then kept.
+pub fn after_publish(
+    source: Option<&Path>,
+    pack: &str,
+    seed_file: &Path,
+    access: &ShareAccess,
+) -> String {
+    let result = (|| {
+        let source = resolve_source(source)?;
+        let destination = ready_path(&source, pack)?;
+        let seed = crate::read_pack_seed(seed_file)?;
+        let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
+        drop(seed);
+        build(Some(&source), pack, &public_key, access, Some(&destination))
+    })();
+    result.unwrap_or_else(|error| {
+        format!(
+            "The pack is published, but its Windows installer was not rebuilt: {}",
+            access.redact(&format!("{error:#}"))
+        )
+    })
+}
+
+/// Returns where [`after_publish`] saves a pack's installer, and creates the folder.
+///
+/// # Errors
+///
+/// Fails when the pack ID cannot be used as a folder name or the folder cannot be created.
+fn ready_path(source: &Path, pack: &str) -> Result<PathBuf> {
+    ensure!(
+        is_relative_path(pack) && !pack.contains('/'),
+        "the pack ID cannot be used as a folder name"
+    );
+    let folder = source.join(READY_DIR).join(pack);
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder.join(INSTALLER_EXE))
+}
+
+/// Returns the absolute path of `source`, or of [`default_source`] when it is missing or empty.
+///
+/// # Errors
+///
+/// Fails when no checkout is found or the folder is not one.
+fn resolve_source(source: Option<&Path>) -> Result<PathBuf> {
+    let source = source
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(default_source)
+        .context(
+            "Downloader source checkout was not found. Choose it under Installer build settings in \
+             Publisher, or set BRAHMIN_INSTALLER_SOURCE",
+        )?
+        .canonicalize()
+        .context("opening the Downloader source checkout")?;
+    ensure!(
+        installer_source(&source),
+        "choose a Downloader source checkout"
+    );
+    Ok(source)
+}
+
+/// Builds the installer in a resolved checkout and returns a message with its path.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`build`].
+fn build_in(
+    source: &Path,
+    pack: &str,
+    public_key: &str,
+    access: &ShareAccess,
+    destination: Option<&Path>,
+) -> Result<String> {
     access.validate("Set the pack's Viewer link in Publisher Settings.")?;
     ensure!(
         access.password.is_empty(),
@@ -74,17 +191,6 @@ pub fn build(
     ensure!(
         !pack.trim().is_empty() && brahmin_core::integrity::is_sha256(public_key),
         "missing pack ID or invalid public signing key"
-    );
-    let source = source
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(default_source)
-        .context("Downloader source checkout was not found")?
-        .canonicalize()
-        .context("opening the Downloader source checkout")?;
-    ensure!(
-        installer_source(&source),
-        "choose a Downloader source checkout"
     );
     let folder = source.join(TARGET_DIR);
     std::fs::create_dir_all(&folder)?;
@@ -102,7 +208,7 @@ pub fn build(
     } else {
         "windows-pack"
     };
-    run_make(&source, windows_task, pack, public_key, access)
+    run_make(source, windows_task, pack, public_key, access)
         .context("Windows installer build failed")?;
     let executable = folder.join(windows_folder).join(INSTALLER_EXE);
     ensure!(
@@ -212,13 +318,7 @@ windows-pack-installer-signed:
             password: String::new(),
         };
         let key = brahmin_core::release::SignedRelease::public_key_for_seed(&[1; 32]);
-        let message = build(
-            Some(source.path()),
-            "pack",
-            &key,
-            &access,
-            Some(&destination),
-        )?;
+        let message = build_in(source.path(), "pack", &key, &access, Some(&destination))?;
         assert!(message.contains(destination.to_str().unwrap()));
         assert_eq!(fs::read(&destination)?, b"fixture");
 
@@ -226,17 +326,45 @@ windows-pack-installer-signed:
             &makefile,
             "windows-pack-installer windows-pack-installer-signed:\n\t@false\n",
         )?;
-        assert!(
-            build(
-                Some(source.path()),
-                "pack",
-                &key,
-                &access,
-                Some(&destination)
-            )
-            .is_err()
-        );
+        assert!(build_in(source.path(), "pack", &key, &access, Some(&destination)).is_err());
         assert_eq!(fs::read(&destination)?, b"fixture");
+        Ok(())
+    }
+
+    /// Each pack gets its own installer folder, and a pack ID cannot point outside of it.
+    #[test]
+    fn ready_path_is_separate_per_pack_and_stays_in_the_checkout() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let path = ready_path(source.path(), "fallout76")?;
+        assert_eq!(
+            path,
+            source
+                .path()
+                .join(READY_DIR)
+                .join("fallout76")
+                .join(INSTALLER_EXE)
+        );
+        assert!(path.parent().is_some_and(Path::is_dir));
+        for pack in ["..", "../other", "/tmp/pack", "a/b", ""] {
+            assert!(ready_path(source.path(), pack).is_err(), "{pack}");
+        }
+        Ok(())
+    }
+
+    /// The release is live when the installer is built, so a build problem is reported as text.
+    #[test]
+    fn after_publish_reports_a_failed_build_without_an_error() -> Result<()> {
+        let empty = tempfile::tempdir()?;
+        let message = after_publish(
+            Some(empty.path()),
+            "pack",
+            &empty.path().join("missing.seed"),
+            &ShareAccess::default(),
+        );
+        assert!(
+            message.starts_with("The pack is published, but"),
+            "{message}"
+        );
         Ok(())
     }
 }
