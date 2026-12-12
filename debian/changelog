@@ -1,0 +1,64 @@
+b-for-brahmin-downloader (0.37.6+local1) unstable; urgency=medium
+
+  * Show the total time of a pack preview or publish instead of the time in
+    the current step, and the average speed of all uploads instead of the last.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 12:00:49 -0500
+
+b-for-brahmin-downloader (0.37.5+local1) unstable; urgency=medium
+
+  * Keep the original Fallout 76 INI and the optional mods a player chose.
+  * Delete old pack downloads, and record interrupted mod installs.
+  * Keep the installer window responsive, and open during an install.
+  * Erase the pack signing seed from memory on every path.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 01:08:13 -0500
+
+b-for-brahmin-downloader (0.37.4+local1) unstable; urgency=medium
+
+  * List saved public catalogs and remote files in Publisher again.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 01:02:14 -0500
+
+b-for-brahmin-downloader (0.37.3+local1) unstable; urgency=medium
+
+  * Document all code and correct the guides, man pages, and Publisher help.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 00:50:12 -0500
+
+b-for-brahmin-downloader (0.37.2+local1) unstable; urgency=medium
+
+  * Keep the download action visible and support isolated Windows QA folders.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 22:52:36 -0500
+
+b-for-brahmin-downloader (0.37.1+local1) unstable; urgency=medium
+
+  * Render the Windows Downloader and pack installer without a GPU.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 22:36:34 -0500
+
+b-for-brahmin-downloader (0.37.0+local1) unstable; urgency=medium
+
+  * Save the Windows pack installer directly to a user-chosen location.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 22:29:14 -0500
+
+b-for-brahmin-downloader (0.36.0+local1) unstable; urgency=medium
+
+  * Ship Publisher on Linux and build Downloader and pack installers for Windows.
+  * Open the Windows mod catalog on fresh launches and show pack detection progress.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 21:36:19 -0500
+
+b-for-brahmin-downloader (0.35.0+local1) unstable; urgency=medium
+
+  * Ship desktop builds of Publisher and Downloader.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 04 Dec 2026 21:27:42 -0500
+
+b-for-brahmin-downloader (0.31.0+local1) unstable; urgency=medium
+
+  * Package the Downloader and Publisher with desktop entries and icons.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Thu, 03 Dec 2026 15:00:00 -0500

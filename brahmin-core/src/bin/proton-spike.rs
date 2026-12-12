@@ -1,12 +1,19 @@
+//! A command-line probe for Proton Drive Viewer links.
+//!
+//! It lists a share or downloads one file and checks its SHA-256, without signing in. Use it to
+//! confirm what the public sees after a publish. `docs/qa.md` describes the checks.
+
 use std::{env, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{
     backend::{ProtonBackend, PublicLinkBackend, is_share_path},
     integrity::{HashingWriter, is_sha256},
+    share_settings::ShareAccess,
 };
 use tempfile::NamedTempFile;
 
+/// Help text, also shown for invalid arguments.
 const USAGE: &str = "Usage:
   proton-spike --version
   proton-spike list
@@ -15,17 +22,39 @@ const USAGE: &str = "Usage:
 Set BRAHMIN_SHARE_URL to the full Proton Drive folder link.
 Set BRAHMIN_SHARE_PASSWORD only if the share has a separate custom password.";
 
+/// A parsed command.
 enum Action<'a> {
+    /// Print every path in the share.
     List,
+    /// Save one file after verifying it.
     Download {
+        /// Path in the share.
         remote: &'a str,
+        /// Local file to create.
         output: &'a Path,
+        /// Expected SHA-256 in hexadecimal.
         expected: &'a str,
     },
 }
 
+/// Runs the probe and redacts any error before it is printed.
+///
+/// # Errors
+///
+/// Returns the redacted error from [`run`].
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    run().await.map_err(|error| {
+        anyhow::anyhow!("{}", ShareAccess::from_env().redact(&format!("{error:#}")))
+    })
+}
+
+/// Parses the arguments and runs the command.
+///
+/// # Errors
+///
+/// Fails on invalid arguments, a missing `BRAHMIN_SHARE_URL`, or any error from the operation.
+async fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let action = match args.as_slice() {
         [version] if version == "--version" || version == "-V" => {
@@ -76,6 +105,11 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Downloads a file beside `output` and renames it into place once its hash matches.
+///
+/// # Errors
+///
+/// Fails when the transfer fails, the hash differs, or `output` already exists.
 async fn download(
     backend: &impl ProtonBackend,
     share_url: &str,

@@ -1,25 +1,39 @@
 //! Shared native status bars and About content for the publisher and downloader.
+//!
+//! Everything here needs the `gui` feature. Both apps call these helpers so that their windows stay
+//! consistent. The look itself is described in `docs/core.md`.
 
 use std::time::Instant;
 
 use crate::palette;
 
+/// Width of one sprite frame in pixels.
 const WIDTH: usize = 64;
+/// Height of one sprite frame in pixels.
 const HEIGHT: usize = 32;
+/// Frames in the walk cycle.
 const FRAMES: usize = 8;
+/// Size of one RGBA frame.
 const FRAME_BYTES: usize = WIDTH * HEIGHT * 4;
 // Walking sprite reused from the MIT-licensed B-for-Brahmin mod manager.
+/// Eight frames stacked vertically, as unmultiplied RGBA facing right.
 const WALK: &[u8; FRAMES * FRAME_BYTES] = include_bytes!("../assets/brahmin-walk.rgba");
+/// Source repository linked from About.
 const REPOSITORY: &str = "https://github.com/o1crimsor1o/b_for_brahmin_downloader";
+/// Mod manager repository linked from About.
 const FAMILY: &str = "https://github.com/o1crimsor1o/b_for_brahmin";
 
+/// Animation state for the walking Brahmins.
 pub struct Herd {
+    /// Start of the animation, so motion follows time rather than frame rate.
     started: Instant,
+    /// Sprite sheet, uploaded the first time it is drawn.
     #[cfg(feature = "gui")]
     texture: Option<egui::TextureHandle>,
 }
 
 impl Herd {
+    /// Starts the animation now.
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
@@ -28,9 +42,11 @@ impl Herd {
         }
     }
 
-    fn steps(&self) -> [(usize, f32, bool); 2] {
+    /// Returns each walker's sprite frame, track position from 0 to 1, and whether it faces left.
+    /// `offsets` spaces the walkers along a two-unit round trip.
+    fn steps<const N: usize>(&self, offsets: [f64; N]) -> [(usize, f32, bool); N] {
         let seconds = self.started.elapsed().as_secs_f64();
-        [0.0, 0.45].map(|offset| {
+        offsets.map(|offset| {
             let stride = (seconds / 0.14 + offset * FRAMES as f64) as usize % FRAMES;
             let position = (seconds * 0.16 + offset).rem_euclid(2.0);
             let left = position >= 1.0;
@@ -45,6 +61,7 @@ impl Default for Herd {
     }
 }
 
+/// Describes this build in one line. `interface` names how it runs, such as `Desktop`.
 pub fn build(interface: &str) -> String {
     format!(
         "Version {} · {interface} · {} / {}",
@@ -54,6 +71,7 @@ pub fn build(interface: &str) -> String {
     )
 }
 
+/// Returns the labeled build details captured by `build.rs`.
 fn build_details() -> [(&'static str, &'static str); 5] {
     [
         ("Build target", env!("BRAHMIN_BUILD_TARGET")),
@@ -73,6 +91,8 @@ fn build_details() -> [(&'static str, &'static str); 5] {
     ]
 }
 
+/// Returns this process's resident memory for display, or `None` when the platform does not report
+/// it.
 pub fn memory() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -113,6 +133,7 @@ pub fn memory() -> Option<String> {
     }
 }
 
+/// Converts a palette color for egui.
 #[cfg(feature = "gui")]
 pub fn color32((r, g, b): palette::Rgb) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
@@ -188,7 +209,7 @@ pub fn gui_brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, role: &str) {
             ui.horizontal(|ui| {
                 ui.image((logo.id(), egui::vec2(42.0, 42.0)));
                 ui.label(
-                    egui::RichText::new("B-FOR-BRAHMIN")
+                    egui::RichText::new("B FOR BRAHMIN")
                         .size(28.0)
                         .strong()
                         .color(color32(TEXT)),
@@ -241,40 +262,57 @@ pub fn gui_heading(ui: &mut egui::Ui, title: impl AsRef<str>) {
     );
 }
 
+/// Draws the bottom status bar: two walking Brahmins above the status text.
 #[cfg(feature = "gui")]
 pub fn gui_status(ui: &mut egui::Ui, herd: &mut Herd, status: &str) {
-    use egui::{Color32, Pos2, Rect, Vec2};
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(100));
     egui::Panel::bottom("brahmin_status")
         .resizable(false)
         .show(ui, |ui| {
-            let steps = herd.steps();
-            let texture = herd.texture.get_or_insert_with(|| {
-                ui.ctx().load_texture(
-                    "brahmin-walk",
-                    egui::ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT * FRAMES], WALK),
-                    egui::TextureOptions::NEAREST,
-                )
-            });
-            let (track, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::hover());
-            let travel = (track.width() - 32.0).max(0.0);
-            let painter = ui.painter().with_clip_rect(track);
-            for (frame, position, left) in steps {
-                let origin = track.min + Vec2::new(position * travel, 0.0);
-                let image = Rect::from_min_size(origin, Vec2::new(32.0, 16.0));
-                let (start, end) = if left { (1.0, 0.0) } else { (0.0, 1.0) };
-                let uv = Rect {
-                    min: Pos2::new(start, frame as f32 / FRAMES as f32),
-                    max: Pos2::new(end, (frame + 1) as f32 / FRAMES as f32),
-                };
-                painter.image(texture.id(), image, uv, Color32::WHITE);
-            }
-            ui.label(egui::RichText::new(status));
+            gui_walk(ui, herd, 16.0, [0.0, 0.45]);
+            ui.label(status);
         });
 }
 
+/// Draws the downloader's larger herd of three walking Brahmins.
+#[cfg(feature = "gui")]
+pub fn gui_downloader_herd(ui: &mut egui::Ui, herd: &mut Herd) {
+    gui_walk(ui, herd, 32.0, [0.0, 0.68, 1.36]);
+}
+
+/// Draws walking Brahmins across the available width and keeps the animation repainting.
+#[cfg(feature = "gui")]
+fn gui_walk<const N: usize>(ui: &mut egui::Ui, herd: &mut Herd, height: f32, offsets: [f64; N]) {
+    use egui::{Color32, Pos2, Rect, Vec2};
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(100));
+    let steps = herd.steps(offsets);
+    let texture = herd.texture.get_or_insert_with(|| {
+        ui.ctx().load_texture(
+            "brahmin-walk",
+            egui::ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT * FRAMES], WALK),
+            egui::TextureOptions::NEAREST,
+        )
+    });
+    let (track, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height + 2.0),
+        egui::Sense::hover(),
+    );
+    let size = Vec2::new(height * WIDTH as f32 / HEIGHT as f32, height);
+    let travel = (track.width() - size.x).max(0.0);
+    let painter = ui.painter().with_clip_rect(track);
+    for (frame, position, left) in steps {
+        let origin = track.min + Vec2::new(position * travel, 0.0);
+        let image = Rect::from_min_size(origin, size);
+        let (start, end) = if left { (1.0, 0.0) } else { (0.0, 1.0) };
+        let uv = Rect {
+            min: Pos2::new(start, frame as f32 / FRAMES as f32),
+            max: Pos2::new(end, (frame + 1) as f32 / FRAMES as f32),
+        };
+        painter.image(texture.id(), image, uv, Color32::WHITE);
+    }
+}
+
+/// Draws the About view. `details` adds the app's own rows below the build details.
 #[cfg(feature = "gui")]
 pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -297,118 +335,9 @@ pub fn gui_about(ui: &mut egui::Ui, details: &[(&str, String)]) {
         });
         ui.separator();
         ui.hyperlink_to("Project repository", REPOSITORY);
-        ui.hyperlink_to("B-for-Brahmin mod manager", FAMILY);
-        ui.label("MIT License · o1crimsor1o");
+        ui.hyperlink_to("B for Brahmin mod manager", FAMILY);
+        ui.label("MIT License · o1CRiMSON1o");
     });
-}
-
-#[cfg(feature = "tui")]
-pub fn tui_color((r, g, b): palette::Rgb) -> ratatui::style::Color {
-    ratatui::style::Color::Rgb(r, g, b)
-}
-
-/// A titled box with a visible outline and the title in the accent color.
-#[cfg(feature = "tui")]
-pub fn tui_box<'a>() -> ratatui::widgets::Block<'a> {
-    use ratatui::style::{Modifier, Style};
-    ratatui::widgets::Block::bordered()
-        .border_style(Style::new().fg(tui_color(palette::BOX)))
-        .title_style(
-            Style::new()
-                .fg(tui_color(palette::ACCENT))
-                .add_modifier(Modifier::BOLD),
-        )
-}
-
-/// Paints the Brahmin background and text color behind the whole frame.
-#[cfg(feature = "tui")]
-pub fn tui_background(frame: &mut ratatui::Frame<'_>) {
-    let style = ratatui::style::Style::new()
-        .fg(tui_color(palette::TEXT))
-        .bg(tui_color(palette::BACKGROUND));
-    frame.render_widget(ratatui::widgets::Block::new().style(style), frame.area());
-}
-
-/// The selection bar: ink text on the accent color.
-#[cfg(feature = "tui")]
-pub fn tui_selected() -> ratatui::style::Style {
-    ratatui::style::Style::new()
-        .fg(tui_color(palette::INK))
-        .bg(tui_color(palette::ACCENT))
-        .add_modifier(ratatui::style::Modifier::BOLD)
-}
-
-/// Keep external values on a single terminal line and strip terminal controls.
-#[cfg(feature = "tui")]
-pub fn terminal_text(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect()
-}
-
-#[cfg(feature = "tui")]
-pub fn tui_about(
-    details: &[(&str, String)],
-    area: ratatui::layout::Rect,
-    scroll: &mut u16,
-) -> ratatui::widgets::Paragraph<'static> {
-    let mut lines = vec![build("Terminal"), String::new()];
-    if let Some(memory) = memory() {
-        lines.push(memory);
-    }
-    lines.extend(
-        build_details()
-            .into_iter()
-            .map(|(label, value)| format!("{label}  {value}")),
-    );
-    lines.push(String::new());
-    lines.extend(
-        details
-            .iter()
-            .map(|(label, value)| format!("{label}  {}", terminal_text(value))),
-    );
-    lines.extend([
-        String::new(),
-        REPOSITORY.into(),
-        FAMILY.into(),
-        "MIT License · o1crimsor1o".into(),
-    ]);
-    settings::tui_document("About", lines.join("\n"), area, scroll)
-}
-
-#[cfg(feature = "tui")]
-pub fn tui_status(herd: &Herd, status: &str, width: u16) -> ratatui::widgets::Paragraph<'static> {
-    use ratatui::{
-        style::{Color, Stylize},
-        text::{Line, Span},
-        widgets::{Paragraph, Wrap},
-    };
-    let width = usize::from(width);
-    let mut track = vec![Span::raw(" "); width];
-    let travel = width.saturating_sub(8);
-    for (frame, position, left) in herd.steps() {
-        let offset = (position * travel as f32) as usize;
-        for column in 0..8 {
-            let x = if left { 7 - column } else { column } * 8 + 4;
-            let pixel = |y: usize| {
-                let i = frame * FRAME_BYTES + (y * WIDTH + x) * 4;
-                (WALK[i + 3] >= 128).then(|| Color::Rgb(WALK[i], WALK[i + 1], WALK[i + 2]))
-            };
-            let span = match (pixel(10), pixel(23)) {
-                (Some(top), Some(bottom)) => Span::raw("▀").fg(top).bg(bottom),
-                (Some(top), None) => Span::raw("▀").fg(top),
-                (None, Some(bottom)) => Span::raw("▄").fg(bottom),
-                (None, None) => continue,
-            };
-            if let Some(cell) = track.get_mut(offset + column) {
-                *cell = span;
-            }
-        }
-    }
-    Paragraph::new(vec![Line::from(track), Line::from(terminal_text(status))])
-        .bg(tui_color(palette::BACKGROUND))
-        .wrap(Wrap { trim: false })
 }
 
 mod settings;

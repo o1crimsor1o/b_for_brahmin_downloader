@@ -1,31 +1,48 @@
+//! The Settings form, Error log, Help, and navigation bar used by both apps.
+//!
+//! Settings live in memory only. Nothing here writes the Viewer link or password to disk.
+
 use std::{collections::VecDeque, time::SystemTime};
 
 use crate::share_settings::{ShareAccess, VIEWER_LINK_HELP};
 
+/// Tells users where to fix a missing or invalid Viewer link.
 pub const SETTINGS_LOCATION: &str = "Open Settings → Proton Drive Viewer link.";
+/// Explains how long Settings changes last.
 pub const SESSION_HELP: &str = "Changes apply until you close the app.";
 
+/// The view that fills the app window.
 #[derive(Default)]
 pub enum Screen {
+    /// The app's own main view.
     #[default]
     Main,
+    /// Settings, with a draft that is discarded unless applied.
     Settings(SettingsForm),
+    /// Errors from this session.
     Errors,
-    Help(u16),
-    About(u16),
+    /// The walkthrough.
+    Help,
+    /// Version and build details.
+    About,
 }
 
+/// An unapplied draft of the Settings fields.
 pub struct SettingsForm {
+    /// Draft Viewer link and password.
     pub access: ShareAccess,
+    /// Draft folder. Its meaning is set by the app.
     pub directory: String,
+    /// Label of the folder field.
     label: &'static str,
+    /// Explanation under the folder field.
     help: &'static str,
+    /// Whether the Viewer link is shown instead of masked.
     show_viewer_link: bool,
-    #[cfg(feature = "tui")]
-    field: usize,
 }
 
 impl SettingsForm {
+    /// Creates a draft from the current settings, with the Viewer link masked.
     pub fn new(
         access: ShareAccess,
         directory: String,
@@ -38,30 +55,36 @@ impl SettingsForm {
             label,
             help,
             show_viewer_link: false,
-            #[cfg(feature = "tui")]
-            field: 0,
         }
     }
 
+    /// Shows the Viewer link as plain text, so the user can check what was pasted.
     pub fn show_viewer_link(mut self) -> Self {
         self.show_viewer_link = true;
         self
     }
 
+    /// Trims and checks the draft's Viewer link.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the link is missing or malformed.
     pub fn validate(&mut self) -> anyhow::Result<()> {
         self.access.link = self.access.link.trim().to_owned();
         self.access.validate(SETTINGS_LOCATION)
     }
 }
 
+/// The latest errors from this session, newest first. Entries are redacted before they are stored.
 #[derive(Default)]
 pub struct ErrorLog {
+    /// Up to 30 formatted entries.
     entries: VecDeque<String>,
-    #[cfg(feature = "tui")]
-    scroll: u16,
 }
 
 impl ErrorLog {
+    /// Adds an error and returns a redacted one-line summary for the status bar. `access` holds the
+    /// secrets to hide.
     pub fn record(
         &mut self,
         operation: &str,
@@ -69,6 +92,7 @@ impl ErrorLog {
         access: &ShareAccess,
     ) -> String {
         let detail = access.redact(&format!("{error:#}"));
+        // One remote error can be very long. Cap it so the log stays readable.
         let detail: String = detail.chars().take(8192).collect();
         let seconds = SystemTime::UNIX_EPOCH
             .elapsed()
@@ -83,13 +107,10 @@ impl ErrorLog {
             seconds / 60 % 60,
             seconds % 60
         ));
-        #[cfg(feature = "tui")]
-        {
-            self.scroll = 0;
-        }
         format!("{operation}: {}", access.redact(&error.to_string()))
     }
 
+    /// Returns the whole log as text.
     fn text(&self) -> String {
         if self.entries.is_empty() {
             return "No errors this session.".to_owned();
@@ -101,11 +122,13 @@ impl ErrorLog {
             .join("\n\n")
     }
 
+    /// Draws the log as a full view.
     #[cfg(feature = "gui")]
     pub fn gui(&self, ui: &mut egui::Ui) {
         self.gui_panel(ui, "Error log");
     }
 
+    /// Draws the log under a custom title, which also identifies its scroll area.
     #[cfg(feature = "gui")]
     pub fn gui_panel(&self, ui: &mut egui::Ui, title: &'static str) {
         super::gui_heading(ui, title);
@@ -113,60 +136,9 @@ impl ErrorLog {
             ui.add(egui::Label::new(self.text()).selectable(true));
         });
     }
-
-    #[cfg(feature = "tui")]
-    pub fn scroll(&mut self, down: bool) {
-        self.scroll = if down {
-            self.scroll.saturating_add(1)
-        } else {
-            self.scroll.saturating_sub(1)
-        };
-    }
-
-    #[cfg(feature = "tui")]
-    pub fn tui(&mut self, area: ratatui::layout::Rect) -> ratatui::widgets::Paragraph<'static> {
-        self.tui_panel(area, "Error log")
-    }
-
-    #[cfg(feature = "tui")]
-    pub fn tui_panel(
-        &mut self,
-        area: ratatui::layout::Rect,
-        title: &'static str,
-    ) -> ratatui::widgets::Paragraph<'static> {
-        let text = self
-            .text()
-            .lines()
-            .map(super::terminal_text)
-            .collect::<Vec<_>>()
-            .join("\n");
-        tui_document(title, text, area, &mut self.scroll)
-    }
 }
 
-#[cfg(feature = "tui")]
-pub(super) fn tui_document(
-    title: &'static str,
-    text: String,
-    area: ratatui::layout::Rect,
-    scroll: &mut u16,
-) -> ratatui::widgets::Paragraph<'static> {
-    use ratatui::widgets::{Paragraph, Wrap};
-    let block = super::tui_box().title(title);
-    let inner = block.inner(area);
-    let width = usize::from(inner.width).max(1);
-    let lines: usize = text
-        .lines()
-        .map(|line| line.chars().count().div_ceil((width / 2).max(1)).max(1))
-        .sum();
-    let max_scroll = lines.saturating_sub(usize::from(inner.height));
-    *scroll = (*scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
-    Paragraph::new(text)
-        .block(block)
-        .wrap(Wrap { trim: true })
-        .scroll((*scroll, 0))
-}
-
+/// Draws help as titled sections.
 #[cfg(feature = "gui")]
 pub fn gui_help(ui: &mut egui::Ui, sections: &[(&str, &str)]) {
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -178,35 +150,7 @@ pub fn gui_help(ui: &mut egui::Ui, sections: &[(&str, &str)]) {
     });
 }
 
-#[cfg(feature = "tui")]
-pub fn tui_help(
-    sections: &[(&str, &str)],
-    area: ratatui::layout::Rect,
-    scroll: &mut u16,
-) -> ratatui::widgets::Paragraph<'static> {
-    let text = sections
-        .iter()
-        .map(|(title, instruction)| format!("{title}\n{instruction}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    tui_document("Help", text, area, scroll)
-}
-
-#[cfg(feature = "tui")]
-pub fn document_key(scroll: &mut u16, key: crossterm::event::KeyCode, back: char) -> bool {
-    use crossterm::event::KeyCode;
-    match key {
-        KeyCode::Up => *scroll = scroll.saturating_sub(1),
-        KeyCode::Down => *scroll = scroll.saturating_add(1),
-        KeyCode::PageUp => *scroll = scroll.saturating_sub(5),
-        KeyCode::PageDown => *scroll = scroll.saturating_add(5),
-        KeyCode::Esc => return true,
-        KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&back) => return true,
-        _ => {}
-    }
-    false
-}
-
+/// Returns a single-line text field in the size used by both apps.
 #[cfg(feature = "gui")]
 pub fn gui_text_input(value: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(value)
@@ -218,6 +162,8 @@ pub fn gui_text_input(value: &mut String) -> egui::TextEdit<'_> {
 #[cfg(feature = "gui")]
 impl SettingsForm {
     /// Returns true when the user requests to apply this draft.
+    ///
+    /// Draws the form.
     pub fn gui(&mut self, ui: &mut egui::Ui) -> bool {
         super::gui_heading(ui, "Settings");
         ui.label(VIEWER_LINK_HELP);
@@ -241,133 +187,10 @@ impl SettingsForm {
     }
 }
 
-#[cfg(feature = "tui")]
-impl SettingsForm {
-    pub fn tui(&self) -> ratatui::widgets::Paragraph<'static> {
-        use ratatui::{
-            text::Line,
-            widgets::{Paragraph, Wrap},
-        };
-        let masked = |secret: &str, empty: &'static str| {
-            if secret.is_empty() {
-                empty
-            } else {
-                "Entered (hidden)"
-            }
-        };
-        let focus = super::tui_selected();
-        let link = if self.show_viewer_link && !self.access.link.is_empty() {
-            super::terminal_text(&self.access.link)
-        } else {
-            masked(&self.access.link, "Paste the full link here").to_owned()
-        };
-        let mut lines: Vec<_> = [
-            ("Viewer link", link),
-            (
-                "Share password",
-                masked(&self.access.password, "Leave blank unless set separately").to_owned(),
-            ),
-            (self.label, super::terminal_text(&self.directory)),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (label, value))| {
-            let editing = index == self.field;
-            let marker = if editing {
-                "Editing → "
-            } else {
-                "          "
-            };
-            let line = Line::from(format!("{marker}{label}: {value}"));
-            if editing { line.style(focus) } else { line }
-        })
-        .collect();
-        lines.extend([
-            Line::from(""),
-            Line::from("Type or use your terminal's Paste command in the highlighted field."),
-            Line::from(VIEWER_LINK_HELP),
-            Line::from(self.help),
-            Line::from(SESSION_HELP),
-        ]);
-        Paragraph::new(lines)
-            .block(super::tui_box().title("Settings"))
-            .wrap(Wrap { trim: false })
-    }
-
-    /// Tab selects a field. Editing appends text, and Ctrl+U clears the current value.
-    pub fn input(&mut self, event: crossterm::event::Event) -> bool {
-        use crossterm::event::{Event, KeyCode, KeyEventKind};
-        let field = match self.field {
-            0 => &mut self.access.link,
-            1 => &mut self.access.password,
-            _ => &mut self.directory,
-        };
-        let Event::Key(key) = &event else {
-            edit_text(field, event);
-            return false;
-        };
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return false;
-        }
-        match key.code {
-            KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % 3,
-            KeyCode::BackTab | KeyCode::Up => self.field = (self.field + 2) % 3,
-            KeyCode::Enter => return true,
-            _ => edit_text(field, event),
-        }
-        false
-    }
-}
-
-#[cfg(feature = "tui")]
-pub fn edit_text(field: &mut String, event: crossterm::event::Event) {
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-    match event {
-        Event::Paste(text) => field.extend(text.chars().filter(|ch| !ch.is_control())),
-        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-            match key.code {
-                KeyCode::Backspace => {
-                    field.pop();
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    field.clear()
-                }
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && !ch.is_control() =>
-                {
-                    field.push(ch)
-                }
-                _ => {}
-            }
-        }
-        _ => {}
-    }
-}
-
-#[cfg(feature = "tui")]
-pub struct BracketedPaste;
-
-#[cfg(feature = "tui")]
-impl BracketedPaste {
-    pub fn enable() -> std::io::Result<Self> {
-        crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-        Ok(Self)
-    }
-}
-
-#[cfg(feature = "tui")]
-impl Drop for BracketedPaste {
-    fn drop(&mut self) {
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
-    }
-}
-
-#[cfg(feature = "tui")]
-pub const SETTINGS_KEYS: &str = "Tab Next field    Ctrl+U Clear field    Enter Apply    Esc Back";
-
+/// Draws the navigation bar and switches `screen` on a click.
+///
+/// `main` labels the app's own view. `open_settings` builds a fresh draft and is called only when
+/// Settings is not already open, so a click never discards edits.
 #[cfg(feature = "gui")]
 pub fn gui_navigation(
     ui: &mut egui::Ui,
@@ -400,17 +223,17 @@ pub fn gui_navigation(
             *screen = Screen::Errors;
         }
         if ui
-            .selectable_label(matches!(screen, Screen::Help(_)), "Help")
+            .selectable_label(matches!(screen, Screen::Help), "Help")
             .clicked()
-            && !matches!(screen, Screen::Help(_))
+            && !matches!(screen, Screen::Help)
         {
-            *screen = Screen::Help(0);
+            *screen = Screen::Help;
         }
         if ui
-            .selectable_label(matches!(screen, Screen::About(_)), "About")
+            .selectable_label(matches!(screen, Screen::About), "About")
             .clicked()
         {
-            *screen = Screen::About(0);
+            *screen = Screen::About;
         }
     });
 }

@@ -1,0 +1,55 @@
+# Maintainer: o1crimsor1o
+#
+# Builds the latest main branch of the private repo over SSH, so your GitHub SSH key must be loaded.
+#   cd packaging/arch && makepkg -si
+# `make aur` from the repository root builds the checkout's HEAD instead.
+
+pkgname=b-for-brahmin-downloader-git
+_repo=b_for_brahmin_downloader
+pkgver=0.37.6
+pkgrel=1
+pkgdesc='B for Brahmin Publisher: share Fallout 76 mods and mod packs'
+arch=('x86_64')
+url='https://github.com/o1crimsor1o/b_for_brahmin_downloader'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libxkbcommon')
+optdepends=('wayland: Publisher on Wayland'
+            'libxcursor: Publisher on X11'
+            'libxi: Publisher on X11'
+            'libxrandr: Publisher on X11'
+            'libxkbcommon-x11: Publisher on X11')
+makedepends=('git' 'rustup')
+# makepkg's LTO turns aws-lc-sys's C code into bitcode that Rust's linker can't use.
+options=('!lto')
+provides=('b-for-brahmin-downloader')
+conflicts=('b-for-brahmin-downloader')
+source=("$_repo::git+ssh://git@github.com/o1crimsor1o/$_repo.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_repo"
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_repo"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_repo"
+  make linux CARGO_ARGS=--frozen
+}
+
+check() {
+  cd "$_repo"
+  cargo test --workspace --frozen
+}
+
+package() {
+  cd "$_repo"
+  make install DESTDIR="$pkgdir" PREFIX=/usr CARGO_ARGS=--frozen
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

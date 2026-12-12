@@ -1,3 +1,78 @@
+# Current plan — one curated Fallout 76 pack
+
+Here is the plan behind the apps. Players can start with the [pack installer guide](docs/mod-packs.md#install-or-update-a-pack). If you make packs, use the [publisher guide](docs/mod-packs.md#make-a-pack-on-linux). The historical plan further down keeps the older design notes.
+
+Publish from B for Brahmin on Linux. Friends keep one Windows EXE and reopen it to install or update the current pack on Steam or Xbox/Game Pass. Pack changes do not require a new EXE. Release a new EXE for installer fixes or features. The historical plan below documents the existing catalog tools. Reuse their Proton backend, hashing, and native UI components.
+
+## B for Brahmin
+
+- Replace Share and Export on the Mods screen with **Make mod pack** (now **Publish Mod Pack** in the GUI) in the Linux GUI and TUI. Save an **NSFW** toggle and **Pack Files** settings per mod across restarts and profiles. Existing mods start unmarked. Capture currently installed and enabled mods in the manager's master load order, resolving deployment aliases to real archive names and preserving each archive's list assignment.
+- In **Pack Files**, show managed archives, **Add File** for mod-specific configs, and **Add Dependency** for shared bundles. Confirm install destinations. For example, attach the VATS Priority JSON to its mod and link the reusable xScal loader and address-library bundle. Preview consumers of each dependency.
+- Discover candidate xScal files in the configured game folder and offer browsing. Identify dxgi.dll before treating it as xScal. Save explicit bundles of plugins, signatures, configs, and data. Exclude logs, cache, saved state, and authentication data by default.
+- Reopen the saved publishing setup, refresh the enabled mod selection, and show changes since publication. Preview default and NSFW selections, download sizes, archive lists and their length checks, sources, destinations, and dependencies. Link issues to **Pack Files**. Offer **Open Publisher Setup** if Proton checks fail. Keep routine publishing in Make mod pack.
+
+## Incremental Linux publishing
+
+- Check available staging space and show space required before taking a snapshot. Show **Checking local files** separately from uploading. Hash staged bytes with SHA-256, including files whose sizes and timestamps are unchanged. Review and upload the same snapshot. Retain it for retry and clean it up after completion or when an abandoned draft is discarded.
+- Store payloads by full SHA-256. Keep real filenames and Windows destinations in the manifest. Compare hashes, destinations, archive order and list assignments, NSFW flags, and file ownership before assigning a release number. Ignore local source paths and generated timestamps. Preview uploads, reused files, removals, metadata-only changes, and total upload bytes.
+- Upload only new, changed, or missing payloads. Check the Viewer listing and size for previously verified objects. Fully hash new, repaired, or suspect objects through the Viewer link. Reuse retained payloads for renames and re-added mods. An identical, intact release reports **No changes to publish**. Repair missing objects for an unchanged release without issuing a duplicate release.
+- Serialize publishing and cleanup for the pack. Retain payloads referenced by the current release, rollback releases, or pending publishes. If a required payload cannot be repaired from the snapshot, stop before promotion.
+
+## Linux publisher and trusted current release
+
+- Pass a versioned JSON handoff directly to brahmin-admin with mod IDs, NSFW flags, ordered archive names and list assignments, sources, typed destinations, and file ownership. Block missing required files and Windows destination collisions. Flag possible personal data. Record source, version, and redistribution status. Require individual approval for executable files and reuse it only for the same hash and destination. Upload a staged snapshot and return changed files for review.
+- Use one permanent pack ID. Publish immutable versioned manifests and payloads with sizes and SHA-256 hashes. Verify through the recipient's Viewer link, then replace one signed current-release record as the last remote write. Sign the pack ID, monotonically increasing publication number, release version, manifest path and hash, and minimum installer version or an unavailable state. Persist the highest verified publication number on Windows and reject older records. An intentional rollback publishes a higher number pointing to a retained known-good release.
+- Keep signing credentials on Linux and back up the private key. Embed the verification key and long-lived read-only share link in the EXE. Document key and link recovery, including when a replacement EXE is needed. Keep previous releases needed for rollback. Retiring the current release publishes a signed unavailable record or promotes a known-good release.
+- Show checking, upload, verification, and publication progress. Persist the intended promotion and verified progress. After a timeout, fetch and verify the signed current record. If it matches the intended promotion, mark the publish complete with the same publication number. Otherwise resume from the last verified step. Build the Windows template through the installer release workflow, code-sign the final EXE when configured, and show signing status and **Open EXE Folder**.
+
+## Windows installer
+
+- Open to the current pack with **Install Current Pack**, **Update Pack**, or **You're Up to Date**. Detect Steam and Xbox/Game Pass and offer a folder picker. Check write access, space for staging and backups, a running game, and concurrent installers before downloading. Use normal user permissions. Explain each blocker and provide a next action. If Proton is unavailable, leave the installed pack usable. If the installer is too old, explain before downloading payloads.
+- Verify the signed record, manifest hash, and selected payload hashes before changing files. Reuse verified downloads and matching local files. Download only missing or changed bytes and apply metadata-only updates without downloading identical payloads. For an updated mod config, compare local bytes with the last installed hash. Back up and replace an unedited copy. Keep a player-edited copy by default and offer to apply the published copy. Treat NSFW choices as install preferences. Keep them off by default, remember surviving choices on updates, leave new NSFW mods unchecked, and require explicit opt-in for NSFW dependencies. Resolve shared bundles once.
+- Limit destinations to validated game and Fallout 76 Documents paths, checking Windows path collisions and symlink or junction escapes. Install archives in Data. Install xScal's dxgi.dll and xscal.ini beside the executable, plugins in Data/XSCAL/Plugins, and the bundled address libraries in Data/XSCAL/AddressLibrary. Copy a supplied xScal loadorder.txt as an ordinary dependency file to its declared path. xScal selects the library for the running game.
+- A publisher can include ReShade files at explicit destinations or omit them. The installer treats them as ordinary payloads and reports occupied destinations through its normal file conflict checks.
+- Show stage and byte progress with a Brahmin carrying cargo. Save recovery records and backups before writing. Roll back failures and recover on relaunch before retrying. Track pack ownership for updates, NSFW opt-out, and **Undo Last Install**. Preserve player-edited files and dependencies still needed. Provide **Copy Error Details** with version, storefront, build, failed step, and next action, omitting secrets, usernames, and full paths.
+
+## Finish or undo the config
+
+- Write one EDIT_ME_ModPack_Archive.ini beside the storefront’s custom INI in the actual Windows Documents/My Games/Fallout 76 folder, including redirected Documents. Include [Archive], bInvalidateOlderFiles=1, and the populated sResourceArchive2List and sResourceIndexFileList for the installed selection, using real names in master order.
+- Offer **Copy Ready-to-Paste Config**, **Open Custom INI**, and **Open Config Folder**. Use the default text editor with Notepad fallback and offer **Create and Open** if absent. Read the current INI each time. Preserve unrelated keys and archives, remove stale pack entries, and give an example and exact manual edits for ambiguous files.
+- **Preview Config Changes** previews the same merge and asks for confirmation. Refresh the preview if the file changed, back up the INI, and save atomically. **Check My Config** reports missing or stale entries, incorrect order or list assignment, and duplicate sections. After undo, offer both config choices to restore prior pack entries or remove only the undone entries while preserving later edits.
+
+## Current implementation status
+
+- Linux publisher prototype builds and previews manifests, signs releases, and uploads and verifies changed payloads before promoting the current record. The publisher journals pending promotions and exposes release history, rollback, and retirement through the CLI. The CLI can also unretain releases and preview or trash eligible payloads after seven days. The Publisher GUI exposes those operations and requires a fresh reviewed cleanup preview before moving files to Trash. Live Proton QA remains pending.
+- B for Brahmin GUI exports a draft with real archive names and both load-order lists. Per-mod NSFW flags persist in the manager GUI and are exported. The reviewed publish handoff works when configured through the publisher environment. The manager GUI has a dedicated editor for reusable dependency bundles with explicit file destinations and linked mods. Shared files are included once and follow the selected consuming mods.
+- The client verifies signed release records and stages missing payloads in a cache. The CLI can apply, update, recover, and undo pack-owned files in explicitly selected game and Documents directories. The prototype pack GUI checks Steam registry roots and library manifests, secondary-drive Xbox locations, Xbox install-root markers, and registered packages. It offers a folder picker and lets players choose when both editions are detected. Config actions use the selected storefront’s INI. It supports individual NSFW opt-ins, the walking Brahmin animation, and the archive snippet, merge preview, backup, apply, and config check. The reusable EXE has a build target. The installer checks game processes and free space and exposes GUI undo with config cleanup. The installer delivers bundled xScal files as ordinary pack payloads. xScal handles game compatibility at runtime. Manifests carry file ownership for standard and optional mods. The signed installer target automates Authenticode signing, timestamping, and verification with operator-supplied credentials. Guided conflicts and native verification remain pending.
+- Publisher and Downloader GUIs use the shared high-resolution badge generated by the sibling branding repository. The installer shows three walking Brahmins. The approved cow-costumed rider illustration is in `brahmin-core/assets` and is not used yet. The terminal interfaces were removed in 0.35.0. See the sibling branding plan for the app-by-app rollout.
+
+## Resume from the 0.24.0 checkpoint
+
+The publisher CLI journals promotions, supports history, rollback and retirement, and previews or trashes eligible payloads after the seven-day grace period.
+
+Downloader 0.25.1 drops Brahmin's xScal compatibility checks. Old manifests and drafts remain readable, and bundled files retain their declared destinations. The installer previews releases, occupied destinations, removals, and download size before applying. Manager previews new uploads, reusable files, removals, and local staging space. The Publisher GUI can build a signed EXE. ReShade and xScal use the ordinary pack-file workflow, including xScal's loadorder.txt. Continue with live release verification.
+
+## Remaining release work
+
+### Installer preflight and recovery
+
+- Check both game processes and free space on each affected volume for missing downloads, backups, and temporary replacements. Recheck activity and destinations before writing. Show a clear next action for each blocker.
+- Verify journaled file replacement, interruption recovery, **Undo Last Install**, and **Check My Config** on each native storefront. Verify that config cleanup preserves later player edits and unrelated INI entries.
+
+### Publisher history, rollback, and cleanup
+
+- Persist history and the intended signed promotion per pack and Proton share before replacing the current record. On retry, verify the remote record first. Finalize an already accepted promotion with the same publication number. Stop if an unexpected publication is current.
+- Release history, **Restore earlier release…**, and **Clear Live Production…** are available. Verify retained manifests and payloads before rolling back under a higher publication number. Publish a signed unavailable record when retiring. Existing installs remain usable offline.
+- Retain releases by default. Preview reclaimed files and bytes. Under the publisher lock, move only pack-owned payloads to Trash at least seven days after their last current, retained, or pending reference is removed. Stop if history is incomplete or any required manifest fails verification.
+
+### Verification and rollout
+
+Run the regression scenarios in [the QA checklist](docs/qa.md#remaining-release-work). Before distribution, use the same EXE to install and update on native Steam and Xbox/Game Pass against a disposable Proton share.
+
+---
+
+# Historical catalog distribution plan
+
 # AI-to-AI Implementation Plan: B-for-Brahmin Mod & App Distribution Ecosystem
 
 > **DIRECTIVE TO IMPLEMENTING AGENT (Claude / ChatGPT):**
@@ -11,18 +86,15 @@
 
 ## Current status
 
-The workspace is at **0.20.0** on `development`. The
-companion B for Brahmin exporter is at **0.38.0** on its `development` branch. Linux has separate publisher and downloader GUI and
-TUI executables. Windows has separate downloader GUI and TUI executables.
-Each variant also exposes CLI commands. See the
+Linux ships the Publisher GUI. Windows ships the Downloader GUI and pack installer. See the
 [build matrix](README.md#build-with-make).
 
 | Area | Available now | Open work |
 | --- | --- | --- |
 | Shared native interfaces | Animated Brahmin status bar, Settings with larger desktop input fields, Help, session Error log with credential redaction, and About with compiler, target, profile, Git revision and date, and resident memory | Persistent settings and exportable redacted diagnostics |
-| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI, TUI, and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, CLI private catalog backup and restore, in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI, TUI, and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Backup controls in the UI, app publishing |
-| Linux and Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, and recovery of interrupted installs | Installed-version tracking, multi-download queue, cached catalog, app downloads and updates |
-| Release verification | 0.17.0 workspace tests, formatting, Clippy, and a Linux TUI profile round trip. Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
+| Linux publisher | CLI catalog import and planning, saved-profile import preview and apply in the GUI and CLI, expandable upload selection and mod editing with direct Nexus Mods search, local manifest generation, verified initial and additive publishing, private catalog backup and restore in the CLI and GUI, app publishing from the private catalog (`app-set`), in-app Proton Drive setup checks, queued preset edits, remote inventory with single-file and unreferenced-file trash, a binding publish preview in the GUI and CLI (`--dry-run`), content-addressed replacement and unpublishing, and rollback to a saved public catalog | Editing apps in the GUI |
+| Windows downloader | Library detection and destination override, publisher-defined presets and manual catalog refresh, verified single-bundle installs with disk-space checks and config preservation, live status and errors below the catalog, transfer progress and rate, retries, cancellation, verified staging reused across restarts with a clear-kept-downloads control, recovery of interrupted installs, Installed and Update available marks, removal of files an update drops, uninstalling single or unpublished mods, a saved sequential download queue, a cached catalog shown at startup and offline, and app downloads and updates into an apps folder | Concurrent downloads and speed limits, self-update, first-run app bootstrap |
+| Release verification | 0.22.0 workspace tests (0.22.0 queue, apps, and cache not yet live-tested), 0.21.0, formatting, Clippy (default, TUI-only, GUI-only, and Windows), and live publisher and downloader runs on a disposable share ([QA](docs/qa.md)). Earlier milestones covered staged Linux installs, Windows cross-builds, Linux TUI smoke tests, and the Windows CLI under Wine | Current interactive Linux GUI and native Windows QA, live profile publishing and refresh, clean-machine packaging and upgrade checks |
 
 Priorities for upcoming releases, in order:
 
@@ -35,14 +107,16 @@ Priorities for upcoming releases, in order:
    every public write and refuses stale plans. The public catalog follows the
    private catalog. New and changed files upload to `mods/<sha256>/<filename>`,
    so the live catalog keeps pointing at verified files during publication.
-   Removed and replaced files stay on Drive until **Show remote** moves
+   Removed and replaced files stay on Drive until **View remote files** moves
    unreferenced files to Trash. The outgoing catalog is saved to the private
    archive before each publish, and **Roll back** republishes a saved one.
    Files remain public until a remote operation removes them.
 3. **Long-transfer recovery.** Available in 0.18.0: bytes transferred, rate,
    and retry status; cancellation; verified staged files reused across
    restarts; and an install record that finishes interrupted installs.
-   Remaining work is installed-version tracking and a multi-download queue.
+   Available in 0.21.0: installed-version tracking, update cleanup, and
+   uninstalling. Available in 0.22.0: a saved sequential download queue.
+   Remaining work is concurrent downloads and a speed limit.
    Transfers restart a file from its first byte because the public-link
    client has no ranged downloads.
 4. **Release readiness.** Verify install, launch, settings, keyboard navigation,
@@ -374,7 +448,7 @@ Both the **Client Downloader App** and the **Publisher / Admin App** must open w
 
 * **Persistent Resumable Queue (`download_queue.json`):** Save the active download queue and per-file completion markers to disk continuously. If the app crashes, the user reboots, or Wi-Fi drops during a multi-hour 65 GB download, relaunching automatically resumes remaining files without redownloading already-verified ones.
 
-* **Local State Tracking & Reference-Counted Orphan Cleanup (`installed_mods.json`):** Maintain a lightweight `installed_mods.json` alongside the client storing installed mod IDs, versions, and exact filenames.
+* **Local State Tracking & Reference-Counted Orphan Cleanup (`installed_mods.json`):** Maintain a lightweight `installed_mods.json` in the mods directory's `.staging/` storing installed mod IDs, versions, and exact filenames with each file's SHA-256 and size. Only remove a file whose contents still match the record, so user edits survive.
 
   * Display **Installed** / **Update Available** badges in the UI (ignoring local edits to `install_if_missing` config files).
 
@@ -509,7 +583,7 @@ Provide an **"Import from B-for-Brahmin JSON"** action (file picker, drag-and-dr
 
    * **Auto-Policy Mapping:** For newly added files, map `kind == "config"` -> `"update_policy": "install_if_missing"`, and `kind == "archive"` / `"other"` (or omitted) -> `"update_policy": "overwrite"` (falling back to extension heuristics `.json`/`.ini` -> `install_if_missing` when `kind` is omitted).
 
-   * **Profile-to-Preset Sync (implemented):** Use Import profile in the GUI or TUI, or `import --preset` on the CLI. Preview the enabled mods in saved load order and the existing members that will be removed. Applying updates the preset membership in `admin_catalog.json` and retains the mod records.
+   * **Profile-to-Preset Sync (implemented):** Use Import profile in the GUI, or `import --preset` on the CLI. Preview the enabled mods in saved load order and the existing members that will be removed. Applying updates the preset membership in `admin_catalog.json` and retains the mod records.
 
 3. **Disk Hashing & Import Diff Preview:**
 
@@ -563,12 +637,12 @@ Provide full CRUD management for `admin_catalog.json` (which compiles down to `f
 
 ## 6. Implementation phases
 
-| Phase | Status at 0.20.0 |
+| Phase | Status at 0.22.0 |
 | --- | --- |
-| 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, and rollback passed. Quota and move checks remain open. |
-| 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. Queue and installed-state schemas are ready for downloader integration. |
-| 2. Linux publisher | Native GUI, TUI, and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, and private backup and restore. App publishing remains open. |
-| 3. Linux and Windows downloader | Native GUI, TUI, and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, and restart recovery. Installed-state tracking and the planned Tauri workflow remain open. |
+| 0. Proton Drive spike | Probe implemented. Live anonymous listing, verified downloads, content-addressed replacement, Trash cleanup, rollback, replace-upload storage use, and moves between the public and private folders passed. |
+| 1. Shared core and assets | Schemas, backend abstraction, validation, streaming hashes, export merge, directory detection, and shared assets are available. The downloader uses the installed-state schema; the queue schema backs the interrupted-install record. |
+| 2. Linux publisher | Native GUI and CLI support catalog management, saved-profile import, publishing with preview, content-addressed replacement, unpublishing, unreferenced-file cleanup, rollback, private backup and restore, and app publishing from the CLI. App editing in the GUI remains open. |
+| 3. Windows downloader | Native GUI and CLI support browsing, refresh, verified single-bundle installation, progress, retries, cancellation, restart recovery, installed-state tracking with update cleanup, uninstalling, a saved download queue, a cached catalog, and app downloads. Self-update and the planned Tauri workflow remain open. |
 | 4. End-to-end verification | Local profile round trip and earlier live download and private backup checks passed. Continue live publisher, interactive desktop, and packaging QA. |
 
 

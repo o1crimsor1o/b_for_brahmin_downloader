@@ -1,5 +1,52 @@
 # Proton Drive QA
 
+Use this checklist when you're trying a release before sending it to friends. Use a separate Proton Drive folder and a test copy of Fallout 76. The dated notes further down record what was checked on older versions.
+
+## Shared branding QA
+
+- With the branding and app repositories checked out side by side, run `python3 ../b_for_brahmin_branding/tools/build_assets.py --workspace .. --check` from the downloader root.
+- Open Publisher on Linux and Downloader on Windows and check the shared pink badge in each title bar and window icon. On Windows, check that Explorer and the taskbar show the badge with the download glyph for the GUI and pack installer EXEs. Once the pack installer progress screen is implemented, check that it uses the approved rider illustration.
+- Open the Downloader and Mod Pack desktop windows. Check that three Brahmins walk along the footer while the window is idle and during download activity. Check that the download status and progress stay readable.
+- Asset sync and 45 downloader workspace tests passed locally. Interactive colour, resize, and native Windows checks remain pending.
+
+## Windows download QA without Fallout 76
+
+Use the extracted QA bundle and run `Start-QA.cmd`. It passes `--qa-root` to the pack-specific installer and selects the scratch `Game` and `Config` folders. The empty `Game/Fallout76.exe` is a folder-detection marker. After the preview, click **Start download**. QA installs one verified file of at most 64 MiB from the live signed pack and prefers a configured archive so you can check its INI entry. Use the ordinary launcher for a full-pack install.
+
+## Local pack installation prototype
+
+The fixture-directory test covers installation, updating, rollback of an interrupted file operation, undo, and preservation of a locally edited file. It passed on Linux. The prototype accepts explicit game and Documents paths. A fixture verifies a Steam library outside its default root and an Xbox/Game Pass installation on another drive. The GUI offers a folder picker and keeps both storefronts selectable when detected. Native QA should confirm Steam writes Fallout76Custom.ini and Xbox/Game Pass writes Project76Custom.ini without changing the other file. Native Windows verification remains pending. The Linux config fixture confirms an INI edit made after preview is rejected and a successful apply saves a backup.
+
+## Remaining release work
+
+The 0.24.0 checkpoint passed 50 workspace tests, including storefront/build-to-library selection and simulated lost-promotion recovery. The manager and Windows GUI passed compile checks. These results cover fixtures and compilation. Live retention cleanup, actual Windows executable metadata, and game loads still need native testing.
+
+The local publisher regression simulates a successful remote promotion with a lost response and verifies that recovery retains a single publication. Native Windows running-game and disk-space checks and live Proton release operations remain unverified.
+
+- Verify that the pack delivers all bundled xScal files and that xScal loads the expected library on each storefront. Verify optional mods preserve dependencies shared with standard mods.
+- Test a running game, insufficient space on each affected volume, a player-edited config, and a pack-supplied DLL with both free and occupied destinations. Interrupt after file writes but before finalizing the record. Relaunch to verify recovery, then verify that GUI undo cleans up the correct storefront INI while preserving unrelated entries.
+- Simulate Proton accepting a promotion and losing the response. Verify that retry records one publication. Test rollback, retirement, shared payload retention, the seven-day grace period, and cleanup refusal when history or manifest verification is incomplete.
+
+## Curated pack release gate
+
+- In the Windows installer, check a new install and an update before downloading. Confirm the review lists removals and occupied paths, blocks concurrent installs, and asks for a new review if a file or release changes. Check a cache that shares a drive with the game. Verify xScal's supplied loadorder.txt is installed byte for byte.
+- In Manager, compare the publish preview with what actually uploads. Refresh after another publisher changes the current release. Confirm a retry reuses uploads completed during the first attempt.
+- Open the signed EXE build from Publisher, check its result, and open the output folder from the same window.
+- In Publisher **Mod packs → Manage published releases**, verify history marks the current publication. Preview cleanup, change the eligible files or current publication from another Publisher session, and verify confirmation requires a new preview. Test rollback, retirement, and stopping retention on the disposable share.
+- Build with `make windows-pack-installer-signed` using the distribution certificate and timestamp service. Check Authenticode and its timestamp on Windows, then use that same EXE for the Steam and Xbox/Game Pass install and update runs.
+- Verify incremental publishing with a same-size, same-timestamp archive edit and a config-only edit in a large pack. Confirm only changed payloads and release metadata upload and the config-only Windows update downloads no BA2 files.
+- Rename an archive, reorder mods, change NSFW or dependency metadata, and remove and re-add a retained payload. Confirm reuse of identical bytes. Publish the same draft twice and verify a single release. Remove an object from an otherwise unchanged release and verify repair without a duplicate release.
+- Check insufficient staging space, concurrent publish and cleanup, interrupted uploads, and a timeout after successful promotion. Confirm retry reuses staged and verified bytes and recognizes the already-promoted publication number. Ensure cleanup preserves referenced payloads.
+- Update a mod config with and without player edits. Confirm the unedited copy is backed up and replaced, and the edited copy is kept unless the player chooses the published copy.
+
+- Before building the full UI, prove a writable native Steam and Xbox/Game Pass install as a standard user. Use one real-name BA2, one xScal plugin and matching address library, and an INI merge. Publish A on Linux, install with the prototype EXE, publish B, then reopen the same EXE to update on each storefront.
+- Use a disposable Viewer share. Poll while promoting the signed current record after verifying the payloads. Test interrupted publication, stale and tampered records, deliberate rollback with a higher publication number, retirement, altered payloads, an unavailable share, and a minimum installer version mismatch.
+- Verify Mods-list settings persist, shared bundles and both archive lists resolve correctly, changed binaries require review, private files are excluded, and publish retry reuses verified uploads.
+- Test game running, concurrent installs, low disk space, unwritable folders, path escapes, occupied DLL destinations, and recovery on relaunch after an interrupted file replacement.
+- Test NSFW off, partial opt-in, opt-out, and updates with new NSFW mods. Verify undo preserves later edits and shared files. Cover redirected Documents, both config choices, intervening INI edits, and config verification.
+- Have one friend on each storefront install and update unaided. Confirm keyboard access and display scaling, clear redacted errors, and successful launch with expected archives and plugins.
+
+
 Run these live checks during Phase 4 QA. Record the platform, CLI version, fixture paths, and results for each check. Keep the share link, fragment, password, and account details out of QA records.
 
 ## Anonymous listing and download
@@ -86,7 +133,7 @@ On 2026-11-30, the Linux publisher used the authenticated Proton Drive CLI
 to a fresh local path. The parsed JSON matched the original. A second restore
 to the same path was rejected and the existing file's SHA-256 stayed the same.
 
-Authenticated replacement, quota, and move checks are pending.
+Authenticated replacement, storage, and move checks passed in 0.20.0 and 0.21.0 (below).
 
 For 0.2.0, the Linux verification matched the authenticated upload folder
 ID against the existing Viewer link and rejected a folder without a public
@@ -210,3 +257,37 @@ the Linux publisher and downloader ran against a new Viewer share,
    and named the three trashed files.
 
 No share token or fragment appeared in any command output.
+
+## 0.21.0 storage, moves, install tracking, and apps
+
+On 2026-12-01 (UTC 2026-12-02), with Proton Drive CLI 0.9.0 and the same
+disposable folders:
+
+1. **Storage after a replace upload.** A 1 MiB file uploaded to a test folder
+   reported 1,048,723 bytes. Uploading a different 1 MiB file with the same
+   name and `-f replace` left one visible file but reported 2,097,446 bytes
+   and two descendants: the old copy moved to Trash and still counts until
+   Trash is emptied. The publisher avoids replace uploads by writing changed
+   files to new `<sha256>` paths; files moved to Trash by **Show remote**
+   count the same way until Trash is emptied.
+2. **Moves.** Moving the file to the private folder removed it from the public
+   listing. Moving it back made it listed again, and the public probe's
+   download matched its SHA-256.
+3. **Install tracking.** QA Alpha 1.1 installed into a fresh folder and
+   `list --mods-dir` marked it installed. After QA Alpha 1.2 renamed its
+   archive, `list` showed **update available**. The update installed the new
+   archive, matched its SHA-256, and removed the old one. QA Beta then installed and showed as installed.
+4. **Unpublished mods.** After its config was edited locally, QA Beta was
+   unshared and published. The downloader TUI listed it as no longer
+   published; **X** and **Y** removed its archive, kept the edited config
+   ("kept 1 you changed"), and dropped it from `installed_mods.json`.
+5. **Apps.** `app-set` added an app with Linux and Windows builds. The preview
+   listed **New app** and two uploads under `apps/<sha256>/`, and both builds
+   downloaded intact through the public link. After `app-unshare` and a
+   publish, the preview listed **Remove app**. **Show remote** then moved five
+   unreferenced mod and app files to Trash and reported "5 files moved".
+
+The publisher's new retry of the public-link check (3 and 10 seconds) was
+not run live, because replacing the QA folder's link was not permitted in
+this session, and it has no automated test. To check it, create a new
+Viewer link and publish a dry run immediately.

@@ -1,3 +1,5 @@
+//! Read-only Proton Drive checks shown on the upload list.
+
 use std::{future::Future, time::Duration};
 
 use anyhow::{Context, Result};
@@ -5,14 +7,21 @@ use brahmin_core::share_settings::ShareAccess;
 
 use crate::drive::CliBackend;
 
+/// Names of the checks, in the order [`run`] returns them.
 pub const LABELS: [&str; 3] = ["Proton Drive CLI", "Account access", "Viewer link"];
 
+/// Result of one check.
 pub enum Check {
+    /// The check passed, with a short description.
     Passed(&'static str),
+    /// The check failed, with what to do about it and the error.
     Failed(&'static str, anyhow::Error),
+    /// An earlier check failed, so this one was not run.
     Skipped,
 }
 
+/// Checks that the CLI starts, that it is signed in, and that the Viewer link opens the folder at
+/// `path`. Each check needs the one before it, so the rest are skipped after a failure.
 pub async fn run(path: &str, access: &ShareAccess) -> [Check; 3] {
     if let Err(error) = bounded(CliBackend::check_cli()).await {
         return [
@@ -49,6 +58,11 @@ pub async fn run(path: &str, access: &ShareAccess) -> [Check; 3] {
     [cli, account, destination]
 }
 
+/// Runs a check with a 20-second limit.
+///
+/// # Errors
+///
+/// Returns the check's error, or a timeout error.
 async fn bounded(check: impl Future<Output = Result<()>>) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(20), check)
         .await

@@ -1,0 +1,3 @@
+# The Windows downloads are distributed as standalone executables.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

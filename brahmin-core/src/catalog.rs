@@ -1,3 +1,13 @@
+//! The publisher's private catalog and imports from B for Brahmin.
+//!
+//! [`AdminCatalog`] holds every mod, shared or not, with maintainer notes and local paths. It must
+//! never be uploaded to the public folder. The public [`crate::manifest::Manifest`] is generated
+//! from it.
+//!
+//! [`BrahminExport`] is the mod manager's export format. Importing is non-destructive:
+//! [`BrahminExport::preview_import`] returns a candidate catalog for review and leaves the current
+//! one untouched. Maintainer choices such as sharing and update policies survive a re-import.
+
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -10,65 +20,135 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     integrity::hash_reader,
-    manifest::{UpdatePolicy, is_relative_path, validate_destinations},
+    manifest::{Platform, UpdatePolicy, is_relative_path, validate_destinations},
 };
 
+/// A mod list exported by the B for Brahmin mod manager. See section 2B of `plan.md`.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct BrahminExport {
+    /// Format version. Only 1 is supported.
     pub schema_version: u32,
+    /// Name of the exporting app.
     pub source_app: Option<String>,
+    /// Version of the exporting app.
     pub source_app_version: Option<String>,
+    /// RFC 3339 time of the export.
     pub exported_at: Option<String>,
+    /// Saved profile the export came from. Required by [`BrahminExport::stage_profile`].
     pub profile_name: Option<String>,
+    /// Absolute path of the library on the exporting computer.
     pub mods_root_dir: PathBuf,
+    /// Exported mods, enabled or not.
     pub mods: Vec<ExportMod>,
 }
 
+/// A mod in an export. Missing optional fields keep the catalog's current values.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ExportMod {
+    /// Stable ID.
     pub id: String,
+    /// Name shown to users.
     pub name: String,
+    /// Version label.
     pub version: Option<String>,
+    /// Whether the mod was enabled in the manager.
     pub enabled: bool,
+    /// Position in the load order, lowest first.
     pub load_order: Option<u32>,
+    /// INI list the mod's archives load from, such as `sResourceArchive2List`.
     pub ini_list: Option<String>,
+    /// Nexus Mods page.
     pub nexusmods_url: Option<String>,
+    /// Whether the mod has adult content.
     pub nsfw: Option<bool>,
+    /// Free-form tags.
     pub tags: Option<Vec<String>>,
+    /// IDs of mods this one needs.
     pub requires: Option<Vec<String>>,
+    /// Files that belong to the mod.
     pub files: Vec<ExportFile>,
 }
 
+/// A file in an export.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ExportFile {
+    /// Slash-separated path relative to the library.
     pub relative_path: String,
+    /// Install path, when it differs from `relative_path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
+    /// Type of file. Guessed from the extension when missing.
     pub kind: Option<FileKind>,
 }
 
+/// What an exported file is, which decides its default update policy.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
+    /// A BA2 archive.
     Archive,
+    /// A config users may edit.
     Config,
+    /// Anything else.
     Other,
 }
 
+/// The publisher's private master catalog, `admin_catalog.json`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AdminCatalog {
+    /// Format version. Only 1 is supported.
     pub schema_version: u32,
+    /// Every known mod by ID, shared or not.
     pub mods: BTreeMap<String, CatalogMod>,
     /// Private named lists referencing the master catalog by mod ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mod_lists: BTreeMap<String, ModList>,
+    /// Standalone files published under `extra/`, by destination path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_files: BTreeMap<String, ExtraFile>,
+    /// B-for-Brahmin family apps, keyed by app ID. Once this has an entry, it decides the published `apps`;
+    /// unsharing an app removes it from the public catalog.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, CatalogApp>,
 }
 
+/// A B for Brahmin family app and its local builds.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CatalogApp {
+    /// Name shown to users.
+    pub name: String,
+    /// Version label.
+    pub version: String,
+    /// Project page. Must use `https`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Whether the next publish includes the app.
+    pub shared: bool,
+    /// One build per platform.
+    pub files: Vec<CatalogAppFile>,
+}
+
+/// A local app build. `source` is the canonical absolute path it was hashed from.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CatalogAppFile {
+    /// Platform the build runs on.
+    pub platform: Platform,
+    /// Published file name.
+    pub filename: String,
+    /// Local file the build is uploaded from.
+    pub source: PathBuf,
+    /// SHA-256 recorded by `app-set`.
+    pub sha256: String,
+    /// Size in bytes recorded by `app-set`.
+    pub size_bytes: u64,
+}
+
+/// A named, ordered selection of mods that becomes a public preset.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModList {
+    /// Name shown to users.
     pub name: String,
+    /// Private description. Never published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// IDs in the order chosen by the maintainer.
@@ -76,6 +156,11 @@ pub struct ModList {
 }
 
 impl AdminCatalog {
+    /// Checks every mod list against the catalog.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a list has an empty ID or name, or names an unknown or repeated mod.
     pub fn validate_mod_lists(&self) -> Result<()> {
         for (id, list) in &self.mod_lists {
             ensure!(!id.trim().is_empty(), "empty mod list ID");
@@ -99,58 +184,100 @@ impl AdminCatalog {
     }
 }
 
+/// A standalone file published under `extra/`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ExtraFile {
     /// Local path relative to the mods directory. Older entries are relative to Data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// SHA-256 recorded when the file was selected.
     pub sha256: String,
+    /// Size in bytes recorded when the file was selected.
     pub size_bytes: u64,
 }
 
+/// A mod in the private catalog.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CatalogMod {
+    /// Name shown to users.
     pub name: String,
+    /// Version label. Required before the mod can be published.
     pub version: Option<String>,
+    /// Nexus Mods page.
     pub nexus_url: Option<String>,
+    /// Mod author. Kept in the private catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// Maintainer notes kept in the private catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Whether the next publish includes the mod.
     pub shared: bool,
+    /// Whether the mod has adult content. `None` when nobody has said.
     pub nsfw: Option<bool>,
+    /// Preset IDs recorded on the mod itself. New presets use [`AdminCatalog::mod_lists`].
     pub presets: Vec<String>,
+    /// Free-form tags from the mod manager.
     pub tags: Vec<String>,
+    /// IDs of mods this one needs.
     pub requires: Vec<String>,
+    /// Position in the load order, lowest first.
     pub load_order: Option<u32>,
+    /// INI list the mod's archives load from.
     pub ini_list: Option<String>,
+    /// Files by install path.
     pub files: BTreeMap<String, CatalogFile>,
 }
 
+/// A mod's file in the private catalog.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CatalogFile {
+    /// Library path, when it differs from the install path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// SHA-256 recorded at the last scan.
     pub sha256: String,
+    /// Size in bytes recorded at the last scan.
     pub size_bytes: u64,
+    /// What an update does with a user's existing copy.
     pub update_policy: UpdatePolicy,
+    /// Whether to publish this file when its mod is shared.
     pub upload: bool,
 }
 
+/// The result of an import, for review before it is saved.
 #[derive(Debug)]
 pub struct ImportPreview {
+    /// The catalog as it would be after the import.
     pub catalog: AdminCatalog,
+    /// IDs of new mods.
     pub added: Vec<String>,
+    /// IDs of mods the import changes.
     pub updated: Vec<String>,
+    /// IDs of mods the import leaves as they are.
     pub unchanged: Vec<String>,
+    /// Export mod ID and path of each file missing from the library.
     pub missing_files: Vec<(String, String)>,
+    /// Export mod ID and path of each official Bethesda archive left out.
     pub skipped_archives: Vec<(String, String)>,
+    /// For each new mod ID, catalog mods that share a filename and may be duplicates.
     pub match_suggestions: BTreeMap<String, Vec<String>>,
+    /// Catalog ID for each export mod that was matched by name and file instead of ID.
     pub matched: BTreeMap<String, String>,
 }
 
 impl BrahminExport {
+    /// Scans the export's files and returns the catalog the import would produce.
+    ///
+    /// Pass `override_root` when the library is at a different path on this computer. An export mod
+    /// updates the catalog mod with the same ID, or else the only one with the same name and a
+    /// shared destination.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a schema version is unsupported, an ID is repeated, a name is empty, a path is
+    /// unsafe or collides, two mods match one catalog entry, or the library or a file cannot be
+    /// read. Missing files are reported in the preview instead.
     pub fn preview_import(
         &self,
         catalog: &AdminCatalog,
@@ -238,14 +365,28 @@ impl BrahminExport {
     }
 }
 
+/// How an imported profile changes its preset.
 pub struct PresetChange {
+    /// Preset name.
     pub name: String,
+    /// IDs of mods joining the preset.
     pub added: Vec<String>,
+    /// IDs of mods leaving the preset.
     pub removed: Vec<String>,
+    /// Resulting membership, in load order.
     pub order: Vec<String>,
 }
 
 impl BrahminExport {
+    /// Adds or updates the preset for this export's profile in a preview.
+    ///
+    /// The preset is matched by name, ignoring letter case. Its members become the enabled mods in
+    /// load order. Newly added mods without a version get `Unknown`, because a published mod needs
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the export has no profile name or the resulting mod lists are invalid.
     pub fn stage_profile(&self, preview: &mut ImportPreview) -> Result<PresetChange> {
         let name = self
             .profile_name
@@ -257,6 +398,8 @@ impl BrahminExport {
             .catalog
             .mod_lists
             .iter()
+            // "all" is the built-in preset, so a profile that happens to be named like it gets its
+            // own ID.
             .find(|(id, list)| id.as_str() != "all" && list.name.eq_ignore_ascii_case(name))
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| {
@@ -323,7 +466,13 @@ impl BrahminExport {
 }
 
 impl ImportPreview {
+    /// Checks that the files selected for publishing can be installed side by side.
+    ///
     /// Call after resolving suggested matches and choosing which entries to share.
+    ///
+    /// # Errors
+    ///
+    /// Fails when two selected files collide.
     pub fn validate_shared_destinations(&self) -> Result<()> {
         validate_destinations(
             self.catalog
@@ -338,6 +487,11 @@ impl ImportPreview {
         )
     }
 
+    /// Merges one export mod into the candidate catalog under the ID `target`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a file cannot be read or resolves outside the library.
     fn merge_mod(
         &mut self,
         catalog: &AdminCatalog,
@@ -361,6 +515,8 @@ impl ImportPreview {
             ini_list: None,
             files: BTreeMap::new(),
         });
+        // A mod matched by name keeps the maintainer's spelling. One matched by ID follows the
+        // manager.
         if existing.is_none() || target == entry.id {
             merged.name.clone_from(&entry.name);
         }
@@ -438,12 +594,14 @@ impl ImportPreview {
     }
 }
 
+/// Replaces `current` with an imported value unless that value is missing or blank.
 fn merge_text(current: &mut Option<String>, imported: &Option<String>) {
     if let Some(value) = imported.as_ref().filter(|value| !value.trim().is_empty()) {
         *current = Some(value.clone());
     }
 }
 
+/// Returns whether a path is an official Bethesda archive, which must not be redistributed.
 fn is_base_archive(path: &str) -> bool {
     let basename = path
         .rsplit('/')
@@ -453,6 +611,11 @@ fn is_base_archive(path: &str) -> bool {
     basename.starts_with("seventysix") && basename.ends_with(".ba2")
 }
 
+/// Hashes a library file. `root` must be canonical. Returns `None` when the file does not exist.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, is not a regular file, or resolves outside `root`.
 fn scan_file(root: &Path, relative: &str) -> Result<Option<(String, u64)>> {
     let path = root.join(relative);
     let canonical = match path.canonicalize() {
@@ -475,10 +638,12 @@ fn scan_file(root: &Path, relative: &str) -> Result<Option<(String, u64)>> {
 }
 
 impl ExportFile {
+    /// Returns the install path.
     fn destination(&self) -> &str {
         self.destination.as_deref().unwrap_or(&self.relative_path)
     }
 
+    /// Returns the update policy for a file that is new to the catalog.
     fn default_policy(&self) -> UpdatePolicy {
         let config = match self.kind {
             Some(FileKind::Config) => true,
@@ -502,6 +667,7 @@ impl ExportFile {
 mod tests {
     use super::*;
 
+    /// A re-import keeps sharing, links, and update policies, and leaves Bethesda archives out.
     #[test]
     fn reimport_keeps_private_mods_and_file_overrides() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -542,6 +708,7 @@ mod tests {
             schema_version: 1,
             mods: BTreeMap::new(),
             extra_files: BTreeMap::new(),
+            apps: BTreeMap::new(),
             mod_lists: BTreeMap::new(),
         };
         let initial = export.preview_import(&empty, None)?;

@@ -1,15 +1,25 @@
+//! The preset editor.
+//!
+//! Edits collect in a [`Draft`] and reach the private catalog only when a publish succeeds. The
+//! draft remembers the presets it started from, so it can refuse to overwrite changes made
+//! elsewhere.
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::catalog::{AdminCatalog, ModList};
 
+/// Preset edits that are not saved yet.
 #[derive(Clone)]
 pub struct Draft {
+    /// Presets as they were when the draft began.
     original: BTreeMap<String, ModList>,
+    /// Presets with the edits applied.
     lists: BTreeMap<String, ModList>,
 }
 
 impl Draft {
+    /// Starts a draft from the catalog's saved presets.
     pub fn new(catalog: &AdminCatalog) -> Self {
         Self {
             original: catalog.mod_lists.clone(),
@@ -17,10 +27,12 @@ impl Draft {
         }
     }
 
+    /// Returns the edited presets by ID.
     pub fn lists(&self) -> &BTreeMap<String, ModList> {
         &self.lists
     }
 
+    /// Describes each edit, paired with the ID of its preset.
     pub fn changes(&self) -> Vec<(&str, String)> {
         let mut changes = Vec::new();
         for (id, list) in &self.lists {
@@ -47,6 +59,7 @@ impl Draft {
         changes
     }
 
+    /// Puts one preset back to its saved state.
     fn undo(&mut self, id: &str) {
         if let Some(original) = self.original.get(id) {
             self.lists.insert(id.to_owned(), original.clone());
@@ -55,10 +68,17 @@ impl Draft {
         }
     }
 
+    /// Returns whether anything was edited.
     pub fn pending(&self) -> bool {
         self.original != self.lists
     }
 
+    /// Writes the edits to a catalog in memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the catalog's presets differ from those the draft began with, or an edited preset
+    /// is invalid.
     pub fn apply(&self, catalog: &mut AdminCatalog) -> Result<()> {
         ensure!(
             catalog.mod_lists == self.original,
@@ -68,6 +88,12 @@ impl Draft {
         catalog.validate_mod_lists()
     }
 
+    /// Adds an empty preset and returns its ID, which is made from the name. A number is added when
+    /// the ID is taken or is the reserved `all`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name is blank.
     pub fn add(&mut self, name: &str) -> Result<String> {
         let name = name.trim();
         ensure!(!name.is_empty(), "Enter a preset name.");
@@ -93,6 +119,11 @@ impl Draft {
         Ok(id)
     }
 
+    /// Changes a preset's name. Its ID stays the same.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name is blank or the preset does not exist.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<()> {
         let name = name.trim();
         ensure!(!name.is_empty(), "Enter a preset name.");
@@ -103,10 +134,13 @@ impl Draft {
         Ok(())
     }
 
+    /// Removes a preset.
     pub fn delete(&mut self, id: &str) {
         self.lists.remove(id);
     }
 
+    /// Removes a mod from a preset, or adds it at the end. Does nothing when the preset does not
+    /// exist.
     pub fn toggle_mod(&mut self, preset: &str, mod_id: &str) {
         let Some(list) = self.lists.get_mut(preset) else {
             return;
@@ -119,24 +153,34 @@ impl Draft {
     }
 }
 
+/// State of the Presets screen.
 #[derive(Clone, Default)]
 pub struct Editor {
+    /// Current edits. `None` until the screen is opened.
     draft: Option<Draft>,
+    /// Position of the selected preset, in ID order.
     selected: usize,
+    /// Contents of the name field.
     name: String,
-    #[cfg(feature = "tui")]
-    tui: TerminalEditor,
 }
 
 impl Editor {
+    /// Starts a draft unless one is already open.
     pub fn open(&mut self, catalog: &AdminCatalog) {
         self.draft.get_or_insert_with(|| Draft::new(catalog));
     }
 
+    /// Returns the draft when it has unsaved edits.
     pub fn pending(&self) -> Option<&Draft> {
         self.draft.as_ref().filter(|draft| draft.pending())
     }
 
+    /// Moves the pending edits onto an updated catalog, for example before an import is saved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the catalog changed a preset that also has pending edits. The draft is then kept
+    /// as it was.
     pub fn rebase(&mut self, catalog: &AdminCatalog) -> Result<()> {
         let Some(draft) = self.pending() else {
             self.discard(catalog);
@@ -162,11 +206,13 @@ impl Editor {
         Ok(())
     }
 
+    /// Drops all edits and starts again from the catalog.
     pub fn discard(&mut self, catalog: &AdminCatalog) {
         *self = Self::default();
         self.open(catalog);
     }
 
+    /// Returns the selected preset's ID.
     fn id(&self) -> Option<String> {
         self.draft
             .as_ref()?
@@ -176,6 +222,11 @@ impl Editor {
             .cloned()
     }
 
+    /// Adds a preset named in the name field and selects it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen is not open or the name is blank.
     fn add(&mut self) -> Result<()> {
         let draft = self.draft.as_mut().context("Open Presets first.")?;
         let id = draft.add(&self.name)?;
@@ -184,6 +235,11 @@ impl Editor {
         Ok(())
     }
 
+    /// Renames the selected preset to the text in the name field.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no preset is selected or the name is blank.
     fn rename(&mut self) -> Result<()> {
         let id = self.id().context("Select a preset to rename.")?;
         if let Some(draft) = &mut self.draft {
@@ -193,6 +249,7 @@ impl Editor {
         Ok(())
     }
 
+    /// Deletes the selected preset and keeps the selection in range.
     fn delete(&mut self) {
         if let Some(id) = self.id()
             && let Some(draft) = &mut self.draft
@@ -203,6 +260,7 @@ impl Editor {
         }
     }
 
+    /// Adds or removes a mod in the selected preset.
     fn toggle_mod(&mut self, id: &str) {
         if let Some(preset) = self.id()
             && let Some(draft) = &mut self.draft
@@ -211,6 +269,7 @@ impl Editor {
         }
     }
 
+    /// Undoes the edits to one preset and keeps the selection in range.
     fn undo(&mut self, id: &str) {
         if let Some(draft) = &mut self.draft {
             draft.undo(id);
@@ -218,6 +277,11 @@ impl Editor {
         }
     }
 
+    /// Draws the Presets screen.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from an add or rename chosen in this frame.
     #[cfg(feature = "gui")]
     pub fn gui(&mut self, ui: &mut eframe::egui::Ui, catalog: &AdminCatalog) -> Result<()> {
         use eframe::egui;
@@ -264,7 +328,10 @@ impl Editor {
                 result = self.rename();
             }
             if ui
-                .add_enabled(self.id().is_some(), egui::Button::new("Delete preset"))
+                .add_enabled(
+                    self.id().is_some(),
+                    egui::Button::new("Queue preset deletion"),
+                )
                 .clicked()
             {
                 self.delete();
@@ -335,245 +402,5 @@ impl Editor {
                 }
             });
         Ok(())
-    }
-}
-
-#[cfg(feature = "tui")]
-#[derive(Clone, Default)]
-struct TerminalEditor {
-    member: usize,
-    members_focused: bool,
-    name_action: Option<NameAction>,
-    reviewing: bool,
-    queue: ratatui::widgets::ListState,
-    presets: ratatui::widgets::ListState,
-    mods: ratatui::widgets::ListState,
-}
-
-#[cfg(feature = "tui")]
-#[derive(Clone, Copy)]
-enum NameAction {
-    Add,
-    Rename,
-}
-
-#[cfg(feature = "tui")]
-impl Editor {
-    /// Returns true when the editor should close.
-    pub fn input(
-        &mut self,
-        event: crossterm::event::Event,
-        catalog: &AdminCatalog,
-    ) -> Result<bool> {
-        use crossterm::event::{Event, KeyCode, KeyEventKind};
-        if let Some(action) = self.tui.name_action {
-            match &event {
-                Event::Key(key) if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc => {
-                    self.tui.name_action = None;
-                    self.name.clear();
-                }
-                Event::Key(key)
-                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Enter =>
-                {
-                    match action {
-                        NameAction::Add => self.add()?,
-                        NameAction::Rename => self.rename()?,
-                    }
-                    self.tui.name_action = None;
-                }
-                _ => brahmin_core::presentation::edit_text(&mut self.name, event),
-            }
-            return Ok(false);
-        }
-        let Event::Key(key) = event else {
-            return Ok(false);
-        };
-        if key.kind != KeyEventKind::Press {
-            return Ok(false);
-        }
-        if self.tui.reviewing {
-            let changes = self.pending().map(Draft::changes).unwrap_or_default();
-            let index = self.tui.queue.selected().unwrap_or(0);
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | 'Q') => self.tui.reviewing = false,
-                KeyCode::Up => self.tui.queue.select(Some(index.saturating_sub(1))),
-                KeyCode::Down => self
-                    .tui
-                    .queue
-                    .select(Some((index + 1).min(changes.len().saturating_sub(1)))),
-                KeyCode::Char('u' | 'U') => {
-                    if let Some((id, _)) = changes.get(index) {
-                        let id = (*id).to_owned();
-                        self.undo(&id);
-                    }
-                }
-                _ => {}
-            }
-            return Ok(false);
-        }
-        let count = self.draft.as_ref().map_or(0, |draft| draft.lists().len());
-        match key.code {
-            KeyCode::Esc => return Ok(true),
-            KeyCode::Tab | KeyCode::BackTab => self.tui.members_focused = !self.tui.members_focused,
-            KeyCode::Up if self.tui.members_focused => {
-                self.tui.member = self.tui.member.saturating_sub(1)
-            }
-            KeyCode::Down if self.tui.members_focused => {
-                self.tui.member = (self.tui.member + 1).min(catalog.mods.len().saturating_sub(1))
-            }
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected = (self.selected + 1).min(count.saturating_sub(1)),
-            KeyCode::Enter | KeyCode::Char(' ') if self.tui.members_focused => {
-                if let Some(id) = catalog.mods.keys().nth(self.tui.member) {
-                    self.toggle_mod(id);
-                }
-            }
-            KeyCode::Char('a' | 'A') => {
-                self.name.clear();
-                self.tui.name_action = Some(NameAction::Add);
-            }
-            KeyCode::Char('n' | 'N') if count > 0 => {
-                self.name = self
-                    .draft
-                    .as_ref()
-                    .and_then(|draft| draft.lists().values().nth(self.selected))
-                    .map_or_else(String::new, |list| list.name.clone());
-                self.tui.name_action = Some(NameAction::Rename);
-            }
-            KeyCode::Char('d' | 'D') if count > 0 => self.delete(),
-            KeyCode::Char('x' | 'X') => self.discard(catalog),
-            KeyCode::Char('q' | 'Q') => self.tui.reviewing = true,
-            _ => {}
-        }
-        Ok(false)
-    }
-
-    pub fn draw(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: ratatui::layout::Rect,
-        catalog: &AdminCatalog,
-        accent: ratatui::style::Color,
-    ) -> &'static str {
-        use brahmin_core::presentation::terminal_text;
-        use ratatui::{
-            layout::{Constraint, Layout},
-            style::Style,
-            widgets::{List, Paragraph},
-        };
-        let Some(draft) = self.draft.as_ref() else {
-            return "Esc Back";
-        };
-        if let Some(action) = self.tui.name_action {
-            let [input, _] =
-                Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
-            let label = match action {
-                NameAction::Add => "New preset name",
-                NameAction::Rename => "Rename preset",
-            };
-            frame.render_widget(
-                Paragraph::new(terminal_text(&self.name)).block(
-                    brahmin_core::presentation::tui_box()
-                        .title(label)
-                        .border_style(Style::new().fg(accent)),
-                ),
-                input,
-            );
-            return "Type or paste    Ctrl+U Clear    Enter Queue    Esc Cancel";
-        }
-        let changes = draft.changes();
-        if self.tui.reviewing {
-            let index = self
-                .tui
-                .queue
-                .selected()
-                .unwrap_or(0)
-                .min(changes.len().saturating_sub(1));
-            self.tui
-                .queue
-                .select((!changes.is_empty()).then_some(index));
-            let rows = changes.iter().map(|(_, label)| terminal_text(label));
-            frame.render_stateful_widget(
-                List::new(rows)
-                    .block(
-                        brahmin_core::presentation::tui_box()
-                            .title(format!("Pending preset changes · {}", changes.len())),
-                    )
-                    .highlight_style(brahmin_core::presentation::tui_selected()),
-                area,
-                &mut self.tui.queue,
-            );
-            return "↑↓ Select change    U Undo    Esc Back";
-        }
-        let [panes, queue] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(area);
-        let [presets, mods] =
-            Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
-                .areas(panes);
-        let style = brahmin_core::presentation::tui_selected();
-        let border = |focused| {
-            if focused {
-                Style::new().fg(accent)
-            } else {
-                Style::default()
-            }
-        };
-        self.tui
-            .presets
-            .select((!draft.lists().is_empty()).then_some(self.selected));
-        self.tui.member = self.tui.member.min(catalog.mods.len().saturating_sub(1));
-        self.tui
-            .mods
-            .select((!catalog.mods.is_empty()).then_some(self.tui.member));
-        frame.render_stateful_widget(
-            List::new(draft.lists().values().map(|list| terminal_text(&list.name)))
-                .block(
-                    brahmin_core::presentation::tui_box()
-                        .title("Presets")
-                        .border_style(border(!self.tui.members_focused)),
-                )
-                .highlight_style(style),
-            presets,
-            &mut self.tui.presets,
-        );
-        let list = draft.lists().values().nth(self.selected);
-        let entries = catalog.mods.iter().map(|(id, entry)| {
-            let order = list.and_then(|list| list.mod_ids.iter().position(|member| member == id));
-            let marker = order.map_or_else(|| "[ ]".to_owned(), |index| format!("[{}]", index + 1));
-            format!(
-                "{marker} {} [{}]{}",
-                terminal_text(&entry.name),
-                terminal_text(id),
-                if entry.shared && entry.files.values().any(|file| file.upload) {
-                    ""
-                } else {
-                    " (private or no files)"
-                }
-            )
-        });
-        frame.render_stateful_widget(
-            List::new(entries)
-                .block(
-                    brahmin_core::presentation::tui_box()
-                        .title("Preset mods")
-                        .border_style(border(self.tui.members_focused)),
-                )
-                .highlight_style(style),
-            mods,
-            &mut self.tui.mods,
-        );
-        let summary = changes
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        frame.render_widget(
-            Paragraph::new(terminal_text(&summary)).block(
-                brahmin_core::presentation::tui_box()
-                    .title(format!("Pending changes · {}", changes.len())),
-            ),
-            queue,
-        );
-        "↑↓ Select    Tab Switch pane    Space Toggle mod\nA Add    N Rename    D Delete    X Discard all    Q Review    Esc Back"
     }
 }

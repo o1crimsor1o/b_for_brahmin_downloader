@@ -1,5 +1,7 @@
 # Shared Rust core
 
+This page is for people working on the apps. Every module and item also has rustdoc. Run `cargo doc --workspace --no-deps --document-private-items --open` to read it. The shared code reads the list of files, checks downloads, and keeps track of what was installed. If you just want to install a pack, use the [player guide](mod-packs.md#install-or-update-a-pack).
+
 ## Published manifest
 
 The client reads `fallout76_mods_versions.json` from the root of the public
@@ -30,7 +32,7 @@ uses it to verify the temporary output before saving to the requested path.
 records by stable ID. The publisher copies list labels and eligible mod IDs
 into the public presets. List descriptions and maintainer notes stay private.
 
-`BrahminExport::preview_import` accepts a version 1 B-for-Brahmin export, the
+`BrahminExport::preview_import` accepts a version 1 B for Brahmin export, the
 current private catalog, and an optional local override for the export's mods
 root. It returns a candidate catalog plus added, updated, and unchanged mod IDs,
 missing files, filtered Bethesda archives, and filename-based match suggestions.
@@ -56,27 +58,58 @@ Keep `admin_catalog.json` private because it includes unshared entries.
 publisher upload and move operations. The probe exercises `PublicLinkBackend`
 for public reads. A download caller can supply a per-write rate limiter and
 wrap its destination in `HashingWriter` for integrity checking. The
-authenticated CLI implementation belongs to the publisher milestone.
+authenticated implementation is `CliBackend` in `brahmin-admin/src/drive.rs`,
+which runs the `proton-drive` CLI.
+
+## Mod packs
+
+`pack` defines the curated pack: `PackManifest`, its files, and the archive
+lists for the game's INI. `PackManifest::validate` checks paths and hashes
+before anything is installed, and `select` returns the manifest for the chosen
+optional mods. `release` defines the signed `current.json` record. It holds the
+pack ID, a publication number that only goes up, and the path and hash of the
+manifest. Verify the signature before using any field. `size` formats byte
+counts for both apps.
+
+A rollback gets a higher publication number and points to an older version.
+Installers can therefore refuse every record with a lower number than they have
+already seen.
 
 ## Local downloader state
 
 `client_state` defines the versioned `installed_mods.json` and
 `download_queue.json` formats. Installed entries record the mod version and
-destination filenames. Before deleting a file, use
-`InstalledMods::referenced_by_other_mod` to check case-insensitive ownership.
-Queue entries record the file metadata and distinguish pending, verified
-staging files, and preserved local configs. The downloader will own atomic
-state writes and verify staging files before resuming.
+each installed file's name, SHA-256, size, and update policy.
+`InstalledMods::state` compares an entry with the published mod (Installed or
+Update available, ignoring changed `install_if_missing` configs). Before
+deleting a file, use `InstalledMods::referenced_by_other_mod` to check
+case-insensitive ownership. Queue entries record the file metadata and
+distinguish pending, verified staging files, and preserved local configs. The
+downloader writes both files atomically in `.staging/`.
+
+`QueuedMods` (`queued_mods.json`) holds the downloader's queue of mod IDs.
+`InstalledApps` (`.brahmin-apps.json` in the apps folder) records saved app
+builds; `InstalledApps::state` compares one with the published build for a
+`Platform` (`Platform::current()` for this build, `App::build` to pick it).
+`detection` also provides `default_apps_directory` and
+`downloader_cache_directory`.
+
+The private catalog's `apps` map holds B for Brahmin family apps: name,
+version, optional `https` URL, whether it is shared, and one build per
+platform with its canonical local path, SHA-256, and size. Once it has an
+entry, it decides the published `apps`; a catalog without apps keeps the
+previously published list.
 
 `detection::detect_mod_directory` uses the same platform data directory as
-B-for-Brahmin. It reads `state.json` for the configured `library_dir` and
+B for Brahmin. It reads `state.json` for the configured `library_dir` and
 defaults to `f76manager-mods` beside the state file. A missing state file
 returns no detected installation. Read and parse errors remain visible to
 the caller.
 
 ## Startup assets
 
-The shared WebView component and B-for-Brahmin theme palettes are in
+These are for the planned Tauri apps. The current native apps do not load them.
+The shared WebView component and B for Brahmin theme palettes are in
 `brahmin-core/assets` and embedded in `startup::COMPONENT_JS` and
 `startup::THEMES_CSS`. The assets are self-contained.
 
@@ -88,8 +121,12 @@ supports reduced motion and lets users continue once startup is ready.
 Mount a fresh element for each cold launch. Tray restore should reuse the
 existing main screen.
 
-The B-for-Brahmin logo comes from the original project's bundled terminal
-artwork. The Rust startup module exposes the original RGBA image.
+The window icon and title-band logo are the shared family badge exported by
+`b_for_brahmin_branding`. `startup::GUI_LOGO_RGBA` embeds it as a 256×256
+RGBA image. On Windows, `brahmin-client/build.rs` embeds
+`brahmin-client/assets/brahmin-client.ico`, the badge with the Downloader's
+download glyph, as the EXE icon. The build fails rather than ship an EXE
+without it.
 
 ## Brahmin family look
 
@@ -98,11 +135,10 @@ the reference. `brahmin_core::palette` holds its colors, and `themes.css`
 uses them as the default `brahmin` theme. The rules:
 
 - Every group is a titled box: a header strip with an accent edge and an
-  uppercase title. Use `presentation::gui_heading` in the GUI and
-  `presentation::tui_box` in the TUI.
+  uppercase title. Use `presentation::gui_heading`.
 - Box and field outlines use `palette::BOX`, at least 3:1 against every
   surface they sit on. `palette::LINE` is only for thin rules inside a box.
-- Selection is the accent bar with ink text (`presentation::tui_selected`).
+- Selection is the accent bar with ink text.
 - Body text is at least 7:1 and secondary text at least 4.5:1. Desktop body
   text is 17 px. `presentation::gui_style` applies the palette, outlines, and
   text sizes, and `gui_brand` draws the title band.
@@ -113,15 +149,13 @@ the palette there first.
 
 ## Native status bar and About
 
-The optional `gui` and `tui` features expose the shared `presentation`
+The optional `gui` feature exposes the shared `presentation`
 module. It renders the full-width status bar with the eight-frame walking
-sprite reused from the B-for-Brahmin mod manager. Each app supplies its
+sprite reused from the B for Brahmin mod manager. Each app supplies its
 current status and catalog details. The shared About view supplies build
 identity, resident memory from Linux or Windows, and project credits.
 The core build script captures the target triple, Cargo build profile, Rust
 compiler, and Git revision and commit date when Git metadata is available.
-Terminal rendering removes control characters from external values before
-display.
 
 `share_settings::ShareAccess` validates full Viewer links and redacts the
 configured link, token, fragment, and separate password from diagnostics.

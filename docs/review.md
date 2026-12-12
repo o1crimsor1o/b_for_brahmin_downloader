@@ -1,5 +1,7 @@
 # Code and dependency review
 
+This is a record of an earlier code review. The dated findings below describe the code at the time. For the latest findings, see the [security check](security-audit.md). For current release checks, see the [test checklist](qa.md).
+
 Reviewed on 2026-11-30. The review covered the Linux publisher, the Proton Drive
 public-link probe, the shared manifest and catalog code, and the workspace
 lockfile. The desktop downloader is still planned. The 0.3.0 client CLI was
