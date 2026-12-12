@@ -30,7 +30,7 @@ The local publisher regression simulates a successful remote promotion with a lo
 ## Curated pack release gate
 
 - In the Windows installer, check a new install and an update before downloading. Confirm the review lists removals and occupied paths, blocks concurrent installs, and asks for a new review if a file or release changes. Check a cache that shares a drive with the game. Verify xScal's supplied loadorder.txt is installed byte for byte.
-- In Manager, compare the publish preview with what actually uploads. Refresh after another publisher changes the current release. Confirm a retry reuses uploads completed during the first attempt.
+- Save a pack JSON in Manager and open it in Publisher. Compare the pack preview with what actually uploads. Preview again after another publisher changes the current release. Confirm a retry reuses uploads completed during the first attempt.
 - Open the signed EXE build from Publisher, check its result, and open the output folder from the same window.
 - In Publisher **Mod packs → Manage published releases**, verify history marks the current publication. Preview cleanup, change the eligible files or current publication from another Publisher session, and verify confirmation requires a new preview. Test rollback, retirement, and stopping retention on the disposable share.
 - Build with `make windows-pack-installer-signed` using the distribution certificate and timestamp service. Check Authenticode and its timestamp on Windows, then use that same EXE for the Steam and Xbox/Game Pass install and update runs.

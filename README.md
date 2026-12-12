@@ -2,7 +2,7 @@
 
 # B for Brahmin Downloader
 
-Current workspace version **0.38.0**.
+Current workspace version **0.38.1**.
 
 **Linux Publisher.** Open the mod-pack JSON exported by B for Brahmin Config, review the files and their install paths, then publish to Proton Drive. Publisher builds the Windows installer after each publish. [Publisher workflow](docs/mod-packs.md#make-a-pack-on-linux)
 
@@ -18,7 +18,7 @@ For the current implementation status and what remains before distribution, see 
 
 Use `brahmin-admin pack-release` for release history, rollback, retirement, and retention. Releases stay retained until explicitly marked otherwise. Cleanup previews by default. The optional Trash action requires complete verified history and a seven-day grace period after the last reference is removed.
 
-Open **Mod packs** in Publisher. Set the pack's Viewer link in **Advanced → Proton Drive settings**, then open **Pack settings** and enter the pack ID, its authenticated Drive folder, and the signing seed file path. To reuse the Manager's configured seed file and folder, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. **Manage published releases** shows the history, restores an earlier release, stops downloads of the current one, and previews and confirms cleanup.
+Open **Mod packs** in Publisher. Set the pack's Viewer link in **Advanced → Proton Drive settings**, then open **Pack settings** and enter the pack ID, its authenticated Drive folder, and the signing seed file path. To fill in the seed file and folder automatically, start Publisher with `BRAHMIN_PACK_SIGNING_SEED` and `BRAHMIN_PACK_DRIVE_ROOT`. **Manage published releases** shows the history, restores an earlier release, stops downloads of the current one, and previews and confirms cleanup.
 
 Use **Mod packs → Back up publishing keys and release history** to save a private copy of your seed, release history, and pack settings. You can also ask Publisher to save a fresh copy after release changes. [Backup setup](docs/mod-packs.md#back-up-your-pack)
 

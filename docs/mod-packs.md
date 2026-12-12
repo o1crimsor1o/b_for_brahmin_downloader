@@ -27,44 +27,28 @@ Publisher takes the mod-pack JSON exported by B for Brahmin Config and reads the
 1. Open the **B for Brahmin Manager** Mods page and enable the mods you want to share.
 2. Mark any adult-content mod as **NSFW**. Use **Pack Files** and **Dependency bundles** to check what each mod brings along. Files shared by several mods are included once.
 3. If your pack includes xScal, put its `loadorder.txt` in the xScal bundle at the path xScal expects. The pack installer copies it as supplied. Include ReShade files only if you want them in the pack.
-4. Choose **Publish Mod Pack**. With Publisher set up, the review shows which files need uploading, which copies can be reused, and which files will leave the pack. Read the executable-file approvals before you publish.
-   To continue with a saved draft, open **Publisher → Mod packs → Open mod-pack JSON…** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, the total time since you started, completed upload bytes and payload count, and the average speed of all completed uploads. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
-5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
+4. Choose **Save Mod Pack JSON…**, check the mods and files, then choose **Save JSON…**. Manager only saves the file. It does not upload anything.
+5. In Publisher, choose **Mod packs → Open mod-pack JSON…** and pick that file. Check the Drive folder and signing seed, then choose **Preview pack update**. The review shows which files need uploading, which copies can be reused, and which files will leave the pack. Approve any executable files, then choose **Publish pack**. While Publisher works, the review shows the current stage, the total time since you started, completed upload bytes and payload count, and the average speed of all completed uploads. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
+6. Open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
+7. After each publish, Publisher rebuilds the Windows installer and shows where it saved it. Send players that EXE. They can keep using it after you publish updates.
 
-6. After each publish, Publisher rebuilds the Windows installer and shows where it saved it. Send players that EXE. They can keep using it after you publish updates.
+The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the saved draft in Publisher to review and publish it.
 
-The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
-
-### Connect Manager to Publisher the first time
+### Set up Publisher the first time
 
 Sign in to Proton Drive on the Linux computer that will publish the pack. Create a separate folder in Proton Drive and share it with **Viewer** access. Copy the entire link, including the part after `#`. Use a pack folder with no separate Viewer password if you plan to make an EXE for friends.
 
 For a brand-new pack, open **Mod packs → Pack settings** or a pack draft in Publisher and choose **Create signing seed**. Publisher creates the private file and fills in its path. For an existing pack, choose **Choose existing seed** and select the same seed you used to publish it. From the terminal, use `brahmin-admin pack-create-seed "$HOME/brahmin-pack.seed"` to create a seed.
 
-Back up that file somewhere private. Start the Manager from a terminal that has these three settings. Fill in your own values and keep the Viewer link and seed file private.
+Back up that file somewhere private. In Publisher, enter the Viewer link under **Advanced → Proton Drive settings**. Enter the Drive folder, such as `/my-files/My Mod Pack`, under **Mod packs → Pack settings**. Keep the Viewer link and seed file private. [Publisher setup](publisher.md#proton-drive-folders)
 
-| Setting | What to enter |
-| --- | --- |
-| `BRAHMIN_SHARE_URL` | The Viewer link you copied from Proton Drive |
-| `BRAHMIN_PACK_DRIVE_ROOT` | The folder in your Proton Drive account, such as `/my-files/My Mod Pack` |
-| `BRAHMIN_PACK_SIGNING_SEED` | The full path to the private pack signing seed file you set up with Publisher |
-
-Here is what the Manager launch looks like after you replace the sample link and folder with your own.
-
-```sh
-export BRAHMIN_SHARE_URL='PASTE YOUR FULL VIEWER LINK HERE'
-export BRAHMIN_PACK_DRIVE_ROOT='/my-files/My Mod Pack'
-export BRAHMIN_PACK_SIGNING_SEED="$HOME/brahmin-pack.seed"
-b-for-brahmin-gui
-```
-
-The Publisher desktop app uses **Advanced → Proton Drive settings** for the Viewer link. Manager uses the settings above when it calls Publisher from inside **Publish Mod Pack**. [Publisher setup](publisher.md#proton-drive-folders)
+To fill in the folder and seed automatically, set `BRAHMIN_PACK_DRIVE_ROOT` and `BRAHMIN_PACK_SIGNING_SEED` before starting Publisher. Manager does not use these settings.
 
 ## Make the Windows EXE
 
-Publishing a pack or an update from Publisher, Manager, or `brahmin-admin pack-publish` also builds its EXE. It is saved in the Downloader source checkout as `target/pack-installers/ready-to-share/<pack ID>/brahmin-pack-installer.exe`, replacing the previous build. The build can take a few minutes. If it fails, the pack stays published, the previous EXE is kept, and the result says what went wrong.
+Publishing a pack or an update from Publisher or `brahmin-admin pack-publish` also builds its EXE. It is saved in the Downloader source checkout as `target/pack-installers/ready-to-share/<pack ID>/brahmin-pack-installer.exe`, replacing the previous build. The build can take a few minutes. If it fails, the pack stays published, the previous EXE is kept, and the result says what went wrong.
 
-To save a copy somewhere else, use **Publisher → Mod packs → Save Windows installer…**. If Publisher can’t find the checkout, select it under **Installer build settings** and save an installer once. Publisher remembers that folder for later builds, including those started by Manager. You can also set `BRAHMIN_INSTALLER_SOURCE`. Authenticode signing requires a certificate and a timestamp service. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
+To save a copy somewhere else, use **Publisher → Mod packs → Save Windows installer…**. If Publisher can’t find the checkout, select it under **Installer build settings** and save an installer once. Publisher remembers that folder for later builds. You can also set `BRAHMIN_INSTALLER_SOURCE`. Authenticode signing requires a certificate and a timestamp service. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 
@@ -74,7 +58,7 @@ In Publisher, open **Mod packs → Back up publishing keys and release history**
 
 Publisher saves a new copy each time. The backup contains your signing seed, any release history files that belong to that seed, and a settings file with the pack ID, Drive folder, and Viewer link. Keep this folder somewhere only you can read. Put a copy on an encrypted backup drive if you want it to survive a Linux disk failure.
 
-To save a fresh recovery copy automatically whenever you publish, roll back, retire, or change which releases are retained, set `BRAHMIN_PACK_BACKUP_DIR` to an existing private folder before starting Manager or Publisher. If the backup fails, Publisher reports it separately from the release result.
+To save a fresh recovery copy automatically whenever you publish, roll back, retire, or change which releases are retained, set `BRAHMIN_PACK_BACKUP_DIR` to an existing private folder before starting Publisher. If the backup fails, Publisher reports it separately from the release result.
 
 When restoring, copy the files in the backup's `signing` folder back together with their original filenames. Use `pack-settings.json` to look up the pack ID, folder, and Viewer link.
 
