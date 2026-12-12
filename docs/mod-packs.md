@@ -31,7 +31,7 @@ Publisher takes the mod-pack JSON exported by B for Brahmin Config and reads the
    To continue with a saved draft, open **Publisher → Mod packs → Open mod-pack JSON…** and choose the draft JSON. Check the Drive folder and signing seed, then preview and publish. While Publisher works, the review shows the current stage, the total time since you started, completed upload bytes and payload count, and the average speed of all completed uploads. Use **Abort publish** to stop before Publisher starts making the release live. Preview again to retry.
 5. On Linux, open **Publisher → Mod packs → Manage published releases** to check what friends can install. Use **Restore earlier release** to make an earlier release available again. **Clear Live Production** stops new downloads. Cleanup has its own review and moves eligible files to Proton Drive Trash.
 
-6. After publishing, choose **Save Windows installer…** and send players the EXE you saved. They can keep using it after you publish updates.
+6. After each publish, Publisher rebuilds the Windows installer and shows where it saved it. Send players that EXE. They can keep using it after you publish updates.
 
 The terminal Manager can also make a draft. On Mods, press **P** to save it, **N** to mark the selected mod as NSFW, or **D** to link or add a dependency. Open the desktop Manager for the full publishing review.
 
@@ -62,7 +62,9 @@ The Publisher desktop app uses **Advanced → Proton Drive settings** for the Vi
 
 ## Make the Windows EXE
 
-Use **Publisher → Mod packs → Save Windows installer…** and choose where to save the EXE. If Publisher can’t find the checkout, select it under **Installer build settings**. Authenticode signing requires a certificate and a timestamp service. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
+Publishing a pack or an update from Publisher, Manager, or `brahmin-admin pack-publish` also builds its EXE. It is saved in the Downloader source checkout as `target/pack-installers/ready-to-share/<pack ID>/brahmin-pack-installer.exe`, replacing the previous build. The build can take a few minutes. If it fails, the pack stays published, the previous EXE is kept, and the result says what went wrong.
+
+To save a copy somewhere else, use **Publisher → Mod packs → Save Windows installer…**. If Publisher can’t find the checkout, select it under **Installer build settings** and save an installer once. Publisher remembers that folder for later builds, including those started by Manager. You can also set `BRAHMIN_INSTALLER_SOURCE`. Authenticode signing requires a certificate and a timestamp service. [Build and signing settings](../README.md#curated-mod-packs-and-shared-artwork)
 
 The Publisher sign-in lets you update the pack on Proton Drive. The Viewer link lets friends download it. The private pack signing seed proves that a release came from you. The Windows signing certificate signs the installer program itself. Keep both private signing credentials on your machine.
 
