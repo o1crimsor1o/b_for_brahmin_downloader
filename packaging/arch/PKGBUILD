@@ -1,6 +1,6 @@
 # Maintainer: o1crimsor1o
 #
-# Builds the latest main branch of the private repo over SSH, so your GitHub SSH key must be loaded.
+# Builds the latest main branch from GitHub.
 #   cd packaging/arch && makepkg -si
 # `make aur` from the repository root builds the checkout's HEAD instead.
 
@@ -23,7 +23,7 @@ makedepends=('git' 'rustup')
 options=('!lto')
 provides=('b-for-brahmin-downloader')
 conflicts=('b-for-brahmin-downloader')
-source=("$_repo::git+ssh://git@github.com/o1crimsor1o/$_repo.git#branch=main")
+source=("$_repo::git+https://github.com/o1crimsor1o/$_repo.git#branch=main")
 sha256sums=('SKIP')
 
 pkgver() {
