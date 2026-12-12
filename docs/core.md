@@ -37,11 +37,15 @@ current private catalog, and an optional local override for the export's mods
 root. It returns a candidate catalog plus added, updated, and unchanged mod IDs,
 missing files, filtered Bethesda archives, and filename-based match suggestions.
 The preview reads local files and leaves the current catalog untouched.
+Files are hashed on a few threads through `parallel::try_map`. Disabled mods
+that the catalog does not have are listed in `skipped_disabled` and not read.
 
 Existing entries match by stable mod ID or a unique name and destination match. Re-import preserves existing share
 flags and file-level upload and update policies. Missing optional metadata
-preserves catalog values. Existing files remain in the candidate when absent
-from the export or unavailable on disk. For new files, explicit config entries
+preserves catalog values, and an import never clears an `nsfw` mark. Existing files remain in the candidate when absent
+from the export, unless they are gone from disk too. Those are listed in
+`dropped_files`. Nothing is dropped while an export file is
+missing or when the export has no files to check. For new files, explicit config entries
 default to `install_if_missing` and unspecified kinds use the `.json` and `.ini`
 extensions as a fallback.
 

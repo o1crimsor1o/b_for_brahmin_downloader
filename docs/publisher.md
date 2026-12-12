@@ -130,7 +130,21 @@ or press **X** on the saved profile in its TUI. In the publisher, choose
 **Import saved profile…** in the catalog. Enter the path to
 `b_for_brahmin_export.json`, preview the preset order and catalog changes, then
 choose **Save profile to catalog**. The publisher reads files from its configured mod
-directory. Use the same library layout as the exporting app.
+directory. Use the same library layout as the exporting app. Choosing a profile
+export with **Open mod-pack JSON…** on the Mod packs screen opens this import too.
+
+Disabled mods that the catalog does not have yet are skipped, and their files
+are not read. The preview shows how many. Import a profile that enables them to
+add them.
+
+A catalog file that is in neither the export nor the mod folder is dropped from
+its mod, for example the old archive after a mod update renamed it. The preview
+lists each one.
+
+The import takes NSFW marks from Manager 0.40.3 or later. It never clears a mark
+that the catalog already has. Use **Edit mod** to set or clear one. The import
+and publish previews list shared mods whose NSFW setting is unknown. Those
+are published as not NSFW.
 
 Re-importing a profile updates the preset's enabled membership and order.
 Existing share and file selections stay in effect. Newly cataloged mods
@@ -384,10 +398,11 @@ The publisher checks that the Viewer link and the authenticated path identify
 the same Drive folder before uploading. It creates a private temporary copy
 of each source and checks its size and SHA-256 before upload. The copy is
 kept under the user cache directory, such as `~/.cache/brahmin-admin`, rather
-than `/tmp`, which is often stored in memory. Allow free space there for the
-largest file being published.
+than `/tmp`, which is often stored in memory. While one file uploads, the next
+is copied and the previous one is verified, so allow free space there for the
+two largest files being published.
 The publisher streams public copies back to verify them and uploads the
-manifest after the selected mod files have passed. If an upload fails
+manifest after all selected mod files have passed. If an upload fails
 before the manifest is published, retry with the same catalog. Matching files
 from the earlier attempt are reused. A share that already contains a manifest
 or unrelated files is rejected.

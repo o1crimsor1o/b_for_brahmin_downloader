@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use brahmin_core::integrity::HashingWriter;
+use brahmin_core::integrity::{self, HashingWriter};
 
 /// A private copy of an upload source, holding exactly the reviewed bytes.
 ///
@@ -86,8 +86,8 @@ impl VerifiedSnapshot {
         let staging = crate::store::upload_staging()?;
         let path = staging.path().join(name);
         let mut writer = HashingWriter::new(File::create(&path)?);
-        let size = io::copy(
-            &mut CheckedReader {
+        let size = integrity::copy(
+            CheckedReader {
                 // One byte past the expected size is enough to notice a file that grew.
                 input: input.take(expected_size.saturating_add(1)),
                 check,

@@ -1,3 +1,19 @@
+b-for-brahmin-downloader (0.37.8+local1) unstable; urgency=medium
+
+  * Open a profile export from the Mod packs screen in the profile import
+    instead of rejecting it.
+  * Publish the catalog faster: copy, upload, and verify files at the same
+    time, and stop listing every published file again for each upload.
+  * Hash mod files on several threads, skip disabled mods that are new to the
+    catalog, and keep the window responsive during a profile import.
+  * Warn before publishing mods whose NSFW setting is unknown, keep existing
+    NSFW marks on import, and set them in the mod editor.
+  * Show the file, size, speed, and time left while publishing the catalog.
+  * Drop files that a mod update removed or renamed, which blocked publishing.
+  * Keep the window responsive while saving a mod or an upload selection.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 13:31:04 -0500
+
 b-for-brahmin-downloader (0.37.7+local1) unstable; urgency=medium
 
   * Paste text copied from other programs into every input field on Linux.

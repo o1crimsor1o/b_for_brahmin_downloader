@@ -8,17 +8,17 @@
 //! link. A failure before that leaves the old catalog working.
 
 use std::{
-    collections::{BTreeSet, HashMap},
-    fs::File,
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
-    backend::{ConflictStrategy, ProtonBackend},
+    backend::{ConflictStrategy, ProtonBackend, RemoteNode},
     catalog::AdminCatalog,
-    integrity::HashingWriter,
+    integrity::{HashingWriter, hash_reader},
     manifest::{MANIFEST_FILENAME, Manifest, ManifestFile, Preset, validate_destinations},
     share_settings::ShareAccess,
     size::format_bytes,
@@ -135,19 +135,25 @@ pub async fn preview_rollback(
     .await
 }
 
-/// Carries out a plan. The live catalog is saved to the private archive first.
+/// Carries out a plan. The live catalog is saved to the private archive first. `progress` receives a
+/// one-line message at each step.
 ///
 /// # Errors
 ///
 /// Fails when the Viewer link or share changed since the preview, the live catalog cannot be saved,
 /// or an upload or its verification fails.
-pub async fn execute(plan: &PublishPlan, access: &ShareAccess) -> Result<()> {
+pub async fn execute(
+    plan: &PublishPlan,
+    access: &ShareAccess,
+    progress: &mut dyn FnMut(String),
+) -> Result<()> {
     ensure!(
         access.link == plan.share_url,
         "The Viewer link changed after the preview. Preview again before publishing."
     );
     let (backend, verified_root) = verified_destination(&plan.destination, access).await?;
     if let Some(baseline) = &plan.baseline {
+        progress("Saving the current public catalog to the private archive…".into());
         history::save(
             &history::private_dir(),
             &plan.destination,
@@ -157,7 +163,7 @@ pub async fn execute(plan: &PublishPlan, access: &ShareAccess) -> Result<()> {
         .await
         .context("Saving the current public catalog to the private archive before publishing. Create the folder or set BRAHMIN_PRIVATE_DIR")?;
     }
-    apply(&backend, plan, &verified_root).await
+    apply(&backend, plan, &verified_root, progress).await
 }
 
 /// Publishes to a fresh share from the CLI. With `dry_run`, only prints the plan.
@@ -233,7 +239,7 @@ async fn run_cli(plan: &PublishPlan, access: &ShareAccess, dry_run: bool) -> Res
         println!("Dry run complete. Nothing was written.");
         return Ok(());
     }
-    execute(plan, access).await?;
+    execute(plan, access, &mut |message| println!("{message}")).await?;
     println!("Upload verified and public JSON published.");
     Ok(())
 }
@@ -423,7 +429,8 @@ async fn plan_files(
             });
         }
     }
-    let lines = summarize(destination, previous, &manifest, &uploads, &verify, &extras);
+    let mut lines = summarize(destination, previous, &manifest, &uploads, &verify, &extras);
+    lines.extend(plan::unmarked_nsfw(&catalog));
     Ok(PublishPlan {
         #[cfg(feature = "gui")]
         catalog,
@@ -439,8 +446,6 @@ async fn plan_files(
     })
 }
 
-/// Every published app file with its app ID.
-///
 /// Pairs every published app file with its app ID.
 fn app_files(manifest: &Manifest) -> impl Iterator<Item = (&str, &ManifestFile)> {
     manifest.apps.iter().flat_map(|app| {
@@ -526,56 +531,39 @@ async fn plan_rollback(
 ///
 /// Fails when the share changed since the preview, a local source changed or is a symbolic link, or
 /// an upload or its verification fails.
-async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &str) -> Result<()> {
+async fn apply(
+    backend: &impl ProtonBackend,
+    plan: &PublishPlan,
+    shared_root: &str,
+    progress: &mut dyn FnMut(String),
+) -> Result<()> {
     let share_url = plan.share_url.as_str();
+    let mut existing = BTreeMap::new();
     if let Some(planned) = &plan.remote_paths {
-        let current: BTreeSet<String> = backend
-            .list_shared_folder(share_url)
-            .await?
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect();
+        progress("Checking the public folder for changes…".into());
+        existing = list_nodes(backend, share_url).await?;
         ensure!(
-            &current == planned,
+            existing.keys().eq(planned),
             "The public folder changed after the preview. Preview again before publishing."
         );
     }
-    for file in &plan.verify {
-        verify_remote(backend, share_url, &file.path, &file.sha256).await?;
+    for (index, file) in plan.verify.iter().enumerate() {
+        progress(format!(
+            "Verifying file {}/{} already on Drive · {}",
+            index + 1,
+            plan.verify.len(),
+            file.filename
+        ));
+        verify_node(
+            backend,
+            share_url,
+            &file.path,
+            &file.sha256,
+            existing.get(&file.path),
+        )
+        .await?;
     }
-    for upload in &plan.uploads {
-        let file = &upload.file;
-        let (parent, _) = file
-            .path
-            .rsplit_once('/')
-            .context("expected a mod subfolder")?;
-        let canonical_source = upload.source.canonicalize()?;
-        ensure!(
-            canonical_source == upload.source,
-            "source {:?} traverses a symbolic link",
-            upload.source
-        );
-        let name = Path::new(&file.filename)
-            .file_name()
-            .context("expected an upload filename")?;
-        let snapshot =
-            VerifiedSnapshot::create_named(&canonical_source, name, &file.sha256, file.size_bytes)?;
-        backend
-            .upload_file(
-                &snapshot.path,
-                &format!("{shared_root}/{parent}"),
-                ConflictStrategy::Replace,
-            )
-            .await
-            .with_context(|| format!("uploading {:?}", file.path))?;
-        verify_remote(backend, share_url, &file.path, &file.sha256).await?;
-    }
-    let existing: BTreeSet<&str> = plan
-        .remote_paths
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    upload_files(backend, share_url, shared_root, &plan.uploads, progress).await?;
     upload_extras(
         backend,
         share_url,
@@ -585,6 +573,7 @@ async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &s
         false,
     )
     .await?;
+    progress("Publishing the catalog…".into());
     write_public_manifest(
         backend,
         shared_root,
@@ -595,6 +584,151 @@ async fn apply(backend: &impl ProtonBackend, plan: &PublishPlan, shared_root: &s
             .map(|baseline| baseline.hash.as_str()),
     )
     .await
+}
+
+/// Lists the share's files with their node IDs, by path.
+///
+/// # Errors
+///
+/// Fails when the share cannot be listed.
+async fn list_nodes(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+) -> Result<BTreeMap<String, RemoteNode>> {
+    Ok(backend
+        .list_shared_folder(share_url)
+        .await?
+        .into_iter()
+        .map(|entry| {
+            let node = RemoteNode {
+                uid: entry.uid,
+                parent_uid: entry.parent_uid,
+            };
+            (entry.path, node)
+        })
+        .collect())
+}
+
+/// Uploads catalog files in order and verifies each one through the Viewer link.
+///
+/// While one file uploads, the next is copied to staging and the previous one is verified, so at
+/// most two staged copies exist at once. Every file is verified when this returns.
+///
+/// # Errors
+///
+/// Fails when a source changed or is a symbolic link, or an upload or its verification fails.
+async fn upload_files(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    shared_root: &str,
+    uploads: &[PlannedUpload],
+    progress: &mut dyn FnMut(String),
+) -> Result<()> {
+    let total: u64 = uploads.iter().map(|upload| upload.file.size_bytes).sum();
+    let started = Instant::now();
+    let mut done = 0;
+    let mut staged = stage(uploads.first()).await?;
+    let mut uploaded = None;
+    for (index, upload) in uploads.iter().enumerate() {
+        let path = upload.file.path.as_str();
+        progress(upload_message(
+            index + 1,
+            uploads.len(),
+            &upload.file.filename,
+            done,
+            total,
+            started.elapsed(),
+        ));
+        let (parent, _) = path.rsplit_once('/').context("expected a mod subfolder")?;
+        let snapshot = staged.take().context("the upload was not staged")?;
+        let destination = format!("{shared_root}/{parent}");
+        let previous = uploaded.take();
+        let (node, (), next) = tokio::try_join!(
+            async {
+                backend
+                    .upload_file_node(&snapshot.path, &destination, ConflictStrategy::Replace)
+                    .await
+                    .with_context(|| format!("uploading {path:?}"))
+            },
+            verify_upload(backend, share_url, previous),
+            stage(uploads.get(index + 1)),
+        )?;
+        staged = next;
+        uploaded = Some((&upload.file, node));
+        done += upload.file.size_bytes;
+    }
+    if uploaded.is_some() {
+        progress("Verifying the last uploaded file…".into());
+    }
+    verify_upload(backend, share_url, uploaded).await
+}
+
+/// Describes the upload that is starting. `done` and `total` are bytes, and `elapsed` is the time
+/// since the first upload began, which gives the average speed and the time left.
+fn upload_message(
+    number: usize,
+    count: usize,
+    filename: &str,
+    done: u64,
+    total: u64,
+    elapsed: Duration,
+) -> String {
+    let mut message = format!(
+        "Uploading {number}/{count} · {filename} · {} of {}",
+        format_bytes(done),
+        format_bytes(total)
+    );
+    let speed = done as f64 / elapsed.as_secs_f64().max(1.0);
+    if speed >= 1.0 {
+        let minutes = (total.saturating_sub(done) as f64 / speed / 60.0).ceil() as u64;
+        message.push_str(&format!(
+            " · {}/s · about {minutes} min left",
+            format_bytes(speed as u64)
+        ));
+    }
+    message
+}
+
+/// Copies an upload's source to staging on a worker thread. Returns `None` for `None`.
+///
+/// # Errors
+///
+/// Fails when the source changed or is reached through a symbolic link, or the copy cannot be
+/// written.
+async fn stage(upload: Option<&PlannedUpload>) -> Result<Option<VerifiedSnapshot>> {
+    let Some(upload) = upload else {
+        return Ok(None);
+    };
+    let source = upload.source.clone();
+    let file = upload.file.clone();
+    tokio::task::spawn_blocking(move || {
+        ensure!(
+            source.canonicalize()? == source,
+            "source {source:?} traverses a symbolic link"
+        );
+        let name = Path::new(&file.filename)
+            .file_name()
+            .context("expected an upload filename")?;
+        VerifiedSnapshot::create_named(&source, name, &file.sha256, file.size_bytes).map(Some)
+    })
+    .await
+    .context("staging an upload")?
+}
+
+/// Verifies an uploaded catalog file. Does nothing for `None`.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded or differs.
+async fn verify_upload(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    upload: Option<(&ManifestFile, Option<RemoteNode>)>,
+) -> Result<()> {
+    if let Some((file, node)) = upload {
+        verify_node(backend, share_url, &file.path, &file.sha256, node.as_ref()).await?;
+    }
+    Ok(())
 }
 
 /// Describes a plan's changes for the preview.
@@ -823,13 +957,13 @@ async fn write_public_manifest(
     }
     let staging = tempfile::tempdir().context("creating manifest staging directory")?;
     let manifest_path = staging.path().join(MANIFEST_FILENAME);
-    let output = File::create(&manifest_path)?;
-    serde_json::to_writer_pretty(output, manifest)?;
+    let bytes = serde_json::to_vec_pretty(manifest)?;
+    std::fs::write(&manifest_path, &bytes)?;
     backend
         .upload_file(&manifest_path, shared_root, ConflictStrategy::Replace)
         .await
         .context("publishing the public manifest")?;
-    let (sha256, _) = brahmin_core::integrity::hash_reader(File::open(&manifest_path)?)?;
+    let (sha256, _) = hash_reader(bytes.as_slice())?;
     verify_remote(backend, share_url, MANIFEST_FILENAME, &sha256).await?;
     Ok(())
 }
@@ -865,7 +999,7 @@ async fn read_baseline(backend: &impl ProtonBackend, url: &str) -> Result<Baseli
     backend
         .download_file_stream(url, MANIFEST_FILENAME, &mut bytes, Some(&mut limit))
         .await?;
-    let (hash, _) = brahmin_core::integrity::hash_reader(bytes.as_slice())?;
+    let (hash, _) = hash_reader(bytes.as_slice())?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).context("reading the published manifest")?;
     manifest.validate()?;
@@ -897,13 +1031,12 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
         .verify_publish_destination(shared_root, share_url)
         .await
         .context("Checking the authenticated publish destination")?;
-    let listing = backend.list_shared_folder(share_url).await?;
-    let existing: BTreeSet<_> = listing.iter().map(|entry| entry.path.as_str()).collect();
+    let existing = list_nodes(&backend, share_url).await?;
     let candidate_paths: BTreeSet<_> = files.iter().map(|file| file.remote_path.as_str()).collect();
     brahmin_core::manifest::validate_destinations(
         existing
-            .iter()
-            .copied()
+            .keys()
+            .map(String::as_str)
             .filter(|path| {
                 path.to_ascii_lowercase().starts_with("extra/")
                     || path.eq_ignore_ascii_case("extra")
@@ -919,7 +1052,7 @@ pub async fn extras(catalog: &AdminCatalog, mods_root: &Path, shared_root: &str)
 
 /// Uploads standalone files and verifies them, skipping those already in the share.
 ///
-/// `existing` lists the share's paths. With `allow_replace` false, a different file at the same
+/// `existing` holds the share's files by path. With `allow_replace` false, a different file at the same
 /// path is an error.
 ///
 /// # Errors
@@ -931,12 +1064,12 @@ async fn upload_extras(
     share_url: &str,
     shared_root: &str,
     files: &[extra::Upload],
-    existing: &BTreeSet<&str>,
+    existing: &BTreeMap<String, RemoteNode>,
     allow_replace: bool,
 ) -> Result<()> {
     for file in files {
-        if existing.contains(file.remote_path.as_str()) {
-            let actual = remote_hash(backend, share_url, &file.remote_path).await?;
+        if let Some(node) = existing.get(&file.remote_path) {
+            let actual = remote_hash(backend, share_url, &file.remote_path, Some(node)).await?;
             if actual.eq_ignore_ascii_case(&file.sha256) {
                 continue;
             }
@@ -951,20 +1084,27 @@ async fn upload_extras(
             .rsplit_once('/')
             .context("expected an extra subfolder")?;
         let snapshot = VerifiedSnapshot::create(&file.source, &file.sha256, file.size_bytes)?;
-        backend
-            .upload_file(
+        let node = backend
+            .upload_file_node(
                 &snapshot.path,
                 &format!("{shared_root}/{parent}"),
                 ConflictStrategy::Replace,
             )
             .await
             .with_context(|| format!("uploading {:?}", file.remote_path))?;
-        verify_remote(backend, share_url, &file.remote_path, &file.sha256).await?;
+        verify_node(
+            backend,
+            share_url,
+            &file.remote_path,
+            &file.sha256,
+            node.as_ref(),
+        )
+        .await?;
     }
     Ok(())
 }
 
-/// Checks a file in the share against a hash.
+/// Checks the file at a path in the share against a hash.
 ///
 /// # Errors
 ///
@@ -975,8 +1115,24 @@ async fn verify_remote(
     path: &str,
     sha256: &str,
 ) -> Result<()> {
+    verify_node(backend, share_url, path, sha256, None).await
+}
+
+/// Like [`verify_remote`], opening the file by its node IDs when they are known. That skips the
+/// path lookup, which lists every published file's folder.
+///
+/// # Errors
+///
+/// Fails when it cannot be downloaded or differs, or the node is no longer the file at `path`.
+async fn verify_node(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    path: &str,
+    sha256: &str,
+    node: Option<&RemoteNode>,
+) -> Result<()> {
     ensure!(
-        remote_hash(backend, share_url, path)
+        remote_hash(backend, share_url, path, node)
             .await?
             .eq_ignore_ascii_case(sha256),
         "remote hash mismatch for {path:?}"
@@ -984,17 +1140,32 @@ async fn verify_remote(
     Ok(())
 }
 
-/// Downloads a file through the Viewer link and returns its SHA-256.
+/// Downloads a file through the Viewer link and returns its SHA-256. `node` is used instead of the
+/// path when given.
 ///
 /// # Errors
 ///
 /// Fails when it cannot be downloaded.
-async fn remote_hash(backend: &impl ProtonBackend, share_url: &str, path: &str) -> Result<String> {
+async fn remote_hash(
+    backend: &impl ProtonBackend,
+    share_url: &str,
+    path: &str,
+    node: Option<&RemoteNode>,
+) -> Result<String> {
     let mut writer = HashingWriter::new(io::sink());
-    backend
-        .download_file_stream(share_url, path, &mut writer, None)
-        .await
-        .with_context(|| format!("verifying {path:?} through the Viewer link"))?;
+    match node {
+        Some(node) => {
+            backend
+                .download_node(share_url, path, node, &mut writer)
+                .await
+        }
+        None => {
+            backend
+                .download_file_stream(share_url, path, &mut writer, None)
+                .await
+        }
+    }
+    .with_context(|| format!("verifying {path:?} through the Viewer link"))?;
     Ok(writer.finish())
 }
 
@@ -1011,13 +1182,12 @@ pub fn cli_share_access() -> Result<ShareAccess> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeMap, io::Write};
+    use std::{cell::RefCell, fs::File, io::Write};
 
     use brahmin_core::{
         backend::{RateLimiter, RemoteEntry},
         catalog::{CatalogFile, CatalogMod, ModList},
-        integrity::hash_reader,
-        manifest::{Manifest, UpdatePolicy},
+        manifest::UpdatePolicy,
     };
 
     use super::*;
@@ -1029,6 +1199,8 @@ mod tests {
         files: RefCell<BTreeMap<String, Vec<u8>>>,
         /// Path whose upload fails, if any.
         fail_upload: RefCell<Option<String>>,
+        /// Path that is stored with the wrong contents, if any.
+        corrupt_upload: Option<String>,
         /// Uploaded paths, in order.
         uploads: RefCell<Vec<String>>,
         /// Downloaded paths, in order.
@@ -1044,6 +1216,7 @@ mod tests {
                 .cloned()
                 .map(|path| RemoteEntry {
                     uid: path.clone(),
+                    parent_uid: String::new(),
                     plaintext_size: None,
                     path,
                 })
@@ -1082,9 +1255,11 @@ mod tests {
                 self.fail_upload.borrow().as_deref() != Some(&path),
                 "simulated upload failure"
             );
-            self.files
-                .borrow_mut()
-                .insert(path.clone(), std::fs::read(source)?);
+            let mut contents = std::fs::read(source)?;
+            if self.corrupt_upload.as_ref() == Some(&path) {
+                contents.push(0);
+            }
+            self.files.borrow_mut().insert(path.clone(), contents);
             self.uploads.borrow_mut().push(path);
             Ok(())
         }
@@ -1110,7 +1285,7 @@ mod tests {
             append,
         )
         .await?;
-        apply(backend, &plan, shared_root).await
+        apply(backend, &plan, shared_root, &mut |_| {}).await
     }
 
     /// Plans and applies a preset-only publish.
@@ -1121,7 +1296,7 @@ mod tests {
         share_url: &str,
     ) -> Result<()> {
         let plan = plan_presets(backend, catalog.clone(), shared_root, share_url).await?;
-        apply(backend, &plan, shared_root).await
+        apply(backend, &plan, shared_root, &mut |_| {}).await
     }
 
     /// Writes one mod file and returns a catalog that shares it in one preset.
@@ -1196,6 +1371,68 @@ mod tests {
         let (sha256, _) = hash_reader(&b"solo"[..])?;
         assert!(text.contains(&format!("Upload mods/{sha256}/solo.ba2 · 4 B")));
         assert!(text.contains("New preset Rotation (1 mods)"));
+        assert!(text.contains("NSFW is not set for 1 shared mods"));
+        assert!(text.contains("  Solo"));
+        Ok(())
+    }
+
+    /// The time left is shown only once there is a speed to base it on.
+    #[test]
+    fn upload_message_estimates_the_time_left() {
+        let message =
+            |done, seconds| upload_message(2, 3, "a.ba2", done, 4096, Duration::from_secs(seconds));
+        assert!(!message(0, 5).contains("left"));
+        assert!(message(1024, 60).ends_with("17 B/s · about 3 min left"));
+    }
+
+    /// Files that share the pipeline are all uploaded in order and verified before the manifest, and a
+    /// corrupted one stops the publish.
+    #[tokio::test]
+    async fn verifies_every_pipelined_upload_before_the_manifest() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut catalog = single_mod_catalog(root.path())?;
+        let files = &mut catalog.mods.get_mut("solo").context("missing mod")?.files;
+        for name in ["a.ba2", "b.ba2", "c.ba2"] {
+            std::fs::write(root.path().join(name), name)?;
+            let (sha256, size_bytes) = hash_reader(name.as_bytes())?;
+            let mut file = files["solo.ba2"].clone();
+            (file.sha256, file.size_bytes) = (sha256, size_bytes);
+            files.insert(name.into(), file);
+        }
+        let stamp = "2026-12-01T00:00:00Z";
+        let drive = FakeDrive::default();
+        publish(
+            &drive,
+            &catalog,
+            root.path(),
+            "/my-files/Test",
+            "viewer",
+            stamp,
+            true,
+        )
+        .await?;
+        let uploads = drive.uploads.borrow().clone();
+        assert_eq!(uploads.len(), 5);
+        assert_eq!(uploads[4], MANIFEST_FILENAME);
+        assert_eq!(*drive.downloads.borrow(), uploads);
+
+        let drive = FakeDrive {
+            corrupt_upload: Some(uploads[3].clone()),
+            ..FakeDrive::default()
+        };
+        let error = publish(
+            &drive,
+            &catalog,
+            root.path(),
+            "/my-files/Test",
+            "viewer",
+            stamp,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("remote hash mismatch"));
+        assert!(!drive.files.borrow().contains_key(MANIFEST_FILENAME));
         Ok(())
     }
 
@@ -1219,7 +1456,7 @@ mod tests {
             .files
             .borrow_mut()
             .insert("mods/solo.ba2".into(), b"other".to_vec());
-        let error = apply(&drive, &plan, "/my-files/Test")
+        let error = apply(&drive, &plan, "/my-files/Test", &mut |_| {})
             .await
             .err()
             .context("expected a stale preview")?;
@@ -1249,11 +1486,11 @@ mod tests {
             "viewer",
             "/my-files/Test",
             &files,
-            &BTreeSet::new(),
+            &BTreeMap::new(),
             true,
         )
         .await?;
-        let existing = BTreeSet::from(["extra/Configs/example.ini"]);
+        let existing = list_nodes(&drive, "viewer").await?;
         upload_extras(&drive, "viewer", "/my-files/Test", &files, &existing, true).await?;
         assert_eq!(*drive.uploads.borrow(), ["extra/Configs/example.ini"]);
         assert!(!drive.files.borrow().contains_key(MANIFEST_FILENAME));
@@ -1468,7 +1705,7 @@ mod tests {
                 .iter()
                 .any(|line| line == &format!("  {app_path}"))
         );
-        apply(&drive, &plan, shared).await?;
+        apply(&drive, &plan, shared, &mut |_| {}).await?;
         let second = published(&drive)?;
         assert_ne!(second.apps[0].files[0].file.path, app_path);
 
@@ -1595,7 +1832,7 @@ mod tests {
         assert!(text.contains("Remove Gone 1.0.0"));
         assert!(text.contains("No longer in the catalog · 2 files stay on Drive"));
         drive.uploads.borrow_mut().clear();
-        apply(&drive, &plan, shared).await?;
+        apply(&drive, &plan, shared, &mut |_| {}).await?;
         assert_eq!(
             *drive.uploads.borrow(),
             [new_keep.as_str(), MANIFEST_FILENAME]
@@ -1617,7 +1854,7 @@ mod tests {
         )
         .await?;
         assert!(rollback.lines[0].contains("2026-12-01T00:00:00Z"));
-        apply(&drive, &rollback, shared).await?;
+        apply(&drive, &rollback, shared, &mut |_| {}).await?;
         let restored = published(&drive)?;
         assert_eq!(restored.mods, first.mods);
         assert_eq!(restored.last_updated, "2026-12-01T03:00:00Z");

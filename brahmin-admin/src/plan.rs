@@ -17,6 +17,7 @@ use brahmin_core::{
         App, AppFile, Manifest, ManifestFile, Mod, Preset, UpdatePolicy, is_relative_path,
         validate_destinations,
     },
+    parallel,
 };
 
 use crate::extra;
@@ -232,53 +233,82 @@ pub fn source_path<'a>(catalog: &'a AdminCatalog, id: &str, filename: &'a str) -
 /// leaves the library.
 pub fn validate_sources(catalog: &AdminCatalog, manifest: &Manifest, root: &Path) -> Result<()> {
     ensure!(root.is_dir(), "local mods root must be a directory");
-    for entry in &manifest.mods {
-        for file in &entry.files {
-            let path = root.join(source_path(catalog, &entry.id, &file.filename)?);
-            let source = path
-                .canonicalize()
-                .with_context(|| format!("resolving source {path:?}"))?;
-            ensure!(
-                source.starts_with(root),
-                "source {path:?} resolves outside the mods root"
-            );
-            ensure!(
-                source.metadata()?.is_file(),
-                "source {path:?} must be a regular file"
-            );
-            let source = File::open(source).with_context(|| format!("opening {path:?}"))?;
-            let (sha256, size) =
-                hash_reader(source).with_context(|| format!("hashing {path:?}"))?;
-            ensure!(
-                sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
-                "source {path:?} changed since import; re-import the catalog before planning"
-            );
-        }
-    }
-    for app in &manifest.apps {
-        for file in &app.files {
-            let path = app_source(catalog, &app.id, &file.file.filename)?;
-            ensure!(
-                path.canonicalize()
-                    .with_context(|| format!("resolving app build {path:?}"))?
-                    == path,
-                "app build {path:?} moved or is now reached through a symbolic link; set the app again"
-            );
-            ensure!(
-                path.metadata()?.is_file(),
-                "app build {path:?} must be a regular file"
-            );
-            let (sha256, size) = hash_reader(
-                File::open(path).with_context(|| format!("opening app build {path:?}"))?,
-            )
-            .with_context(|| format!("hashing app build {path:?}"))?;
-            ensure!(
-                sha256.eq_ignore_ascii_case(&file.file.sha256) && size == file.file.size_bytes,
-                "app build {path:?} changed since it was set; set the app again to publish the new build"
-            );
-        }
-    }
+    let mods: Vec<_> = manifest
+        .mods
+        .iter()
+        .flat_map(|entry| entry.files.iter().map(|file| (entry.id.as_str(), file)))
+        .collect();
+    parallel::try_map(&mods, |(id, file)| {
+        let path = root.join(source_path(catalog, id, &file.filename)?);
+        let source = path
+            .canonicalize()
+            .with_context(|| format!("resolving source {path:?}"))?;
+        ensure!(
+            source.starts_with(root),
+            "source {path:?} resolves outside the mods root"
+        );
+        ensure!(
+            source.metadata()?.is_file(),
+            "source {path:?} must be a regular file"
+        );
+        let source = File::open(source).with_context(|| format!("opening {path:?}"))?;
+        let (sha256, size) = hash_reader(source).with_context(|| format!("hashing {path:?}"))?;
+        ensure!(
+            sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
+            "source {path:?} changed since import; re-import the catalog before planning"
+        );
+        Ok(())
+    })?;
+    let apps: Vec<_> = manifest
+        .apps
+        .iter()
+        .flat_map(|app| app.files.iter().map(|file| (app.id.as_str(), &file.file)))
+        .collect();
+    parallel::try_map(&apps, |(id, file)| {
+        let path = app_source(catalog, id, &file.filename)?;
+        ensure!(
+            path.canonicalize()
+                .with_context(|| format!("resolving app build {path:?}"))?
+                == path,
+            "app build {path:?} moved or is now reached through a symbolic link; set the app again"
+        );
+        ensure!(
+            path.metadata()?.is_file(),
+            "app build {path:?} must be a regular file"
+        );
+        let (sha256, size) =
+            hash_reader(File::open(path).with_context(|| format!("opening app build {path:?}"))?)
+                .with_context(|| format!("hashing app build {path:?}"))?;
+        ensure!(
+            sha256.eq_ignore_ascii_case(&file.sha256) && size == file.size_bytes,
+            "app build {path:?} changed since it was set; set the app again to publish the new build"
+        );
+        Ok(())
+    })?;
     Ok(())
+}
+
+/// Lists the mods that would be published without anyone having said whether they are adult content,
+/// as preview lines. The public catalog has no such state and calls them safe. Returns nothing when
+/// every mod is marked.
+pub fn unmarked_nsfw(catalog: &AdminCatalog) -> Vec<String> {
+    let names: Vec<_> = catalog
+        .mods
+        .values()
+        .filter(|entry| {
+            entry.shared && entry.nsfw.is_none() && entry.files.values().any(|file| file.upload)
+        })
+        .map(|entry| format!("  {}", entry.name))
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    let mut lines = vec![format!(
+        "NSFW is not set for {} shared mods. They are published as not NSFW. Export the profile again from Manager 0.40.3 or later, or use Edit mod.",
+        names.len()
+    )];
+    lines.extend(names);
+    lines
 }
 
 /// Builds the public manifest from the catalog selection. Files whose content

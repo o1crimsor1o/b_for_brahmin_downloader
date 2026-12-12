@@ -56,6 +56,8 @@ pub struct PackReleases {
     publish_control: Option<Arc<PublishControl>>,
     /// The open draft. The review screen is shown while it is set.
     draft: Option<PathBuf>,
+    /// Profile export that was opened here by mistake. The window moves it to the import screen.
+    profile: Option<PathBuf>,
     /// Install paths in the open draft.
     draft_destinations: Vec<String>,
     /// Review waiting for approval.
@@ -103,7 +105,8 @@ impl PackReleases {
         }
     }
 
-    /// Opens a draft for review. A draft that cannot be read is reported on the home screen.
+    /// Opens a draft for review. Manager exports profiles as JSON too, so one of those is set aside
+    /// for [`Self::take_profile`]. A draft that cannot be read is reported on the home screen.
     pub fn open_draft(&mut self, path: PathBuf) {
         self.draft = None;
         self.draft_destinations.clear();
@@ -111,6 +114,13 @@ impl PackReleases {
         self.approved_executables.clear();
         self.cleanup_preview = None;
         self.confirm = None;
+        if crate::store::read_json(&path)
+            .is_ok_and(|document| crate::profile_import::is_profile(&document))
+        {
+            self.report.clear();
+            self.profile = Some(path);
+            return;
+        }
         match crate::pack_manifest::draft_contents(&path) {
             Ok((pack, destinations)) => {
                 if self.pack != pack {
@@ -123,6 +133,11 @@ impl PackReleases {
             }
             Err(error) => self.report = format!("Could not open pack draft: {error:#}"),
         }
+    }
+
+    /// Takes the profile export that was opened as a draft, if any.
+    pub fn take_profile(&mut self) -> Option<PathBuf> {
+        self.profile.take()
     }
 
     /// Returns whether a task is running.
@@ -880,6 +895,23 @@ mod tests {
         assert_eq!(releases.root, "/my-files/Pack");
         assert_eq!(releases.seed, "existing.seed");
         assert!(!releases.busy());
+        Ok(())
+    }
+
+    /// A profile export is handed over for import instead of failing as a malformed draft.
+    #[test]
+    fn sets_a_profile_export_aside_for_the_import_screen() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("b_for_brahmin_export.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version": 1, "mods_root_dir": "/mods", "mods": []}"#,
+        )?;
+        let mut releases = PackReleases::default();
+        releases.open_draft(path.clone());
+        assert_eq!(releases.take_profile(), Some(path));
+        assert_eq!(releases.take_profile(), None);
+        assert!(releases.draft.is_none() && releases.report.is_empty());
         Ok(())
     }
 }

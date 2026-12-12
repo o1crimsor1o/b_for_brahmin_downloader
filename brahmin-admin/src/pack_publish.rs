@@ -700,8 +700,9 @@ async fn publish(
             let upload = async {
                 let started = Instant::now();
                 let uid = backend
-                    .upload_pack_payload(&snapshot.path, &payload_dir)
-                    .await?;
+                    .upload_public_file(&snapshot.path, &payload_dir)
+                    .await?
+                    .uid;
                 Ok((uid, started.elapsed()))
             };
             let (receipt, ()) = tokio::try_join!(
@@ -1761,6 +1762,7 @@ mod tests {
                         RemoteEntry {
                             path: file.payload_path(),
                             uid: String::new(),
+                            parent_uid: String::new(),
                             plaintext_size,
                         },
                     )

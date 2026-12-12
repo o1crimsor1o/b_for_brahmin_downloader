@@ -471,6 +471,21 @@ fn import(args: &[OsString]) -> Result<()> {
         preview.unchanged.len(),
         preview.missing_files.len()
     );
+    if !preview.skipped_disabled.is_empty() {
+        println!(
+            "Skipped {} disabled mods that are not in the catalog",
+            preview.skipped_disabled.len()
+        );
+    }
+    for (id, file) in &preview.dropped_files {
+        println!("  Dropped {file:?} from {id:?}: no longer in the mod library");
+    }
+    for id in &preview.kept_nsfw {
+        println!("  Kept the NSFW mark on {id:?}");
+    }
+    for line in plan::unmarked_nsfw(&preview.catalog) {
+        println!("{line}");
+    }
     for id in &preview.added {
         println!("  Added {id:?}");
     }

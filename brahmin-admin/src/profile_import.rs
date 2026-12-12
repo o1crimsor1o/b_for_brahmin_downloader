@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use brahmin_core::catalog::{AdminCatalog, BrahminExport};
 
-use crate::store;
+use crate::{plan, store};
 
 /// A previewed import.
 pub struct Proposal {
@@ -27,6 +27,11 @@ pub struct Proposal {
 /// JSON, so they are easily mixed up.
 pub(crate) fn is_pack_draft(document: &serde_json::Value) -> bool {
     document.get("pack_id").is_some() && document.get("files").is_some()
+}
+
+/// Returns whether a JSON document is a profile export and not a mod pack draft.
+pub(crate) fn is_profile(document: &serde_json::Value) -> bool {
+    document.get("mods_root_dir").is_some() && document.get("mods").is_some()
 }
 
 impl Proposal {
@@ -66,6 +71,25 @@ impl Proposal {
                 preview.unchanged.len()
             ),
         ];
+        if !preview.skipped_disabled.is_empty() {
+            lines.push(format!(
+                "Skipped {} disabled mods that are not in the catalog",
+                preview.skipped_disabled.len()
+            ));
+        }
+        for (id, file) in &preview.dropped_files {
+            lines.push(format!(
+                "Dropped {file} from {}. It is no longer in the mod library.",
+                preview.catalog.mods[id].name
+            ));
+        }
+        for id in &preview.kept_nsfw {
+            lines.push(format!(
+                "Kept the NSFW mark on {}. Use Edit mod to clear it.",
+                preview.catalog.mods[id].name
+            ));
+        }
+        lines.extend(plan::unmarked_nsfw(&preview.catalog));
         let blocked = !preview.missing_files.is_empty() || !preview.match_suggestions.is_empty();
         for (id, file) in &preview.missing_files {
             lines.push(format!("Missing {file} for {id}"));
