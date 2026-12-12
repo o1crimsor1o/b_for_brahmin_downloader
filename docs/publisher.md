@@ -69,7 +69,8 @@ walkthrough from sharing the Proton Drive folder through the first upload.
 4. Choose **Apply**.
 
 Desktop Settings and editor fields use larger type and taller boxes. Link
-and path fields expand with the window. Publisher opens Settings when it needs a Viewer link. The link is visible so you can verify what was pasted.
+and path fields expand with the window. Every field accepts text copied from other
+programs with Ctrl+V. Publisher opens Settings when it needs a Viewer link. The link is visible so you can verify what was pasted.
 
 Applying settings runs three read-only checks. The catalog shows whether
 the CLI can launch, whether it can access **My files**, and whether the Viewer
