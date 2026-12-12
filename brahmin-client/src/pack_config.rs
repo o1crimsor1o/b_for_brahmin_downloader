@@ -44,7 +44,8 @@ pub struct Preview {
 ///
 /// `prior` lists every archive the pack ever added, so old ones can be removed. `next` is the
 /// installed pack, or `None` when no pack is installed. Applying saves the current file as
-/// `<name>.brahmin-backup`, replacing an earlier backup.
+/// `<name>.brahmin-backup`, replacing an earlier backup. The first time, it also saves
+/// `<name>.brahmin-original`, which is never replaced.
 ///
 /// # Errors
 ///
@@ -96,10 +97,20 @@ pub fn run(
             if original != preview {
                 if exists {
                     let backup = documents.join(format!("{config_name}.brahmin-backup"));
-                    existing_regular_file(&backup)?;
+                    let first = documents.join(format!("{config_name}.brahmin-original"));
+                    let backed_up = existing_regular_file(&backup)?;
+                    if !existing_regular_file(&first)? {
+                        // Earlier versions kept only the backup, so that is the oldest copy.
+                        let oldest = if backed_up {
+                            fs::read(&backup)?
+                        } else {
+                            original.clone().into_bytes()
+                        };
+                        write_json(&first, &oldest, "keeping the original INI")?;
+                    }
                     write_json(&backup, original.as_bytes(), "backing up the existing INI")?;
                 }
-                write_json(&path, preview.as_bytes(), "saving Fallout76Custom.ini")?;
+                write_json(&path, preview.as_bytes(), &format!("saving {config_name}"))?;
             }
         }
         Action::Check => {
@@ -330,6 +341,44 @@ mod tests {
             Some(&next),
             Action::Check,
         )?;
+        Ok(())
+    }
+
+    /// The player's first INI survives later changes, and an older version's backup counts as it.
+    #[test]
+    fn keeps_the_original_ini_across_changes() -> Result<()> {
+        let name = "Fallout76Custom.ini";
+        let apply = |folder: &Path, archive: &str| -> Result<()> {
+            let next = ArchiveLists {
+                index: vec![archive.into()],
+                ..Default::default()
+            };
+            let prior = ArchiveLists::default();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            run(folder, name, &prior, Some(&next), Action::Review(sender))?;
+            let hash = receiver.recv()?.original_hash;
+            run(folder, name, &prior, Some(&next), Action::Apply(hash))
+        };
+
+        let folder = tempfile::tempdir()?;
+        let original = "[General]\nSetting=1\n";
+        fs::write(folder.path().join(name), original)?;
+        apply(folder.path(), "One.ba2")?;
+        apply(folder.path(), "Two.ba2")?;
+        let saved = |folder: &Path, suffix: &str| {
+            fs::read_to_string(folder.join(format!("{name}.brahmin-{suffix}")))
+        };
+        assert_eq!(saved(folder.path(), "original")?, original);
+        assert!(saved(folder.path(), "backup")?.contains("One.ba2"));
+
+        let upgraded = tempfile::tempdir()?;
+        fs::write(upgraded.path().join(name), "[General]\nSetting=2\n")?;
+        fs::write(
+            upgraded.path().join(format!("{name}.brahmin-backup")),
+            original,
+        )?;
+        apply(upgraded.path(), "One.ba2")?;
+        assert_eq!(saved(upgraded.path(), "original")?, original);
         Ok(())
     }
 

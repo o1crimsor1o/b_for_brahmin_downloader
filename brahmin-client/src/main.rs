@@ -68,6 +68,7 @@ If a friend sent you brahmin-pack-installer.exe, open that file and choose
 Help with this pack. Run pack-help to read the same steps in a terminal.
 The individual-mod catalog uses the built-in Viewer link. Set BRAHMIN_SHARE_URL to use another share.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
+pack-install and pack-apply keep the optional mods that are installed. Choose them in the pack GUI.
 The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
 Without --mods-dir, the client uses the existing B for Brahmin library.
 list marks mods this downloader installed there and those with updates.
@@ -233,8 +234,10 @@ async fn run(mut args: Vec<OsString>) -> Result<()> {
     if let [command, manifest, cache, game, documents] = args.as_slice()
         && command == "pack-apply"
     {
-        let manifest = serde_json::from_reader(std::fs::File::open(manifest)?)?;
-        let manifest = brahmin_core::pack::PackManifest::select(manifest, &Default::default())?;
+        let manifest: brahmin_core::pack::PackManifest =
+            serde_json::from_reader(std::fs::File::open(manifest)?)?;
+        let options = pack_install::installed_options(Path::new(game), &manifest)?;
+        let manifest = manifest.select(&options)?;
         pack_install::run(
             Path::new(game),
             Path::new(documents),
@@ -277,6 +280,8 @@ async fn run(mut args: Vec<OsString>) -> Result<()> {
                 running_game: pack_install::RunningGameCheck::RequireClosed,
                 activity: None,
                 qa_sample: false,
+                // The folder is the caller's own, and pack-stage can fill it ahead of time.
+                clear_cache: false,
             }),
             None,
             None,

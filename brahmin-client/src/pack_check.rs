@@ -6,7 +6,8 @@
 //! an older release.
 //!
 //! Payloads are downloaded to a cache under their SHA-256. [`pack_install`] changes the game folder
-//! only when all of them are complete.
+//! only when all of them are complete. It keeps its own copies, so payloads it already has are not
+//! downloaded again and the cache can be emptied after an install.
 
 use std::{
     fs::{self, OpenOptions},
@@ -20,7 +21,7 @@ use anyhow::{Context, Result, ensure};
 use brahmin_core::{
     backend::{ProtonBackend, PublicLinkBackend, SharedPathNotFound},
     integrity::{HashingWriter, hash_reader},
-    pack::PackManifest,
+    pack::{PackFile, PackManifest},
     release::{CURRENT_RELEASE_PATH, CurrentRelease, ReleaseState, SignedRelease},
     share_settings::ShareAccess,
 };
@@ -70,6 +71,9 @@ pub struct InstallTarget<'a> {
     pub activity: Option<&'a PackActivity>,
     /// Whether to install only one small file, for testing on a small drive.
     pub qa_sample: bool,
+    /// Whether to empty the download cache after an install. Set this only for a cache that nothing
+    /// else uses.
+    pub clear_cache: bool,
 }
 
 /// Nothing is installed yet, so the operation can still be cancelled.
@@ -87,13 +91,13 @@ pub struct PackActivity {
     /// One of [`CHECKING_OR_DOWNLOADING`], [`CANCELLED`], or [`INSTALLING`].
     state: AtomicU8,
     /// Wakes the operation when it is cancelled.
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(feature = "gui")]
     cancellation: tokio::sync::Notify,
 }
 
 impl PackActivity {
     /// Cancels the operation. Does nothing once files are being placed.
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(feature = "gui")]
     pub fn request_abort(&self) {
         if self
             .state
@@ -126,7 +130,7 @@ impl PackActivity {
     /// # Errors
     ///
     /// Returns [`Cancelled`] when the user cancels, or the operation's error.
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(feature = "gui")]
     pub async fn until_aborted<T>(
         &self,
         operation: impl std::future::Future<Output = Result<T>>,
@@ -201,7 +205,7 @@ pub async fn run(
 /// - `state` is the file that remembers the last verified release
 /// - `cache` alone downloads the payloads
 /// - `install` previews or installs, and needs `cache`
-/// - `selection` names the optional mods to include
+/// - `selection` names the optional mods to include. `None` keeps the ones that are installed
 /// - `optional` receives the names of the optional mods and ends the check there
 ///
 /// # Errors
@@ -318,16 +322,23 @@ async fn check_release(
             }
             #[cfg(feature = "gui")]
             let optional = manifest.nsfw_mods.keys().cloned().collect();
-            let manifest = manifest.select(selection.unwrap_or(&Default::default()))?;
+            let selection = match (selection, &install) {
+                (Some(selection), _) => selection.clone(),
+                (None, Some(target)) => pack_install::installed_options(target.game, &manifest)?,
+                (None, None) => Default::default(),
+            };
+            let manifest = manifest.select(&selection)?;
             if let Some(InstallTarget {
                 game,
                 documents,
                 mode,
                 running_game,
                 qa_sample,
+                clear_cache,
                 ..
             }) = install
             {
+                let store = pack_install::payload_store(game);
                 let manifest = if qa_sample {
                     select_qa_sample(manifest)?
                 } else {
@@ -353,7 +364,7 @@ async fn check_release(
                             0
                         } else {
                             describe(progress, "Checking previously downloaded files…");
-                            let bytes = check_cache(&manifest, cache)?;
+                            let (_, bytes) = check_cache(&manifest, cache, Some(&store))?;
                             review.check_download_space(game, documents, cache, bytes)?;
                             bytes
                         };
@@ -379,9 +390,10 @@ async fn check_release(
                             return Ok(());
                         }
                         describe(progress, "Checking previously downloaded files…");
-                        let download_bytes = check_cache(&manifest, cache)?;
+                        let (_, download_bytes) = check_cache(&manifest, cache, Some(&store))?;
                         review.check_download_space(game, documents, cache, download_bytes)?;
-                        stage_payloads(backend, link, &manifest, cache, progress).await?;
+                        stage_payloads(backend, link, &manifest, cache, Some(&store), progress)
+                            .await?;
                         if let Some(activity) = activity {
                             activity.begin_installing()?;
                         }
@@ -400,11 +412,14 @@ async fn check_release(
                             },
                             running_game,
                         )?;
+                        if clear_cache {
+                            pack_install::remove_payloads(cache, |_, _| false);
+                        }
                         println!("Pack files installed.");
                     }
                 }
             } else if let Some(cache) = cache {
-                stage_payloads(backend, link, &manifest, cache, None).await?;
+                stage_payloads(backend, link, &manifest, cache, None, None).await?;
             }
             println!(
                 "Verified pack {version}, publication {}.",
@@ -516,32 +531,41 @@ fn select_qa_sample(mut manifest: PackManifest) -> Result<PackManifest> {
     Ok(manifest)
 }
 
-/// Returns how many bytes are missing from the cache, after hashing what is there. Creates the
-/// folder if needed.
+/// Returns the payloads to download, each once, and their total size in bytes.
+///
+/// Hashes what is in the cache and in `store`, the installer's copies in the game folder. Creates
+/// the cache folder if needed.
 ///
 /// # Errors
 ///
 /// Fails when the cache cannot be read or written, or its drive is too full.
-fn check_cache(manifest: &PackManifest, cache: &Path) -> Result<u64> {
-    use std::fs::File;
+fn check_cache<'a>(
+    manifest: &'a PackManifest,
+    cache: &Path,
+    store: Option<&Path>,
+) -> Result<(Vec<&'a PackFile>, u64)> {
     fs::create_dir_all(cache).context("Creating the download cache")?;
-    let mut needed = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut missing = Vec::new();
     for file in &manifest.files {
-        let path = cache.join(&file.sha256);
-        if !needed.contains_key(&file.sha256)
-            && !(crate::download::existing_regular_file(&path)?
-                && hash_reader(File::open(path)?)? == (file.sha256.clone(), file.size_bytes))
-        {
-            needed.insert(file.sha256.clone(), file.size_bytes);
+        if !seen.insert(&file.sha256) {
+            continue;
+        }
+        let mut found = false;
+        for folder in [Some(cache), store].into_iter().flatten() {
+            found = found || pack_install::matches(&folder.join(&file.sha256), file)?;
+        }
+        if !found {
+            missing.push(file);
         }
     }
-    let required = pack_install::bytes_required(needed.into_values().map(Ok))?;
+    let required = pack_install::bytes_required(missing.iter().map(|file| Ok(file.size_bytes)))?;
     if required > 0 {
         NamedTempFile::new_in(cache)
             .context("Cannot write to the download cache. Check its permissions.")?;
     }
     pack_install::check_space(cache, required, "download cache drive")?;
-    Ok(required)
+    Ok((missing, required))
 }
 
 /// Sets the progress text, if there is progress to show.
@@ -551,7 +575,8 @@ fn describe(progress: Option<&Progress>, message: &str) {
     }
 }
 
-/// Downloads the missing payloads into the cache, naming each by its hash.
+/// Downloads the payloads that neither the cache nor `store` has into the cache, naming each by its
+/// hash.
 ///
 /// # Errors
 ///
@@ -562,24 +587,15 @@ async fn stage_payloads(
     link: &str,
     manifest: &PackManifest,
     cache: &Path,
+    store: Option<&Path>,
     progress: Option<&Progress>,
 ) -> Result<()> {
-    use std::{collections::BTreeSet, fs::File};
-    let bytes = check_cache(manifest, cache)?;
+    let (missing, bytes) = check_cache(manifest, cache, store)?;
     if let Some(progress) = progress {
         progress.start_total(bytes);
     }
-    let mut seen = BTreeSet::new();
-    for file in &manifest.files {
-        if !seen.insert(&file.sha256) {
-            continue;
-        }
+    for file in missing {
         let destination = cache.join(&file.sha256);
-        if let Ok(existing) = File::open(&destination)
-            && hash_reader(existing)? == (file.sha256.clone(), file.size_bytes)
-        {
-            continue;
-        }
         if let Some(progress) = progress {
             progress.set_detail(format!("Downloading {}", file.destination));
         }
@@ -619,7 +635,7 @@ mod tests {
 
     use brahmin_core::{
         backend::{RateLimiter, RemoteEntry},
-        pack::{InstallRoot, PackFile},
+        pack::InstallRoot,
     };
 
     use super::*;
@@ -782,6 +798,7 @@ mod tests {
                 "fixture-link",
                 &manifest,
                 cache.path(),
+                None,
                 Some(&activity.progress),
             )),
         )
@@ -874,6 +891,7 @@ mod tests {
                 running_game: RunningGameCheck::RequireClosed,
                 activity: None,
                 qa_sample: false,
+                clear_cache: true,
             }),
             None,
             None,
@@ -899,6 +917,7 @@ mod tests {
                 running_game: RunningGameCheck::Ignore,
                 activity: None,
                 qa_sample: false,
+                clear_cache: true,
             }),
             None,
             None,
@@ -935,8 +954,35 @@ mod tests {
                 running_game: RunningGameCheck::RequireClosed,
                 activity: None,
                 qa_sample: false,
+                clear_cache: true,
             }),
             Some(&chosen),
+            None,
+        )
+        .await?;
+        assert_eq!(fs::read(game.join("Data/optional.ba2"))?, b"option");
+        assert_eq!(fs::read_dir(&cache)?.count(), 0);
+
+        // Without a list of choices, the optional mod stays and is repaired without a download.
+        fs::remove_file(game.join("Data/optional.ba2"))?;
+        drive
+            .0
+            .retain(|path, _| !path.starts_with("pack/payloads/"));
+        check_release(
+            &drive,
+            verify,
+            &state,
+            Some(&cache),
+            Some(InstallTarget {
+                game: &game,
+                documents: &documents,
+                mode: apply(None),
+                running_game: RunningGameCheck::RequireClosed,
+                activity: None,
+                qa_sample: false,
+                clear_cache: false,
+            }),
+            None,
             None,
         )
         .await?;

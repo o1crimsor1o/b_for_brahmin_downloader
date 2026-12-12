@@ -448,9 +448,9 @@ pub(crate) async fn prepare_review(
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Set BRAHMIN_SHARE_URL to the pack's Viewer link.")?;
     let (manifest, _) = hash_pack(draft_path, progress, || Ok(()))?;
-    let mut seed = crate::read_pack_seed(seed_file)?;
+    let seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
-    seed.fill(0);
+    drop(seed);
     let mut backend = CliBackend::new(access.password());
     let link = &access.link;
     progress(PublishProgress::stage(
@@ -551,7 +551,7 @@ async fn publish(
         Reviewed::Manifest(manifest) => (manifest, None),
     };
     approved.validate()?;
-    let mut seed = crate::read_pack_seed(seed_file)?;
+    let seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
     let link = &access.link;
@@ -644,7 +644,7 @@ async fn publish(
         );
     }
     let signed = SignedRelease::sign_with_seed(&release, &seed);
-    seed.fill(0);
+    drop(seed);
     let signed = signed?;
     check_staging_space(changes.staging_bytes)?;
     let mut transfer = PayloadProgress {
@@ -1265,7 +1265,7 @@ pub async fn manage(
 ) -> Result<()> {
     let _lock = store::lock_catalog(seed_file)?;
     access.validate("Provide the pack's Viewer link in Settings or BRAHMIN_SHARE_URL.")?;
-    let mut seed = crate::read_pack_seed(seed_file)?;
+    let seed = crate::read_pack_seed(seed_file)?;
     let public_key = SignedRelease::public_key_for_seed(&seed);
     let mut backend = CliBackend::new(access.password());
     let requested_root = root;
@@ -1422,7 +1422,7 @@ pub async fn manage(
         );
     }
     let signed = SignedRelease::sign_with_seed(&intended, &seed);
-    seed.fill(0);
+    drop(seed);
     journal.pending = Some(Pending {
         expected: Some(current.clone()),
         intended: intended.clone(),

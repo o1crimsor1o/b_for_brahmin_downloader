@@ -179,7 +179,7 @@ directory:
 Before moving files into the mods directory, the downloader records the
 bundle in `download_queue.json`. If installation stops partway, for example
 because of a crash or power loss, the next download finishes the recorded
-install from the verified copies before starting new work. It does not need
+install from the verified copies and records the mod before starting new work. It does not need
 the network to do this. The GUI reports an unfinished install when
 it opens. A verified copy that is not installed stays in `verified/` until
 a download uses it.

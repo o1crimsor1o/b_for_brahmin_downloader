@@ -127,9 +127,9 @@ fn snapshot(
     let stage = store::private_staging_in(destination)?;
     let signing = stage.path().join("signing");
     fs::create_dir(&signing)?;
-    let mut seed = crate::read_pack_seed(seed_file)?;
+    let seed = crate::read_pack_seed(seed_file)?;
     let saved = write_secret(&signing.join(seed_name), &mut &seed[..]);
-    seed.fill(0);
+    drop(seed);
     saved?;
     let prefix = format!("{seed_name}.");
     let mut journals = 0;

@@ -29,8 +29,7 @@ use brahmin_core::{
     backend::{ProtonBackend, SharedPathNotFound},
     client_state::{
         DOWNLOAD_QUEUE_FILENAME, DownloadQueue, DownloadStatus, INSTALLED_MODS_FILENAME,
-        InstalledFile, InstalledMod, InstalledMods, QUEUED_MODS_FILENAME, QueuedFile, QueuedMod,
-        QueuedMods,
+        InstalledFile, InstalledMod, InstalledMods, QueuedFile, QueuedMod,
     },
     integrity::{HashingWriter, hash_reader, is_sha256},
     manifest::{
@@ -39,6 +38,9 @@ use brahmin_core::{
     size::format_bytes,
 };
 use tempfile::{NamedTempFile, PathPersistError, TempPath};
+
+#[cfg(feature = "gui")]
+use brahmin_core::client_state::{QUEUED_MODS_FILENAME, QueuedMods};
 
 /// Largest catalog that is downloaded, in bytes.
 const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
@@ -135,7 +137,7 @@ impl Progress {
     }
 
     /// Names the current item of a longer job, such as "Mod 2 of 5", ahead of the detail.
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(feature = "gui")]
     pub fn set_step(&self, step: String) {
         *self.step.lock().unwrap_or_else(PoisonError::into_inner) = step;
     }
@@ -394,7 +396,7 @@ pub fn clear_kept_downloads(root: &Path) -> Result<KeptDownloads> {
 /// # Errors
 ///
 /// Fails when the saved queue cannot be read or has an unknown schema version.
-#[cfg(any(feature = "gui", test))]
+#[cfg(feature = "gui")]
 pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".staging").join(QUEUED_MODS_FILENAME);
     let file = match File::open(&path) {
@@ -417,7 +419,7 @@ pub fn queued_mods(root: &Path) -> Result<Vec<String>> {
 /// # Errors
 ///
 /// Fails when the queue cannot be saved or removed.
-#[cfg(any(feature = "gui", test))]
+#[cfg(feature = "gui")]
 pub fn save_queued_mods(root: &Path, ids: &[String]) -> Result<()> {
     let base = root.join(".staging");
     let path = base.join(QUEUED_MODS_FILENAME);
@@ -601,13 +603,17 @@ pub async fn install(
     );
     let (staging, _lock) = Staging::open(&root)?;
     let mut result = InstallResult {
-        recovered: staging.recover(&root, progress)?,
         ..InstallResult::default()
     };
+    if let Some((message, removed)) = staging.recover(&root, progress)? {
+        result.recovered = Some(message);
+        result.removed = removed;
+    }
 
     progress.set_detail(format!("Checking installed files for {}", entry.name));
     let mut total = 0_u64;
     let mut pending = Vec::new();
+    let mut in_place = Vec::new();
     let mut kept_configs = HashSet::new();
     for file in &entry.files {
         let path = destination(&root, &file.filename, false)?;
@@ -615,10 +621,12 @@ pub async fn install(
             if file.update_policy == UpdatePolicy::InstallIfMissing {
                 result.preserved += 1;
                 kept_configs.insert(file.filename.to_lowercase());
+                in_place.push(queued(file, DownloadStatus::Preserved));
                 continue;
             }
             if matches_file(&path, file)? {
                 result.unchanged += 1;
+                in_place.push(queued(file, DownloadStatus::Verified));
                 continue;
             }
         }
@@ -629,38 +637,66 @@ pub async fn install(
     }
     if !pending.is_empty() {
         progress.start_total(total);
+        let journal = QueuedMod {
+            id: entry.id.clone(),
+            version: entry.version.clone(),
+            files: pending
+                .iter()
+                .map(|file| queued(file, DownloadStatus::Verified))
+                .collect(),
+            in_place: Some(in_place),
+        };
         let (installed, preserved) =
-            download_and_place(backend, link, entry, &root, &staging, &pending, progress).await?;
+            download_and_place(backend, link, entry, &root, &staging, journal, progress).await?;
         result.installed += installed;
         result.preserved += preserved;
     }
-    result.removed = staging.record_install(&root, entry, &kept_configs)?;
+    result.removed.add(staging.record_install(
+        &root,
+        &entry.id,
+        &entry.version,
+        &entry.files,
+        &kept_configs,
+    )?);
     if !pending.is_empty() {
         staging.clear_journal()?;
     }
     Ok(result)
 }
 
-/// Downloads and verifies every pending file, then places them and leaves the install record for
-/// [`Staging::clear_journal`].
+/// Returns a journal entry for a file.
+fn queued(file: &ManifestFile, status: DownloadStatus) -> QueuedFile {
+    QueuedFile {
+        file: file.clone(),
+        status,
+    }
+}
+
+/// Downloads and verifies every file that `journal` lists to place, then places them and leaves the
+/// journal for [`Staging::clear_journal`].
+///
+/// Returns the number of files installed and preserved.
 ///
 /// # Errors
 ///
 /// Fails when space is short, a destination is unsafe, or a file cannot be downloaded, verified, or
 /// placed. Returns [`Cancelled`] when the user cancels.
-///
-/// Returns the number of files installed and preserved.
 async fn download_and_place(
     backend: &impl ProtonBackend,
     link: &str,
     entry: &Mod,
     root: &Path,
     staging: &Staging,
-    pending: &[ManifestFile],
+    journal: QueuedMod,
     progress: &Progress,
 ) -> Result<(usize, usize)> {
+    let pending: Vec<_> = journal
+        .files
+        .iter()
+        .map(|queued| queued.file.clone())
+        .collect();
     let mut needed = DISK_RESERVE;
-    for file in pending {
+    for file in &pending {
         if !staging.has_candidate(file)? {
             needed = needed
                 .checked_add(file.size_bytes)
@@ -682,12 +718,12 @@ async fn download_and_place(
     }
 
     // Resolve every destination again before the first live write.
-    for file in pending {
+    for file in &pending {
         existing_regular_file(&destination(root, &file.filename, true)?)?;
     }
-    staging.write_journal(entry, pending)?;
+    staging.write_journal(journal)?;
     progress.set_detail(format!("Installing {}", entry.name));
-    place(root, staging, pending)
+    place(root, staging, &pending)
 }
 
 /// `.staging` keeps verified downloads under their SHA-256 so a cancelled or
@@ -804,20 +840,10 @@ impl Staging {
     /// # Errors
     ///
     /// Fails when the journal cannot be saved.
-    fn write_journal(&self, entry: &Mod, files: &[ManifestFile]) -> Result<()> {
+    fn write_journal(&self, entry: QueuedMod) -> Result<()> {
         let queue = DownloadQueue {
             schema_version: 1,
-            mods: vec![QueuedMod {
-                id: entry.id.clone(),
-                version: entry.version.clone(),
-                files: files
-                    .iter()
-                    .map(|file| QueuedFile {
-                        file: file.clone(),
-                        status: DownloadStatus::Verified,
-                    })
-                    .collect(),
-            }],
+            mods: vec![entry],
         };
         write_json(
             &self.journal,
@@ -826,8 +852,8 @@ impl Staging {
         )
     }
 
-    /// Deletes the files an earlier version of `entry` installed that this version no longer has, then records
-    /// this version. A config the user kept (`kept_configs`) keeps its earlier recorded contents, so an uninstall
+    /// Deletes the files an earlier version of the mod `id` installed that this version no longer has, then
+    /// records this version. `files` has to be the complete list of its files. A config the user kept (`kept_configs`) keeps its earlier recorded contents, so an uninstall
     /// still removes it only if the downloader installed it and nobody changed it.
     ///
     /// # Errors
@@ -836,22 +862,22 @@ impl Staging {
     fn record_install(
         &self,
         root: &Path,
-        entry: &Mod,
+        id: &str,
+        version: &str,
+        files: &[ManifestFile],
         kept_configs: &HashSet<String>,
     ) -> Result<Removal> {
         let mut record = read_installed(&self.record)?;
-        let previous = record.mods.get(&entry.id).cloned();
-        let current: HashSet<String> = entry
-            .files
+        let previous = record.mods.get(id).cloned();
+        let current: HashSet<String> = files
             .iter()
             .map(|file| file.filename.to_lowercase())
             .collect();
         let removal = match &previous {
-            Some(previous) => remove_unused(root, &record, &entry.id, &previous.files, &current)?,
+            Some(previous) => remove_unused(root, &record, id, &previous.files, &current)?,
             None => Removal::default(),
         };
-        let files = entry
-            .files
+        let files = files
             .iter()
             .map(|file| {
                 let key = file.filename.to_lowercase();
@@ -876,9 +902,9 @@ impl Staging {
             })
             .collect();
         record.mods.insert(
-            entry.id.clone(),
+            id.to_owned(),
             InstalledMod {
-                version: entry.version.clone(),
+                version: version.to_owned(),
                 files,
             },
         );
@@ -899,19 +925,22 @@ impl Staging {
         fs::remove_file(&self.journal).context("removing the install record")
     }
 
-    /// Places the remaining verified files of an install that stopped part way.
+    /// Places the remaining verified files of an install that stopped part way, and records the mod.
     ///
-    /// Returns a message when there was one to finish.
+    /// Returns a message and what was removed when there was one to finish. A journal from an older
+    /// version lacks the complete file list, so that mod is recorded only when it is downloaded
+    /// again.
     ///
     /// # Errors
     ///
     /// Fails when the journal is invalid or a file cannot be placed. The journal is then kept for
     /// another try.
-    fn recover(&self, root: &Path, progress: &Progress) -> Result<Option<String>> {
+    fn recover(&self, root: &Path, progress: &Progress) -> Result<Option<(String, Removal)>> {
         let Some(queue) = read_journal(&self.journal)? else {
             return Ok(None);
         };
         let mut finished = Vec::new();
+        let mut removed = Removal::default();
         for entry in &queue.mods {
             progress.set_detail(format!("Finishing the interrupted install of {}", entry.id));
             let files: Vec<_> = entry
@@ -930,12 +959,27 @@ impl Staging {
                     entry.id
                 )
             })?;
+            if let Some(in_place) = &entry.in_place {
+                let kept = in_place
+                    .iter()
+                    .filter(|queued| queued.status == DownloadStatus::Preserved)
+                    .map(|queued| queued.file.filename.to_lowercase())
+                    .collect();
+                let all: Vec<_> = files
+                    .into_iter()
+                    .chain(in_place.iter().map(|queued| queued.file.clone()))
+                    .collect();
+                removed.add(self.record_install(root, &entry.id, &entry.version, &all, &kept)?);
+            }
             finished.push(format!("{} {}", entry.id, entry.version));
         }
         self.clear_journal()?;
-        Ok(Some(format!(
-            "Finished the interrupted install of {}",
-            finished.join(", ")
+        Ok(Some((
+            format!(
+                "Finished the interrupted install of {}",
+                finished.join(", ")
+            ),
+            removed,
         )))
     }
 }
@@ -1556,6 +1600,20 @@ mod tests {
         Ok(())
     }
 
+    /// Builds the journal that versions before 0.37.5 wrote, with every file still to place.
+    fn legacy_journal(entry: &Mod) -> QueuedMod {
+        QueuedMod {
+            id: entry.id.clone(),
+            version: entry.version.clone(),
+            files: entry
+                .files
+                .iter()
+                .map(|file| queued(file, DownloadStatus::Verified))
+                .collect(),
+            in_place: None,
+        }
+    }
+
     /// An install interrupted between two files is finished from local copies.
     #[tokio::test]
     async fn finishes_an_interrupted_install_without_downloading() -> Result<()> {
@@ -1564,7 +1622,7 @@ mod tests {
         let canonical = root.path().canonicalize()?;
         {
             let (staging, _lock) = Staging::open(&canonical)?;
-            staging.write_journal(&entry, &entry.files)?;
+            staging.write_journal(legacy_journal(&entry))?;
             fs::write(canonical.join("sample.ba2"), b"archive")?;
             fs::write(staging.verified_path(&entry.files[1])?, b"[sample]")?;
         }
@@ -1579,6 +1637,51 @@ mod tests {
         assert_eq!(interrupted_install(&canonical)?, None);
         assert_eq!(staged_count(&canonical)?, 0);
         drop(drive);
+        Ok(())
+    }
+
+    /// An interrupted update that another mod's download finishes is recorded in full: files the
+    /// update dropped go, and the mod can be uninstalled.
+    #[tokio::test]
+    async fn records_an_interrupted_install_finished_by_another_mod() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut entry, drive) = bundle_of(&[
+            ("same.ba2", b"same", UpdatePolicy::Overwrite),
+            ("sample.ini", b"[stock]", UpdatePolicy::InstallIfMissing),
+            ("old.ba2", b"old", UpdatePolicy::Overwrite),
+            ("new.ba2", b"new", UpdatePolicy::Overwrite),
+        ])?;
+        let added = entry.files.pop().context("missing new file")?;
+        install(&drive, "viewer", &entry, root.path(), &Progress::default()).await?;
+        entry.version = "2".into();
+        entry.files.pop();
+        let canonical = root.path().canonicalize()?;
+        {
+            let (staging, _lock) = Staging::open(&canonical)?;
+            fs::write(staging.verified_path(&added)?, b"new")?;
+            staging.write_journal(QueuedMod {
+                id: entry.id.clone(),
+                version: entry.version.clone(),
+                files: vec![queued(&added, DownloadStatus::Verified)],
+                in_place: Some(vec![
+                    queued(&entry.files[0], DownloadStatus::Verified),
+                    queued(&entry.files[1], DownloadStatus::Preserved),
+                ]),
+            })?;
+        }
+        entry.files.push(added);
+
+        let (mut other, drive) = bundle_of(&[("other.ba2", b"other", UpdatePolicy::Overwrite)])?;
+        other.id = "other".into();
+        let result = install(&drive, "viewer", &other, root.path(), &Progress::default()).await?;
+        assert!(result.recovered.is_some());
+        assert_eq!(result.removed.deleted, 1);
+        assert!(!canonical.join("old.ba2").exists());
+        let record = installed_mods(&canonical)?;
+        assert_eq!(record.state(&entry), InstallState::Installed);
+        assert_eq!(record.state(&other), InstallState::Installed);
+        uninstall(&canonical, &["sample".into()])?;
+        assert!(!canonical.join("new.ba2").exists() && !canonical.join("sample.ini").exists());
         Ok(())
     }
 
@@ -1623,7 +1726,7 @@ mod tests {
         let canonical = root.path().canonicalize()?;
         {
             let (staging, _lock) = Staging::open(&canonical)?;
-            staging.write_journal(&entry, &entry.files)?;
+            staging.write_journal(legacy_journal(&entry))?;
         }
         let error = clear_kept_downloads(root.path())
             .err()
@@ -1754,7 +1857,7 @@ mod tests {
         let canonical = root.path().canonicalize()?;
         {
             let (staging, _lock) = Staging::open(&canonical)?;
-            staging.write_journal(&entry, &entry.files)?;
+            staging.write_journal(legacy_journal(&entry))?;
         }
         let error = uninstall(root.path(), &["sample".into()])
             .err()

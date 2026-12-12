@@ -10,6 +10,10 @@
 //! If step 3 is interrupted, the next operation moves every file back before doing anything else.
 //! If it fails, the files are moved back at once. A file that matches neither the old nor the new
 //! contents belongs to the player and is never overwritten.
+//!
+//! The payloads of the installed pack and of the one undo goes back to stay in the store. Older
+//! ones are deleted after each change.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -19,7 +23,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use brahmin_core::{
-    integrity::{HashingWriter, hash_reader},
+    integrity::{HashingWriter, hash_reader, is_sha256},
     pack::{ArchiveLists, InstallRoot, PackFile, PackManifest},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +33,9 @@ use crate::download::{destination, ensure_directory, existing_regular_file, writ
 
 /// Folder for the installer's own data, inside the game folder.
 const STATE_DIR: &str = ".brahmin-pack";
+/// Largest unused file that cleanup leaves in the store, in bytes. Earlier versions did not record
+/// which files are backups of a player's configs, and those are small.
+const SMALL_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Contents of `state.json`.
 #[derive(Default, Serialize, Deserialize)]
@@ -38,6 +45,9 @@ struct Record {
     /// Every archive this installer ever listed, so old ones can be removed from the INI.
     #[serde(default)]
     known_archives: ArchiveLists,
+    /// Hashes of the edited configs that were backed up. Cleanup never deletes them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    config_backups: BTreeSet<String>,
     /// The installed pack.
     current: Option<PackManifest>,
     /// The pack to go back to on undo. `None` means removing the pack.
@@ -396,8 +406,112 @@ pub fn run_with_game_check(
         remember_archives(&mut record.known_archives, &pack.archives);
     }
     let previous = std::mem::replace(&mut record.current, next);
+    if let Some(snapshot) = &pending.backed_up_previous {
+        let published: BTreeSet<_> = previous
+            .iter()
+            .flat_map(|pack| &pack.files)
+            .map(|file| &file.sha256)
+            .collect();
+        record.config_backups.extend(
+            snapshot
+                .files
+                .iter()
+                .filter(|file| !published.contains(&file.sha256))
+                .map(|file| file.sha256.clone()),
+        );
+    }
     record.undo = pending.backed_up_previous.or(previous);
-    save(&record_path, &record)
+    save(&record_path, &record)?;
+
+    let used: BTreeSet<_> = record
+        .current
+        .iter()
+        .chain(&record.undo)
+        .flat_map(|pack| &pack.files)
+        .map(|file| &file.sha256)
+        .chain(&record.config_backups)
+        .collect();
+    remove_payloads(&store, |name, size| {
+        size <= SMALL_FILE_BYTES || used.iter().any(|hash| hash.eq_ignore_ascii_case(name))
+    });
+    Ok(())
+}
+
+/// Returns the folder where the installer keeps payloads for undo and repair.
+pub(crate) fn payload_store(game: &Path) -> PathBuf {
+    game.join(STATE_DIR).join("payloads")
+}
+
+/// Deletes the payloads in a folder that `keep` refuses, given their hash and size, and what is
+/// left of downloads that were cut off.
+///
+/// Call it while holding the folder's lock. The operation before it has already succeeded, so a
+/// file that cannot be deleted is only reported and is tried again next time.
+pub(crate) fn remove_payloads(folder: &Path, keep: impl Fn(&str, u64) -> bool) {
+    let result = (|| -> Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|_| metadata.is_file()) else {
+                continue;
+            };
+            // `tempfile` gives unfinished files this prefix.
+            if name.starts_with(".tmp") || (is_sha256(name) && !keep(name, metadata.len())) {
+                fs::remove_file(entry.path())
+                    .with_context(|| format!("removing {:?}", entry.path()))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("Could not delete old pack downloads: {error:#}");
+    }
+}
+
+/// Returns which optional mods of `incoming` are part of the installed pack.
+///
+/// Commands without a list of choices use this, so that they keep what the player chose in the
+/// window.
+///
+/// # Errors
+///
+/// Fails when the game folder or the installer's record cannot be read.
+pub(crate) fn installed_options(game: &Path, incoming: &PackManifest) -> Result<BTreeSet<String>> {
+    let path = game.join(STATE_DIR).join("state.json");
+    if !path.try_exists()? || !existing_regular_file(&path)? {
+        return Ok(BTreeSet::new());
+    }
+    let record: Record = serde_json::from_reader(File::open(&path)?)
+        .context("reading the installed pack's record")?;
+    let Some(current) = record
+        .current
+        .filter(|current| current.pack_id == incoming.pack_id)
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let installed: BTreeSet<_> = current
+        .files
+        .iter()
+        .filter(|file| file.root == InstallRoot::Game)
+        .map(|file| file.destination.to_uppercase())
+        .collect();
+    Ok(incoming
+        .nsfw_mods
+        .iter()
+        .filter(|(name, paths)| {
+            if current.mod_files.is_empty() {
+                // Older packs do not say which mod a file belongs to.
+                !paths.is_empty()
+                    && paths
+                        .iter()
+                        .all(|path| installed.contains(&path.to_uppercase()))
+            } else {
+                current.mod_files.contains_key(*name)
+            }
+        })
+        .map(|(name, _)| name.clone())
+        .collect())
 }
 
 /// Works out what installing `incoming` would change, and that its folders can be written.
@@ -957,7 +1071,7 @@ fn target(roots: [&PathBuf; 2], file: &PackFile, create: bool) -> Result<PathBuf
 /// # Errors
 ///
 /// Fails when the path is unsafe or cannot be read.
-fn matches(path: &Path, file: &PackFile) -> Result<bool> {
+pub(crate) fn matches(path: &Path, file: &PackFile) -> Result<bool> {
     Ok(existing_regular_file(path)?
         && hash_reader(File::open(path)?)? == (file.sha256.clone(), file.size_bytes))
 }
@@ -1151,10 +1265,12 @@ mod tests {
             .downcast::<ConfigReview>()?;
         assert_eq!(fs::read(&config)?, b"edited after review");
 
+        let edited_hash = fresh.files[0].sha256.clone();
         apply(&third, ConfigPolicy::Replace(fresh))?;
         assert_eq!(fs::read(&config)?, b"third published config");
         let record_path = game.join(STATE_DIR).join("state.json");
         let mut record: Record = serde_json::from_reader(File::open(&record_path)?)?;
+        assert_eq!(record.config_backups, BTreeSet::from([edited_hash]));
         let backup = record.undo.clone();
         run(&game, &documents, Action::Undo)?;
         assert_eq!(fs::read(&config)?, b"edited after review");
@@ -1170,6 +1286,75 @@ mod tests {
         fs::write(&config, b"third published config")?;
         apply(&second, ConfigPolicy::Keep)?;
         assert_eq!(fs::read(&config)?, b"edited after review");
+        Ok(())
+    }
+
+    /// Payloads of packs that undo can no longer reach are deleted. Small files and recorded config
+    /// backups stay.
+    #[test]
+    fn deletes_payloads_that_undo_no_longer_needs() -> Result<()> {
+        let game = tempfile::tempdir()?;
+        let documents = tempfile::tempdir()?;
+        let cache = tempfile::tempdir()?;
+        let size = usize::try_from(SMALL_FILE_BYTES)? + 1;
+        let manifest = |version: &str, byte: u8| -> Result<PackManifest> {
+            let bytes = vec![byte; size];
+            let (sha256, size_bytes) = hash_reader(bytes.as_slice())?;
+            fs::write(cache.path().join(&sha256), bytes)?;
+            Ok(PackManifest {
+                schema_version: 1,
+                pack_id: "fixture".into(),
+                version: version.into(),
+                archives: Default::default(),
+                nsfw_mods: Default::default(),
+                mod_files: Default::default(),
+                legacy_xscal: (),
+                files: vec![PackFile {
+                    root: InstallRoot::Game,
+                    destination: "Data/fixture.ba2".into(),
+                    sha256,
+                    size_bytes,
+                }],
+            })
+        };
+        let install = |manifest: &PackManifest| {
+            run(
+                game.path(),
+                documents.path(),
+                Action::Apply {
+                    manifest,
+                    cache: cache.path(),
+                    configs: ConfigPolicy::Keep,
+                    reviewed: None,
+                },
+            )
+        };
+        let packs = [manifest("1", 1)?, manifest("2", 2)?, manifest("3", 3)?];
+        let store = payload_store(game.path());
+        let stored = |pack: &PackManifest| store.join(&pack.files[0].sha256).exists();
+        install(&packs[0])?;
+        install(&packs[1])?;
+        assert!(stored(&packs[0]) && stored(&packs[1]));
+
+        let small = store.join("a".repeat(64));
+        fs::write(&small, b"possible config backup")?;
+        let backup = "b".repeat(64);
+        fs::write(store.join(&backup), vec![0; size])?;
+        fs::write(store.join(".tmpAbC123"), b"cut off")?;
+        let path = game.path().join(STATE_DIR).join("state.json");
+        let mut record: Record = serde_json::from_reader(File::open(&path)?)?;
+        record.config_backups.insert(backup.clone());
+        save(&path, &record)?;
+
+        install(&packs[2])?;
+        assert!(!stored(&packs[0]) && stored(&packs[1]) && stored(&packs[2]));
+        assert!(small.exists() && store.join(&backup).exists());
+        assert!(!store.join(".tmpAbC123").exists());
+        run(game.path(), documents.path(), Action::Undo)?;
+        assert_eq!(
+            fs::read(game.path().join("Data/fixture.ba2"))?,
+            vec![2; size]
+        );
         Ok(())
     }
 

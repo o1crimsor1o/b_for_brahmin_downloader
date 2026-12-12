@@ -186,8 +186,14 @@ pub struct QueuedMod {
     pub id: String,
     /// Version being installed.
     pub version: String,
-    /// Files and how far each one got.
+    /// Files to place and how far each one got.
     pub files: Vec<QueuedFile>,
+    /// The mod's other files. They need no work: an up-to-date file is [`DownloadStatus::Verified`]
+    /// and a kept config is [`DownloadStatus::Preserved`].
+    ///
+    /// `None` in records from before 0.37.5, which therefore do not say what the whole mod is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place: Option<Vec<QueuedFile>>,
 }
 
 /// One file of an interrupted install.

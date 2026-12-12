@@ -2,7 +2,7 @@
 //!
 //! Opening it checks the live release and shows what would change. The player then starts the
 //! download, decides about edited configs if there are any, and the game's INI is updated. Work
-//! runs on a worker thread with one task at a time, except for the quick actions under Advanced.
+//! runs on a worker thread with one task at a time.
 //!
 //! The state folder holds the last verified release, downloaded payloads, the choice of optional
 //! mods, and the chosen folders.
@@ -407,6 +407,47 @@ enum InstallResult {
     Options(Vec<String>),
     /// The files were installed. Contains an error if the INI could not be updated.
     Applied(Option<String>),
+    /// A merged INI to review.
+    ConfigPreview(pack_config::Preview),
+    /// A merged INI for the clipboard, and the status to show.
+    CopyConfig(String, String),
+    /// An action under Advanced ended. Contains its status or error.
+    Message(String),
+}
+
+/// The chosen folders, for an action under Advanced.
+struct Operation {
+    /// Game folder.
+    game: PathBuf,
+    /// Documents folder with the game's INI.
+    documents: PathBuf,
+    /// Whether the game has to be closed.
+    running_game: RunningGameCheck,
+}
+
+impl Operation {
+    /// Runs an installer operation.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the game is not found or the operation fails.
+    fn perform(&self, action: pack_install::Action<'_>) -> Result<()> {
+        let game = storefront::identify(&self.game).context("Choose a Fallout 76 installation.")?;
+        pack_install::run_with_game_check(&game.root, &self.documents, action, self.running_game)
+    }
+
+    /// Returns the INI with the pack's archives merged in.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::perform`].
+    fn preview(&self) -> Result<pack_config::Preview> {
+        let (sender, receiver) = mpsc::channel();
+        self.perform(pack_install::Action::Config(pack_config::Action::Review(
+            sender,
+        )))?;
+        Ok(receiver.recv()?)
+    }
 }
 
 impl Installer {
@@ -507,41 +548,37 @@ impl Installer {
         });
     }
 
-    /// Runs an INI action and shows `message` or the error.
-    fn config(&mut self, action: pack_config::Action, message: &str) {
-        self.status = match self.perform(pack_install::Action::Config(action)) {
-            Ok(()) => message.into(),
-            Err(error) => self.access.redact(&format!("{error:#}")),
+    /// Starts an action under Advanced on a worker thread. `status` shows until it ends.
+    ///
+    /// An error becomes a message, so the checked pack stays ready to install.
+    fn start(
+        &mut self,
+        status: &str,
+        work: impl FnOnce(&Operation) -> Result<InstallResult> + Send + 'static,
+    ) {
+        let operation = Operation {
+            game: PathBuf::from(&self.game),
+            documents: PathBuf::from(&self.documents),
+            running_game: self.running_game_check(),
         };
-    }
-
-    /// Runs an installer operation on the chosen folders, on the window's own thread.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the game is not found or the operation fails.
-    fn perform(&self, action: pack_install::Action<'_>) -> Result<()> {
-        let game = storefront::identify(Path::new(&self.game))
-            .context("Choose a Fallout 76 installation.")?;
-        pack_install::run_with_game_check(
-            &game.root,
-            Path::new(&self.documents),
-            action,
-            self.running_game_check(),
-        )
-    }
-
-    /// Returns the INI with the pack's archives merged in.
-    ///
-    /// # Errors
-    ///
-    /// Fails for the same reasons as [`Self::perform`].
-    fn get_preview(&self) -> Result<pack_config::Preview> {
+        let access = self.access.clone();
         let (sender, receiver) = mpsc::channel();
-        self.perform(pack_install::Action::Config(pack_config::Action::Review(
-            sender,
-        )))?;
-        Ok(receiver.recv()?)
+        self.status = status.into();
+        self.task = Some(receiver);
+        std::thread::spawn(move || {
+            let result = work(&operation).unwrap_or_else(|error| {
+                InstallResult::Message(access.redact(&format!("{error:#}")))
+            });
+            let _ = sender.send(Ok(result));
+        });
+    }
+
+    /// Starts an INI action and shows `message` when it succeeds.
+    fn config(&mut self, action: pack_config::Action, message: &'static str) {
+        self.start("Working on the game settings…", move |operation| {
+            operation.perform(pack_install::Action::Config(action))?;
+            Ok(InstallResult::Message(message.into()))
+        });
     }
 
     /// Starts a check when `configs` is `None`, otherwise an install of the approved offer.
@@ -635,6 +672,7 @@ impl Installer {
                         running_game,
                         activity: Some(&activity),
                         qa_sample,
+                        clear_cache: true,
                     }),
                     Some(&choices),
                     None,
@@ -757,6 +795,15 @@ impl Installer {
                                     .into()
                             }
                         }
+                        Ok(InstallResult::ConfigPreview(preview)) => {
+                            self.preview = Some(preview);
+                            "Review the game settings under Advanced.".into()
+                        }
+                        Ok(InstallResult::CopyConfig(text, message)) => {
+                            ui.ctx().copy_text(text);
+                            message
+                        }
+                        Ok(InstallResult::Message(message)) => message,
                         Err(error) => match error.downcast::<ConfigReview>() {
                             Ok(review) => {
                                 self.config_review = Some(review);
@@ -975,30 +1022,32 @@ impl Installer {
                     if ui.button("Undo Last Install").clicked() {
                         self.install_offer = None;
                         self.preview = None;
-                        match self.perform(pack_install::Action::Undo) {
-                            Ok(()) => self.config(
+                        self.start("Undoing the last install…", |operation| {
+                            operation.perform(pack_install::Action::Undo)?;
+                            operation.perform(pack_install::Action::Config(
                                 pack_config::Action::Snippet,
-                                "Pack files restored. Review or apply the config cleanup below.",
-                            ),
-                            Err(error) => self.status = format!("{error:#}"),
-                        }
+                            ))?;
+                            Ok(InstallResult::Message(
+                                "Pack files restored. Review or apply the config cleanup below."
+                                    .into(),
+                            ))
+                        });
                     }
                     ui.separator();
                     if ui.button("Copy Ready-to-Paste Config").clicked() {
-                        match self.get_preview() {
-                            Ok(preview) => {
-                                ui.ctx().copy_text(preview.text);
-                                self.status =
-                                    format!("Config copied. Paste it into {config_name} and save.");
-                            }
-                            Err(error) => self.status = format!("{error:#}"),
-                        }
+                        let message =
+                            format!("Config copied. Paste it into {config_name} and save.");
+                        self.start("Reading the game settings…", move |operation| {
+                            Ok(InstallResult::CopyConfig(
+                                operation.preview()?.text,
+                                message,
+                            ))
+                        });
                     }
                     if ui.button("Preview Config Changes").clicked() {
-                        match self.get_preview() {
-                            Ok(preview) => self.preview = Some(preview),
-                            Err(error) => self.status = format!("{error:#}"),
-                        }
+                        self.start("Reading the game settings…", |operation| {
+                            operation.preview().map(InstallResult::ConfigPreview)
+                        });
                     }
                     if ui.button("Check My Config").clicked() {
                         self.config(pack_config::Action::Check, "Config verified.");

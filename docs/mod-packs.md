@@ -10,7 +10,9 @@ If someone sent you **B for Brahmin Pack Installer**, start with [Install or upd
 
 During downloads, the installer shows the current file, total bytes, and transfer speed. **Abort** stops checking or downloading and keeps verified files for the next attempt. If another Fallout 76 installation is running, you can use **Ignore running Fallout 76 check** for the folder you are updating.
 
-The installer keeps verified downloads in its own folder and in `.brahmin-pack` inside the game folder, which is what makes undo and repair work. Older files stay there after an update, so plan for free space well above the size of the pack.
+The installer keeps a second copy of the pack in `.brahmin-pack` inside the game folder, plus the files of the version before it. That is what makes undo and repair work. Plan for about twice the size of the pack. Older files are deleted after each update, and the download folder is emptied after each install.
+
+Before it first changes your game settings, the installer saves them as `Fallout76Custom.ini.brahmin-original` (`Project76Custom.ini.brahmin-original` for Xbox/Game Pass) in the same folder and never replaces that copy. `.brahmin-backup` holds the settings from before the latest change.
 
 Reopen the same installer to get future updates. **Advanced** contains folder overrides, manual config tools, and **Undo Last Install**.
 

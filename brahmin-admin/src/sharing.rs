@@ -768,7 +768,7 @@ impl Sharing {
                 self.profile_preview = None;
                 self.view = View::Upload;
                 self.status =
-                    "Profile imported. Upload & publish to update the public catalog.".into();
+                    "Profile imported. Choose Preview catalog update to publish it.".into();
             }
             Err(error) => {
                 self.status = self
@@ -1003,7 +1003,7 @@ impl Sharing {
             self.presets.pending().cloned(),
         );
         self.start(
-            "Upload & publish",
+            "Publish catalog update",
             "Uploading the previewed changes and verifying public copies…",
             move || {
                 let _lock = draft.as_ref().map(|_| store::lock_catalog(&path)).transpose()?;

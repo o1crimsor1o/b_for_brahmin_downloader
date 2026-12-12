@@ -782,9 +782,9 @@ impl PackReleases {
         self.task = Some(receive);
         std::thread::spawn(move || {
             let result = (|| -> Result<TaskReport> {
-                let mut seed = crate::read_pack_seed(&seed)?;
+                let seed = crate::read_pack_seed(&seed)?;
                 let public_key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
-                seed.fill(0);
+                drop(seed);
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?

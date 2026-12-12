@@ -44,6 +44,7 @@ use std::{env, ffi::OsString, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use brahmin_core::{catalog::BrahminExport, manifest::is_relative_path};
+use zeroize::Zeroizing;
 
 /// Help text, also shown for invalid arguments.
 const HELP: &str = "Usage:
@@ -202,9 +203,9 @@ async fn run() -> Result<()> {
             };
             let pack = pack.to_str().context("Pack ID must be Unicode")?;
             let access = brahmin_core::share_settings::ShareAccess::from_env();
-            let mut seed = read_pack_seed(Path::new(seed))?;
+            let seed = read_pack_seed(Path::new(seed))?;
             let key = brahmin_core::release::SignedRelease::public_key_for_seed(&seed);
-            seed.fill(0);
+            drop(seed);
             pack_publish::verify_live_pack(pack, &key, &access).await?;
             let message = pack_artifacts::build(source, pack, &key, &access, None)?;
             println!("{message}");
@@ -611,20 +612,20 @@ fn sign_pack_record(release: &Path, seed: &Path) -> Result<()> {
     };
 
     let release: CurrentRelease = serde_json::from_reader(BufReader::new(File::open(release)?))?;
-    let mut seed = read_pack_seed(seed)?;
+    let seed = read_pack_seed(seed)?;
     let signed = SignedRelease::sign_with_seed(&release, &seed);
-    seed.fill(0);
+    drop(seed);
     serde_json::to_writer_pretty(io::stdout().lock(), &signed?)?;
     println!();
     Ok(())
 }
 
-/// Reads a 32-byte pack signing seed. Overwrite the returned array after use.
+/// Reads a 32-byte pack signing seed. It is erased from memory when dropped, also after an error.
 ///
 /// # Errors
 ///
 /// Fails when the file is readable by other users, cannot be read, or is not exactly 32 bytes.
-fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
+fn read_pack_seed(seed: &Path) -> Result<Zeroizing<[u8; 32]>> {
     use std::{fs::File, io::Read};
     let mut file = File::open(seed).context("opening the pack signing seed")?;
     #[cfg(unix)]
@@ -635,8 +636,8 @@ fn read_pack_seed(seed: &Path) -> Result<[u8; 32]> {
             "the pack signing seed must be private to its owner"
         );
     }
-    let mut seed = [0u8; 32];
-    file.read_exact(&mut seed)
+    let mut seed = Zeroizing::new([0u8; 32]);
+    file.read_exact(&mut seed[..])
         .context("reading a 32-byte signing seed")?;
     ensure!(
         file.read(&mut [0u8; 1])? == 0,
@@ -660,16 +661,11 @@ fn create_pack_seed(path: &Path) -> Result<()> {
         .unwrap_or_else(|| Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .context("creating a private temporary signing seed file")?;
-    let mut seed = [0u8; 32];
-    let result = (|| -> Result<()> {
-        getrandom::fill(&mut seed)
-            .map_err(|error| anyhow::anyhow!("generating signing seed: {error}"))?;
-        file.write_all(&seed)?;
-        file.as_file().sync_all()?;
-        Ok(())
-    })();
-    seed.fill(0);
-    result?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut seed[..])
+        .map_err(|error| anyhow::anyhow!("generating signing seed: {error}"))?;
+    file.write_all(&seed[..])?;
+    file.as_file().sync_all()?;
     file.persist_noclobber(path)
         .context("saving the signing seed without replacing an existing file")?;
     Ok(())

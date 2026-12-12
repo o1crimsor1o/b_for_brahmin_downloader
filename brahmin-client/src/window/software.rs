@@ -146,6 +146,9 @@ struct Desktop<A> {
     viewport: egui::ViewportInfo,
     /// Software renderer.
     raster: raster::Raster,
+    /// Texture changes not given to the renderer yet. Frames made while minimized are not drawn, but
+    /// egui sends each change only once.
+    textures: egui::TexturesDelta,
     /// The window's contents.
     app: A,
 }
@@ -180,6 +183,7 @@ impl<A: App> Desktop<A> {
             input,
             viewport: egui::ViewportInfo::default(),
             raster: raster::Raster::new(),
+            textures: egui::TexturesDelta::default(),
             app: create(context)?,
         })
     }
@@ -191,12 +195,12 @@ impl<A: App> Desktop<A> {
     /// Fails when the frame cannot be shown.
     fn paint(&mut self, event_loop: &ActiveEventLoop, context: &egui::Context) -> Result<bool> {
         let size = self.window.inner_size();
-        let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
-            // A minimized window has no drawable area but can still be closed.
-            return Ok(self.viewport.close_requested());
-        };
+        // A minimized window has no drawable area. It can still be closed, and then the app has to
+        // run so that it can refuse.
+        let drawable = NonZeroU32::new(size.width).zip(NonZeroU32::new(size.height));
+        if drawable.is_none() && !self.viewport.close_requested() {
+            return Ok(false);
+        }
 
         egui_winit::update_viewport_info(&mut self.viewport, context, &self.window, false);
         let mut input = self.input.take_egui_input(&self.window);
@@ -231,6 +235,10 @@ impl<A: App> Desktop<A> {
             );
         }
 
+        self.textures.append(output.textures_delta);
+        let Some((width, height)) = drawable else {
+            return Ok(false);
+        };
         self.surface
             .resize(width, height)
             .map_err(|err| anyhow::anyhow!("{err}"))?;
@@ -244,7 +252,7 @@ impl<A: App> Desktop<A> {
             size.width as usize,
             size.height as usize,
             meshes,
-            output.textures_delta,
+            std::mem::take(&mut self.textures),
             output.pixels_per_point,
         );
         self.window.pre_present_notify();
