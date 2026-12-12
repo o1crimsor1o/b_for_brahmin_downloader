@@ -1,3 +1,10 @@
+b-for-brahmin-downloader (0.37.6+local1) unstable; urgency=medium
+
+  * Show the total time of a pack preview or publish instead of the time in
+    the current step, and the average speed of all uploads instead of the last.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Sat, 12 Dec 2026 12:00:49 -0500
+
 b-for-brahmin-downloader (0.37.5+local1) unstable; urgency=medium
 
   * Keep the original Fallout 76 INI and the optional mods a player chose.

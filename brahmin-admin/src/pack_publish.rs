@@ -76,8 +76,6 @@ pub(crate) struct PublishProgress {
     pub message: String,
     /// Upload totals, once uploading has started.
     pub payloads: Option<PayloadProgress>,
-    /// When this step began.
-    pub started: Instant,
 }
 
 impl PublishProgress {
@@ -86,7 +84,6 @@ impl PublishProgress {
         Self {
             message: message.into(),
             payloads: None,
-            started: Instant::now(),
         }
     }
 
@@ -95,7 +92,6 @@ impl PublishProgress {
         Self {
             message,
             payloads: Some(payloads),
-            started: Instant::now(),
         }
     }
 }
@@ -112,8 +108,8 @@ pub(crate) struct PayloadProgress {
     /// Bytes to upload.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub total_bytes: u64,
-    /// Average speed of the last payload that took measurable time.
-    pub last_bytes_per_second: Option<u64>,
+    /// Time spent uploading finished payloads. Leaves out preparing and verifying files.
+    pub upload_time: Duration,
 }
 
 impl PayloadProgress {
@@ -121,9 +117,14 @@ impl PayloadProgress {
     fn uploaded(&mut self, bytes: u64, elapsed: Duration) {
         self.uploaded += 1;
         self.bytes_uploaded += bytes;
-        if bytes > 0 && !elapsed.is_zero() {
-            self.last_bytes_per_second = Some((bytes as f64 / elapsed.as_secs_f64()) as u64);
-        }
+        self.upload_time += elapsed;
+    }
+
+    /// Returns the average speed of all finished uploads, or `None` before there is one to measure.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn average_bytes_per_second(&self) -> Option<u64> {
+        (self.bytes_uploaded > 0 && !self.upload_time.is_zero())
+            .then(|| (self.bytes_uploaded as f64 / self.upload_time.as_secs_f64()) as u64)
     }
 }
 
@@ -652,7 +653,7 @@ async fn publish(
         total_files: changes.uploads.len(),
         bytes_uploaded: 0,
         total_bytes: changes.upload_bytes,
-        last_bytes_per_second: None,
+        upload_time: Duration::ZERO,
     };
     // Draft sources are relative to the draft file.
     let parent = draft_path.parent().unwrap_or(Path::new("."));
@@ -1664,24 +1665,25 @@ mod tests {
         Ok(())
     }
 
-    /// Totals count whole payloads, and speed is measured per payload.
+    /// Totals count whole payloads, and speed is averaged over all of them.
     #[test]
-    fn payload_progress_counts_completed_bytes_and_measures_each_upload() {
+    fn payload_progress_counts_completed_bytes_and_averages_all_uploads() {
         let mut progress = PayloadProgress {
             uploaded: 0,
             total_files: 2,
             bytes_uploaded: 0,
             total_bytes: 180,
-            last_bytes_per_second: None,
+            upload_time: Duration::ZERO,
         };
+        assert_eq!(progress.average_bytes_per_second(), None);
         progress.uploaded(120, Duration::from_secs(2));
         assert_eq!(progress.uploaded, 1);
         assert_eq!(progress.bytes_uploaded, 120);
-        assert_eq!(progress.last_bytes_per_second, Some(60));
+        assert_eq!(progress.average_bytes_per_second(), Some(60));
         progress.uploaded(60, Duration::from_secs(3));
         assert_eq!(progress.uploaded, progress.total_files);
         assert_eq!(progress.bytes_uploaded, progress.total_bytes);
-        assert_eq!(progress.last_bytes_per_second, Some(20));
+        assert_eq!(progress.average_bytes_per_second(), Some(36));
     }
 
     use brahmin_core::backend::{RateLimiter, RemoteEntry};

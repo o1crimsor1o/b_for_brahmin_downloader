@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -50,6 +50,8 @@ pub struct PackReleases {
     task: Option<mpsc::Receiver<Result<TaskReport, String>>>,
     /// Latest progress of a preview or publish.
     progress: Option<Arc<Mutex<Option<PublishProgress>>>>,
+    /// When the running preview or publish began. Progress updates do not reset it.
+    progress_started: Option<Instant>,
     /// Abort switch of a running publish.
     publish_control: Option<Arc<PublishControl>>,
     /// The open draft. The review screen is shown while it is set.
@@ -190,6 +192,7 @@ impl PackReleases {
 
         if self.task.is_none() {
             self.progress = None;
+            self.progress_started = None;
             self.publish_control = None;
         }
         if let Some(draft) = self.draft.clone() {
@@ -493,12 +496,9 @@ impl PackReleases {
             .and_then(Option::as_ref)
         {
             ui.strong(&progress.message);
-            let seconds = progress.started.elapsed().as_secs();
-            ui.label(format!(
-                "Time in this step: {}:{:02}",
-                seconds / 60,
-                seconds % 60
-            ));
+            if let Some(started) = self.progress_started {
+                ui.label(format!("Total time: {}", format_elapsed(started.elapsed())));
+            }
             if let Some(payloads) = progress
                 .payloads
                 .filter(|payloads| payloads.total_files > 0)
@@ -536,11 +536,8 @@ impl PackReleases {
                             .desired_height(12.0),
                     );
                 });
-                if let Some(speed) = payloads.last_bytes_per_second {
-                    ui.label(format!(
-                        "Last payload upload: {}/s average",
-                        format_bytes(speed)
-                    ));
+                if let Some(speed) = payloads.average_bytes_per_second() {
+                    ui.label(format!("Average upload speed: {}/s", format_bytes(speed)));
                 }
             }
         } else if !self.report.is_empty() {
@@ -654,6 +651,7 @@ impl PackReleases {
         self.publish_control.clone_from(&control);
         let state = Arc::new(Mutex::new(None));
         self.progress = Some(Arc::clone(&state));
+        self.progress_started = Some(Instant::now());
         std::thread::spawn(move || {
             let mut progress = |update| {
                 if let Ok(mut state) = state.lock() {
@@ -805,6 +803,17 @@ impl PackReleases {
     }
 }
 
+/// Formats a duration as `m:ss`, or as `h:mm:ss` from one hour. Fractions of a second are dropped.
+fn format_elapsed(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 /// Returns a file's install path with its root folder, for display.
 fn install_path(file: &brahmin_core::pack::PackFile) -> String {
     use brahmin_core::pack::InstallRoot;
@@ -832,6 +841,20 @@ fn executable(destination: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Long publishes show hours instead of a minute count above 59.
+    #[test]
+    fn formats_elapsed_time_with_hours_only_when_needed() {
+        for (seconds, expected) in [
+            (0, "0:00"),
+            (65, "1:05"),
+            (3599, "59:59"),
+            (3600, "1:00:00"),
+            (3725, "1:02:05"),
+        ] {
+            assert_eq!(format_elapsed(Duration::from_secs(seconds)), expected);
+        }
+    }
 
     /// Opening a draft lists its files and keeps the pack settings, without starting a task.
     #[test]
