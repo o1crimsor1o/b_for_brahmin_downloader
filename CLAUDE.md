@@ -23,7 +23,7 @@ cargo run --locked -p brahmin-core --bin proton-spike -- --help
 
 ## Versioning
 
-Every milestone or patch bumps `workspace.package.version` in the root `Cargo.toml`; update the three local package versions in `Cargo.lock`, the version line in `README.md`, both man pages, `debian/changelog`, `packaging/rpm/b-for-brahmin-downloader.spec` and `packaging/arch/PKGBUILD` to match. Minor bump for features, patch bump for fixes. Work happens on `development`.
+Every milestone or patch bumps `workspace.package.version` in the root `Cargo.toml`; update the three local package versions in `Cargo.lock`, the version line in `README.md`, both man pages, `debian/changelog`, `packaging/rpm/b-for-brahmin-downloader.spec` and `packaging/arch/PKGBUILD` to match. Minor bump for features, patch bump for fixes. Work happens on `development`. After the pull request to `main` is merged, put an annotated `vX.Y.Z` tag on the merge commit and push it.
 
 ## Architecture
 
