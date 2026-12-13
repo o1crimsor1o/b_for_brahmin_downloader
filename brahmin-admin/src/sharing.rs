@@ -427,7 +427,7 @@ impl Sharing {
             trash_target: None,
             bulk_trash: None,
             saved_catalogs: Vec::new(),
-            access: ShareAccess::for_interactive_settings(),
+            access: ShareAccess::from_env(),
             errors: ErrorLog::default(),
             drive: std::env::var("BRAHMIN_DRIVE_ROOT")
                 .unwrap_or_else(|_| "/my-files/Fallout76_Public".into())
