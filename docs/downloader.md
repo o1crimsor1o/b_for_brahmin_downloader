@@ -5,7 +5,7 @@ For the normal Windows pack workflow, open the EXE saved by Publisher and follow
 ## Pick and download a mod
 
 1. Run `brahmin-client-gui.exe catalog-gui` to open the individual-mod catalog.
-2. To use a different catalog, open **Settings**, replace the prefilled Viewer link with the full link including the part after `#`, and choose **Apply**. Enter a password only if you were given one separately.
+2. Open **Settings**, paste the full Viewer link including the part after `#`, and choose **Apply**. An EXE saved by Publisher already has its link built in. Enter a password only if you were given one separately.
 3. Use the mod folder Downloader found, or choose an existing folder. Leave the folder blank if you only want to look.
 4. Pick a mod and choose **Install or update selected mod**. Open **Help** if you get stuck. Use **Error log** to read what failed.
 
@@ -54,9 +54,9 @@ Open **Help** for a walkthrough
 of connecting to the share, browsing presets, refreshing the catalog, and
 downloading.
 
-Open **Settings** to see the prefilled
-Viewer link. To switch catalogs, paste the full link including the part
-after `#`. Fill in **Share password** only if the publisher supplied a separate
+Open **Settings** to enter the
+Viewer link. Paste the full link including the part
+after `#`. The app has no default link unless Publisher built it for a pack. Fill in **Share password** only if the publisher supplied a separate
 password. Choose an existing **Mods directory**, or leave it blank to browse
 the catalog. Applying the settings loads the catalog.
 

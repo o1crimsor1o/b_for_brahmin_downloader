@@ -66,7 +66,7 @@ const HELP: &str = "Usage:
 
 If a friend sent you brahmin-pack-installer.exe, open that file and choose
 Help with this pack. Run pack-help to read the same steps in a terminal.
-The individual-mod catalog uses the built-in Viewer link. Set BRAHMIN_SHARE_URL to use another share.
+Set BRAHMIN_SHARE_URL to the Viewer link for the individual-mod catalog. A pack installer has its link built in.
 Set BRAHMIN_SHARE_PASSWORD only if the share uses a separate password.
 pack-install and pack-apply keep the optional mods that are installed. Choose them in the pack GUI.
 The pack GUI can detect Steam and Xbox/Game Pass and uses each edition’s own Custom.ini.
@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
 
 /// Removes the catalog's and the pack's share secrets from an error message.
 fn redact_error(error: &str) -> String {
-    let message = ShareAccess::for_interactive_settings().redact(error);
+    let message = ShareAccess::from_env().redact(error);
     pack_check::share_access().redact(&message)
 }
 
@@ -391,10 +391,8 @@ async fn run(mut args: Vec<OsString>) -> Result<()> {
         [command, _] if command == "app" => None,
         _ => bail!("{HELP}"),
     };
-    let access = ShareAccess::for_interactive_settings();
-    access.validate(
-        "Use the built-in catalog link or set BRAHMIN_SHARE_URL to another Viewer link.",
-    )?;
+    let access = pack_check::share_access();
+    access.validate("Set BRAHMIN_SHARE_URL to the catalog's Viewer link.")?;
     let link = access.link.as_str();
     let backend = PublicLinkBackend::new(access.password());
     let listing = args.first().is_some_and(|command| command == "list");

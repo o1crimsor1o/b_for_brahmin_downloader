@@ -40,7 +40,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "Open a shared list",
-        "Downloader opens the default catalog automatically. To browse another share, open Settings, paste its full Proton Drive Viewer link including the part after #, and choose Apply. Enter a password only if the publisher gave you one separately.",
+        "To connect to a catalog, open Settings, paste its full Proton Drive Viewer link including the part after #, and choose Apply. Enter a password only if the publisher gave you one separately.",
     ),
     (
         "Choose where mods are saved",
@@ -176,7 +176,7 @@ impl Browser {
     /// Creates the state, shows the saved catalog, and starts a refresh.
     fn new(root: Option<PathBuf>, apps_dir: Option<PathBuf>) -> Self {
         let mut browser = Self {
-            access: ShareAccess::for_interactive_settings(),
+            access: crate::pack_check::share_access(),
             root,
             errors: ErrorLog::default(),
             catalog: None,

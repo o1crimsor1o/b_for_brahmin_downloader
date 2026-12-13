@@ -1,7 +1,8 @@
 //! Viewer link and password handling.
 //!
 //! A Viewer link's `#` fragment is its decryption key, so the link is a secret. Pass every message
-//! that could contain it through [`ShareAccess::redact`] before showing or logging it.
+//! that could contain it through [`ShareAccess::redact`] before showing or logging it. Never put a real
+//! link in the source: it comes from Settings, the environment, or the settings of a pack installer build.
 
 use std::env;
 
@@ -32,18 +33,6 @@ impl ShareAccess {
                 .into(),
             password: env::var("BRAHMIN_SHARE_PASSWORD").unwrap_or_default(),
         }
-    }
-
-    /// Reads the environment, then falls back to the family's default catalog link so Settings
-    /// opens prefilled.
-    pub fn for_interactive_settings() -> Self {
-        let mut access = Self::from_env();
-        if access.link.is_empty() {
-            // This link ships in every build, so anyone with the app or the source can read that
-            // catalog.
-            access.link = "https://drive.proton.me/urls/XXN36H14M8#nolEn1CTJmhN".into();
-        }
-        access
     }
 
     /// Checks that the link is a complete Proton Drive Viewer link. `location` tells the user where
